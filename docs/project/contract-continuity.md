@@ -6,6 +6,31 @@ Keep vendor jobs immutable. The requested range belongs to the parent query. Rec
 
 CME first listed RTY on Sunday July 9, 2017 for the July 10 trade date. The earlier portion of its 2010-start request contains no RTY records to remove. Retain the original DBN, manifest and checksums. Display requested and observed intervals separately in the catalog in the next coverage release. Other products can have quiet or missing dates after their first observation. [CME listing notice](https://www.cmegroup.com/notices/ser/2017/04/SER-7877R.pdf)
 
+
+### Observed outright coverage
+
+Streaming all 15 parent archives through August 30, 2026 UTC, we counted distinct UTC dates containing at least one dated, mapped outright. The interval ends before the reserved holdout. The longest blank interval counts consecutive calendar dates between two observations and includes weekends and holidays. These counts cannot certify venue-session completeness.
+
+| Product | First outright UTC date | Observed UTC dates | Longest internal blank (days) |
+| --- | --- | ---: | ---: |
+| 6B | 2010-06-06 | 5,037 | 3 |
+| 6E | 2010-06-06 | 5,037 | 3 |
+| 6J | 2010-06-06 | 5,037 | 3 |
+| 6L | 2010-06-14 | 4,507 | 15 |
+| 6S | 2010-06-06 | 5,037 | 3 |
+| CL | 2010-06-06 | 5,041 | 3 |
+| ES | 2010-06-06 | 5,037 | 3 |
+| GC | 2010-06-06 | 5,039 | 3 |
+| NG | 2010-06-06 | 5,040 | 3 |
+| NQ | 2010-06-06 | 5,037 | 3 |
+| PL | 2010-06-06 | 5,040 | 3 |
+| RTY | 2017-07-09 | 2,848 | 2 |
+| SI | 2010-06-06 | 5,039 | 3 |
+| YM | 2010-06-06 | 5,042 | 3 |
+| ZN | 2010-06-06 | 5,042 | 3 |
+
+All 15 had outright records on August 30, 2026 UTC. The sparse 6L archive has no outright observations June 16–30, 2010 inclusive. For GC and several other products, September 23–25, 2014 UTC have no outright observations and the vendor marks all three dates degraded. Keep these slots unknown and exclude affected windows and labels. To certify continuity, compare every eligible contract-session with its effective-dated calendar, known listing and coverage status before publishing a tradable product-day.
+
 ## How to stitch the product
 
 1. Stream the parent DBN in timestamp order. Resolve every instrument ID with the UTC date's vendor mapping. Partition each outright by exchange trade date and delivery month. Retain raw symbol, ID, integer prices, volume and source hash. Exclude spreads from outright features. Use venue session boundaries even when they cross UTC midnight or a holiday. Resolve overlapping source jobs explicitly before building.

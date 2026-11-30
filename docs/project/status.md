@@ -6,7 +6,7 @@
 
 **Structural scan.** Streaming all 15 parent files through August 30, 2026 UTC inclusive checked 1,550,341,145 native rows, including spreads. Every row had publisher ID 1. The scan found zero timestamp reversals, off-second timestamps, duplicate instrument-seconds within a job, undefined prices, invalid OHLC bounds or zero-volume rows. Contract coverage and roll selection still need their own validation.
 
-**Pilot.** GCQ0 on June 7, 2010 UTC yielded 19,490 observed one-second records and volume of 136,784. This checks the archive reader. Session completeness, rolls, replay parity, forecast skill and after-cost performance still require bar-native validation.
+**Pilot.** GCQ0 on June 7, 2010 UTC yielded 19,490 observed one-second records and volume of 136,784. This checks the archive reader. The later month pilot below covers window parity. Historical session completeness, roll eligibility, forecast skill and after-cost performance still require validation.
 
 **November 2021 GC pilot complete.** The session builder published 210 observed contract-session partitions across 14 outrights and 22 venue trade dates. All 686,745 outright rows (4,116,500 contracts of volume) matched the native UTC-day reader field for field. Another 100,495 parent rows were non-outrights. All 17,127,000 fast, 1,712,700 middle and 285,450 slow emissions matched independent second-by-second replay, including quality and warm-up. All pilot UTC conditions were available. GCZ1 led outright session volume through November 25. GCG2 led on November 26; a prior-session-volume selector could first use that observation on November 29. No orders were simulated.
 
