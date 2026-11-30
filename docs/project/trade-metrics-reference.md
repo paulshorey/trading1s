@@ -1,5 +1,8 @@
 # Trade-metrics reference
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 What a stored trade metric means, how it is computed from trades and the book at each trade,
 and how it merges from seconds into minutes and windows. The definitions come from an
 engineering specification written for Databento TBBO records. The project's data is MBP-1
@@ -101,7 +104,7 @@ separate means cannot rebuild them.
 | Scheduled closure               | No row                                                                 |
 
 Indicators treat a covered second without trades as a flat candle at the last known price
-(price indicators only; see [ingestion](ingestion.md#row-rules)). Nothing is carried across
+(price indicators only; see [ingestion](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#row-rules)). Nothing is carried across
 missing data.
 
 ## 4. Core calculations
@@ -148,7 +151,7 @@ RSI = 100 * avg_gain / (avg_gain + avg_loss)
 Wilder smoothing uses α = 1/N, not the EMA's 2/(N+1). A minute RSI is computed from minute
 closes, never as an average of second RSIs. As stored, indicators run per phase on the window's
 candles (`rsi` is RSI(14) of the same-phase candles 60 rows apart), not on consecutive
-one-second closes; see [ingestion](ingestion.md#row-rules).
+one-second closes; see [ingestion](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#row-rules).
 
 ## 5. Book at trades
 
@@ -226,7 +229,7 @@ all use 0 to 100 and measure different things.
   folds only. Never normalize with a future high or low, full-session volume, or ranks over the
   whole dataset.
 - A value in ATRs divides by the ATR floored at the spread
-  ([AGENTS.md](../../AGENTS.md#normalized-features-required)).
+  ([AGENTS.md](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/AGENTS.md#normalized-features-required)).
 
 ## 8. Stored columns by metric
 
@@ -268,7 +271,7 @@ registry is exact. Swings, structure, and their columns are described in
 
 ### Not stored
 
-Each can be added later by rebuilding from the DBN files ([ingestion](ingestion.md#adding-a-stage-or-a-metric)).
+Each can be added later by rebuilding from the DBN files ([ingestion](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#adding-a-stage-or-a-metric)).
 
 - **Per second (needs the trades):** side VWAPs and their gap, price variance and notional;
   size quantiles, large-trade activity, Gini, and entropy; signed size moments and large-trade

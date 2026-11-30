@@ -13,12 +13,10 @@
     "dev": "turbo run dev",
     "deps:install": "pnpm install --frozen-lockfile && uv sync --frozen",
     "catalog": "uv run --no-sync research catalog",
-    "backtest": "uv run --no-sync research backtest",
-    "verify": "uv run --no-sync research verify",
-    "rehearse": "uv run --no-sync research rehearse",
     "api": "uv run --no-sync research serve",
     "cloud:install": "sh scripts/cloud-install.sh",
-    "cloud:start": "python3 --version"
+    "cloud:start": "python3 --version",
+    "audit-day": "uv run --no-sync research audit-day"
   },
   "devDependencies": {
     "prettier": "3.6.2",

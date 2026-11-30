@@ -1,5 +1,8 @@
 # What the experiments found
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 The one place that records what each experiment asked, what was fixed beforehand, and what
 it found. The current rules are in the [yardstick spec](yardstick-spec.md) and the
 [swings of RSI and CVD](series-structure-spec.md). Questions are ordered newest first, and
@@ -472,7 +475,7 @@ flat ([build log](build-log.md), [record of the replays](../archive/replay.md)):
   the candidate's extreme. No rule on the slow swings changes that.
 - **No model told which early reversals complete** better than the distance price had
   already moved, and candidates reversed about as often as a random walk would
-  ([decision 29](roadmap.md#decisions)).
+  ([decision 29](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
 - **One pattern repeated:** entering against the `slow_atr_1` trend was worse than entering
   with it, by $20 to $240 an attempt, in both halves of the period and for fast and middle
   candidates alike. It removes losses and leaves a result near zero.
@@ -507,7 +510,7 @@ test on a simulated random walk now keeps both numbers apart
 The corrected measure ranks all rows together and takes its interval from resampled trade
 dates. This is a change made after seeing a result, so it is recorded as one: the first
 measure's number is kept in the report (`within_date_rank_correlation_biased`) and decides
-nothing. The rule is in [AGENTS.md](../../AGENTS.md#research-principles).
+nothing. The rule is in [AGENTS.md](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/AGENTS.md#research-principles).
 
 **Two more corrections after run 11 (review).**
 

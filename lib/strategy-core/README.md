@@ -1,5 +1,8 @@
 # Strategy core
 
+> Inherited implementation reference. See the [OHLCV-1s conversion plan](../../docs/project/plan.md) for the active pipeline.
+
+
 Pure Python logic shared by backtests, rehearsals, and future live sessions: MBP-1
 trade arrays, base bars, rolling windows, per-phase indicators, normalized features,
 strategies, simulated execution, the engine, and ML labels. No file, network, or

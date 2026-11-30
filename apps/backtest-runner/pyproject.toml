@@ -13,7 +13,7 @@ dependencies = [
 ]
 
 [project.scripts]
-research = "backtest_runner.cli:main"
+research = "backtest_runner.bar_cli:main"
 
 [tool.uv.sources]
 strategy-core = { workspace = true }

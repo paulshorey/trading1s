@@ -1,5 +1,8 @@
 # Research storage
 
+> Inherited implementation reference. See the [OHLCV-1s conversion plan](../../docs/project/plan.md) for the active pipeline.
+
+
 Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:
 schemas `market`, `research`, and `ml`; the Databento file registry; contracts, rolls, and

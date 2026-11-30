@@ -626,3 +626,7 @@ table.clickable tbody tr.active {
     grid-template-columns: 1fr;
   }
 }
+
+.table-wrap {
+  overflow-x: auto;
+}

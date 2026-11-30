@@ -1,5 +1,8 @@
 # Paired products: reading two markets at once
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 Not built. This is a design: no pair stage, pair table, or partner setting exists in the code.
 On November 6, 2026, Paul decided that stages may read two products at once, starting with
 the pairs GC + SI and ES + NQ

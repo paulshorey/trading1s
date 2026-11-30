@@ -1,5 +1,8 @@
 # Pivot and market-structure contract
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 This contract defines the swings and structure that the code stores for price, RSI, and
 CVD (`strategy_core/swings.py`, `stage_step_pivot.py`, `stage_step_series.py`). The swings
 are computed by rule only: no model predicts a reversal. The
@@ -185,7 +188,7 @@ The detector and the structure layer are generic over a **source series**, so sw
 higher lows and lower highs, trend, runs, provisional relations, breaches, and reclaims are
 computed the same way for every source. A source declares its observations, how distance
 is measured, and its threshold. RSI and CVD are built as specified in
-[series-structure-spec.md](series-structure-spec.md) ([decision 41](roadmap.md#decisions)):
+[series-structure-spec.md](series-structure-spec.md) ([decision 41](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)):
 
 | Source  | Observations                                                  | Distance                    | Threshold `θ`, frozen when the extreme is set          |
 | ------- | ------------------------------------------------------------- | --------------------------- | ------------------------------------------------------ |
@@ -250,7 +253,7 @@ shared strategy-core code. Future-looking labels are stored apart from features.
 
 The comparison of the structure of price, RSI, and CVD (for example a price lower low
 against an RSI higher low, or cumulative-delta change between two lows) is planned as
-comparison codes ([roadmap decision 41](roadmap.md#decisions)). No stage computes it yet.
+comparison codes ([roadmap decision 41](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). No stage computes it yet.
 The earlier design of `signal_*` stages (pullback quality, divergences, cross-scale
 counts) was never built and is dropped. The reversal benchmark was withdrawn on
 November 23, 2026.
