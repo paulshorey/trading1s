@@ -74,13 +74,14 @@ class LiveWindow:
             self.last_gap = ordinal
         cutoff = ordinal - self.width
         if self.bars and self.bars[0][0] <= cutoff:
-            self.volume -= self.bars.popleft()[1][4]
+            self.volume -= self.bars.popleft()[3]
         for queue in (self.highs, self.lows):
             if queue and queue[0][0] <= cutoff:
                 queue.popleft()
-        if row[4]:
-            self.volume += row[4]
-            self.bars.append((ordinal, row))
+        volume = row[4]
+        if volume:
+            self.volume += volume
+            self.bars.append((ordinal, row[0], row[3], volume))
             while self.highs and self.highs[-1][1] <= row[1]:
                 self.highs.pop()
             while self.lows and self.lows[-1][1] >= row[2]:
@@ -94,10 +95,10 @@ class LiveWindow:
         if self.last_gap > cutoff or not self.bars:
             return (0, 0, 0, 0, self.volume, GAP if self.last_gap > cutoff else EMPTY)
         return (
-            self.bars[0][1][0],
+            self.bars[0][1],
             self.highs[0][1],
             self.lows[0][1],
-            self.bars[-1][1][3],
+            self.bars[-1][2],
             self.volume,
             VALID,
         )

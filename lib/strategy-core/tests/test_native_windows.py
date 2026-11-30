@@ -18,3 +18,16 @@ def test_native_parity_with_gap_empty_and_warmup(step):
     assert reference[61].tolist() == [-3, 9, -8, 2, 46, VALID]
     assert reference[70, 5] == GAP
     assert reference[-1, 5] == EMPTY
+
+
+def test_live_window_allows_reusing_input_row():
+    rows = np.zeros((61, 6), dtype=np.int64)
+    rows[0] = [100, 100, 100, 100, 1, 0]
+    rows[59] = [200, 200, 200, 200, 2, 0]
+    scratch = np.empty(6, dtype=np.int64)
+    stream = LiveWindow(1)
+    actual = []
+    for ordinal, row in enumerate(rows, 1):
+        scratch[:] = row
+        actual.append(stream.update(ordinal, scratch))
+    np.testing.assert_array_equal(actual, bulk(rows, 1, 1))

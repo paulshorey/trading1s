@@ -5,6 +5,7 @@ import hashlib
 import json
 import tempfile
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -95,6 +96,18 @@ def build(month, output):
         raise ValueError("Pilot restricted to development months through December 2022")
     product = PRODUCTS["GC"]
     cal, _, sessions = load_sessions(product, first_day, end_day, 0)
+    trade_date_overrides = {}
+    if first_day == date(2021, 11, 1):
+        # CME assigns the Wednesday evening and Thanksgiving segment to November 26.
+        # The calendar retains both trading intervals and the closure between them.
+        holiday, trade_date = date(2021, 11, 25), date(2021, 11, 26)
+        by_date = {session.trade_date: session for session in sessions}
+        if holiday not in by_date or trade_date not in by_date:
+            raise ValueError("Expected two November 2021 GC Thanksgiving intervals")
+        early = by_date.pop(holiday)
+        by_date[trade_date] = replace(by_date[trade_date], open=early.open, after=early.after)
+        sessions = list(by_date.values())
+        trade_date_overrides[str(holiday)] = str(trade_date)
     start, end = sessions[0].open, sessions[-1].close
     matches = [
         j
@@ -141,7 +154,9 @@ def build(month, output):
                     names[iid] = symbol
             for iid in np.unique(rows["instrument_id"]):
                 raw = rows[rows["instrument_id"] == iid]
-                symbol = names[int(iid)]
+                symbol = names.get(int(iid))
+                if symbol is None:
+                    raise ValueError(f"No mapping for instrument {iid} on {day}")
                 if not product.is_outright(symbol):
                     excluded += len(raw)
                     continue
@@ -211,9 +226,10 @@ def build(month, output):
             raise ValueError("Native reconciliation count mismatch")
         windows = verify_windows(folder, parts, schedule, conditions, mappings)
         report = dict(
-            version=1,
+            version=2,
             month=month,
             calendar=cal.name,
+            trade_date_overrides=trade_date_overrides,
             job_id=job["job_id"],
             source_files={f["filename"]: f["hash"] for f in manifest["files"]},
             parent_rows=total,
