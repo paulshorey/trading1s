@@ -8,7 +8,7 @@ import psycopg
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="research", description="Trading research runner")
+    parser = argparse.ArgumentParser(prog="research", description="trading1s research runner")
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("catalog", help="List products and dates with MBP-1 files on disk")
     p.add_argument("--verify", action="store_true", help="Check every file's size and SHA-256")

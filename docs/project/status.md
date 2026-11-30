@@ -131,7 +131,10 @@ pnpm lint && pnpm test:fast && pnpm build   # pnpm test runs the slow tests too
 
 Ingestion, its failures, and adding files: [ingestion.md](ingestion.md).
 
-## This machine
+## Original project snapshot
+
+These figures and service addresses describe the predecessor project. The local database
+for this fork is `trading1s`.
 
 - **Data:** one year of MBP-1 for GC and SI (2025-11-09 to 2026-11-05) in
   `data/databento/mbp-1/`, 27 GB, gitignored.
@@ -149,29 +152,29 @@ Ingestion, its failures, and adding files: [ingestion.md](ingestion.md).
 Nothing in the database is copied: every row is rebuilt from the files.
 
 1. **Copy** the repository folders under `~/git`, `data/databento/` (keep each job folder
-   unchanged), the shared agent configuration, and the baseline at
-   `~/tmp_trading/fingerprint-series.txt`.
+   unchanged), the shared agent configuration, and copy the original baseline from
+   `~/tmp_trading/fingerprint-series.txt` to `~/tmp_trading1s/fingerprint-series.txt`.
 2. **Install** PostgreSQL 18, uv, and pnpm; `pnpm deps:install`; apply the bulk-load server
    settings ([storage](../../lib/db-research/README.md#local-setup)).
 3. **Build:**
 
    ```sh
-   psql -d postgres -c "CREATE ROLE trading LOGIN CREATEDB"
-   psql -d postgres -c "CREATE DATABASE trading OWNER trading"
+   psql -d postgres -c "CREATE ROLE trading1s LOGIN CREATEDB"
+   psql -d postgres -c "CREATE DATABASE trading1s OWNER trading1s"
    uv run research catalog --verify
    uv run research db migrate
    uv run research db register
-   mkdir -p "$HOME/tmp_trading"
-   trading_ingest_output=$(mktemp -d "$HOME/tmp_trading/ingest.XXXXXX") &&
-     caffeinate -i uv run research ingest run GC SI 2> "$trading_ingest_output/ingest.log"
+   mkdir -p "$HOME/tmp_trading1s"
+   trading1s_ingest_output=$(mktemp -d "$HOME/tmp_trading1s/ingest.XXXXXX") &&
+     caffeinate -i uv run research ingest run GC SI 2> "$trading1s_ingest_output/ingest.log"
    uv run research ingest plan GC SI     # every contract `current`
    ```
 
 4. **Compare with the baseline** in the same shell as the ingest command.
 
    ```sh
-   scripts/db-fingerprint.sh > "${trading_ingest_output:?Run step 3 in this shell}/fingerprint.txt" &&
-     diff "$HOME/tmp_trading/fingerprint-series.txt" "$trading_ingest_output/fingerprint.txt"
+   scripts/db-fingerprint.sh > "${trading1s_ingest_output:?Run step 3 in this shell}/fingerprint.txt" &&
+     diff "$HOME/tmp_trading1s/fingerprint-series.txt" "$trading1s_ingest_output/fingerprint.txt"
    ```
 
    Row counts and integer columns must match. If a float column differs, find out by how

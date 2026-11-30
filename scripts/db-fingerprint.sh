@@ -4,9 +4,9 @@
 # files by the same code print the same lines, so a rebuild (on this machine or another) can be
 # compared with `diff`. Contracts are named by symbol, since their ids differ between databases.
 #
-#   scripts/db-fingerprint.sh [database] > fingerprint.txt      (default database: trading)
+#   scripts/db-fingerprint.sh [database] > fingerprint.txt      (default database: trading1s)
 set -euo pipefail
-db=${1:-trading}
+db=${1:-trading1s}
 tables=$(psql -d "$db" -Atc "select c.relname from pg_class c join pg_namespace n on n.oid = c.relnamespace
   where n.nspname = 'market' and (c.relkind = 'p' or c.relname = 'pivot_event') order by 1")
 for t in ${(f)tables}; do

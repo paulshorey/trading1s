@@ -1,8 +1,8 @@
 # uv workspace root. Python packages live in lib/strategy-core and apps/backtest-runner.
 [project]
-name = "trading-research"
+name = "trading1s"
 version = "0.2.0"
-description = "Workspace root for the trading research Python packages"
+description = "Workspace root for the trading1s Python packages"
 requires-python = ">=3.13"
 dependencies = ["backtest-runner", "strategy-core"]
 

@@ -1,10 +1,11 @@
-# Backtesting and trading bot development platform
+# trading1s
 
 A developer platform for building, testing, and running short-horizon futures
 strategies and the machine-learning models behind them. It prototypes with CME GC
 (gold) and SI (silver), the proof of concept; other products are added later.
 
-The engine reads Databento MBP-1 trades and best-quote changes. In the baseline strategy, a rolling
+This fork is intended for Databento OHLCV-1s. The inherited engine currently reads
+Databento MBP-1 trades and best-quote changes. In the baseline strategy, a rolling
 `1h@1m` candle (the last 60 one-minute rows, every minute) sets the direction bias; a
 rolling `1m@1s` candle (the last 60 one-second rows, every second) times entries.
 Windows count rows of scheduled trading time through an index counter on every row,
@@ -27,7 +28,7 @@ built, what the results so far show, and the build order.
 | `apps/backtest-runner` | Databento catalog and source, calendars, runs, CLI (`research`), local API  |
 | `apps/research-web`    | Run setup, results, and the second-by-second trade inspector                |
 | `lib/research-charts`  | Reusable chart components                                                   |
-| `lib/db-research`      | PostgreSQL migrations and storage design (local database `trading`)         |
+| `lib/db-research`      | PostgreSQL migrations and storage design (local database `trading1s`)         |
 | `data/`                | Databento job folders and saved runs (all gitignored)                       |
 
 `archive/` is reference-only, excluded from active builds and deployments.
@@ -40,7 +41,7 @@ installs Python 3.13 from `.python-version`), and PostgreSQL 18 for stored data.
 ```sh
 pnpm deps:install    # pnpm install --frozen-lockfile && uv sync --frozen
 pnpm dev             # research UI at http://127.0.0.1:4400, API on 8001
-uv run research db migrate   # local database `trading`; setup in lib/db-research
+uv run research db migrate   # local database `trading1s`; setup in lib/db-research
 ```
 
 ```sh
@@ -67,9 +68,3 @@ See [the data and ingestion](docs/project/ingestion.md) for the layout and verif
   prioritized [open items](docs/project/status.md#open-items).
 - [Ingestion](docs/project/ingestion.md), the [trade-metrics reference](docs/project/trade-metrics-reference.md) it implements, and the [storage contract](lib/db-research/README.md).
 - [Research UI](apps/research-web/README.md).
-
-## Local services and private phone access
-
-`~/git/local-dev` manages this project's services (web on 4400, API on 4401) and the private
-Tailscale route to the web UI, https://pauls-macbook-pro.taila9173b.ts.net:4400/; start,
-stop, and restart them there. Plain `pnpm dev` runs the web UI on 4400 and the API on 8001.

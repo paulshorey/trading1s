@@ -14,7 +14,7 @@ resolution-markers = [
 members = [
     "backtest-runner",
     "strategy-core",
-    "trading-research",
+    "trading1s",
 ]
 
 [[package]]
@@ -1295,7 +1295,7 @@ wheels = [
 ]
 
 [[package]]
-name = "trading-research"
+name = "trading1s"
 version = "0.2.0"
 source = { virtual = "." }
 dependencies = [

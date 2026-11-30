@@ -1,4 +1,4 @@
-# Project: Trading research
+# Project: trading1s
 
 Read this page, then the [status](docs/project/status.md): where the work stands, what is
 next, and how to work here. The [roadmap](docs/project/roadmap.md) is the plan and the
@@ -149,7 +149,7 @@ arrives. Results must be identical; `uv run research verify SPEC` checks this. K
 timing explicit (`docs/project/engine.md`): no decision may use data received after it.
 
 Storage: DBN files are the permanent tick archive. PostgreSQL (local database
-`trading`, URL from `TRADING_DATABASE_URL`) holds everything derived: the file catalog,
+`trading1s`, URL from `TRADING1S_DATABASE_URL`) holds everything derived: the file catalog,
 contracts, rolls, coverage, one-second and one-minute rows with their metrics (one row
 for every scheduled-open slot, each with its `slot_ordinal`), runs, trades, ML rows,
 models, and live decisions. Compute stored rows with `strategy-core` code, the same
@@ -203,8 +203,8 @@ For code changes, run `pnpm lint`, `pnpm test`, and `pnpm build`. For documentat
 changes, check accuracy and links; they need no test run. Keep documentation short, avoid duplicated
 instructions, and distinguish implemented behavior from planned capabilities.
 
-Keep temporary Trading logs, redirected command output, fingerprints, and review notes in
-`~/tmp_trading/`. Create it with `mkdir -p "$HOME/tmp_trading"` before redirecting output.
+Keep temporary trading1s logs, redirected command output, fingerprints, and review notes in
+`~/tmp_trading1s/`. Create it with `mkdir -p "$HOME/tmp_trading1s"` before redirecting output.
 Use a distinct name or subdirectory for each run so concurrent work does not overwrite evidence.
 For artifacts moved from the home directory, older notes may still show the original `~/` paths.
 
@@ -231,12 +231,12 @@ checks the hash of the source it started with. Documentation can be edited meanw
 
 ## Local database: agents may write to it
 
-The PostgreSQL database `trading` (`127.0.0.1:5432`, Homebrew `postgresql@18`) is the
+The PostgreSQL database `trading1s` (`127.0.0.1:5432`, Homebrew `postgresql@18`) is the
 local development database; every derived row in it can be rebuilt from the DBN files, and
 there is no production database yet. When a task needs it, agents apply migrations
 (`uv run research db migrate`), register files, and run `research ingest`, without asking
 first. An applied migration can never change, so get it right in tests first (they use
-throwaway `trading_test_*` databases), then apply it to `trading` once the code that needs
+throwaway `trading1s_test_*` databases), then apply it to `trading1s` once the code that needs
 it is final. Branches without an applied migration's file cannot run `research db` or
 `research ingest` until they include it, so merge such a branch promptly and tell other
 agents to rebase. Ask before dropping or truncating tables, or deleting rows other than

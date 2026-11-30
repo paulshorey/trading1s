@@ -1,12 +1,12 @@
 # Research storage
 
-Status: a local PostgreSQL 18 database, `trading`, managed by the numbered migrations in
+Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:
 schemas `market`, `research`, and `ml`; the Databento file registry; contracts, rolls, and
 ingestion records; the stage tables `market.bar_1s` and `market.candle_1m_1s` with their
 per-product continuous views; and the stage records, variants, and column registry
 ([ingestion](../../docs/project/ingestion.md), [feature pipeline](../../docs/project/feature-pipeline.md)).
-It replaced migrations 0001–0004, folded on November 4, 2026; the local `trading` database,
+It replaced migrations 0001–0004, folded on November 4, 2026; the predecessor project’s `trading` database,
 which applied those, was rebuilt on it from the DBN files on November 4 with Paul's
 authorization ([results](../../docs/project/build-log.md)). Later changes are new
 numbered files: `0002_minute_rows` adds the minute stages' tables `market.bar_1m` and
@@ -34,13 +34,13 @@ Runs and ML rows come next.
 ## Local setup
 
 The database runs on the Homebrew `postgresql@18` service at `127.0.0.1:5432` with
-local trust authentication (no password). The app reads `TRADING_DATABASE_URL`,
-defaulting to `postgresql://trading@127.0.0.1:5432/trading`.
+local trust authentication (no password). The app reads `TRADING1S_DATABASE_URL`,
+defaulting to `postgresql://trading1s@127.0.0.1:5432/trading1s`.
 
 ```sh
 brew services start postgresql@18
-psql -d postgres -c "CREATE ROLE trading LOGIN CREATEDB"
-psql -d postgres -c "CREATE DATABASE trading OWNER trading"
+psql -d postgres -c "CREATE ROLE trading1s LOGIN CREATEDB"
+psql -d postgres -c "CREATE DATABASE trading1s OWNER trading1s"
 uv run research db migrate      # apply pending migrations
 uv run research db status       # applied, pending, or changed files
 uv run research db register     # record downloaded Databento files
@@ -50,7 +50,7 @@ Server settings for bulk loads were applied with `ALTER SYSTEM` (`postgresql.aut
 `shared_buffers` 4GB, `effective_cache_size` 16GB, `maintenance_work_mem` 2GB,
 `work_mem` 64MB, `max_wal_size` 16GB, `checkpoint_timeout` 15min, zstd WAL
 compression, lz4 TOAST compression, and SSD page costs. Tests create and drop
-throwaway `trading_test_*` databases; CI runs them against a `postgres:18` service.
+throwaway `trading1s_test_*` databases; CI runs them against a `postgres:18` service.
 
 ## Migrations
 

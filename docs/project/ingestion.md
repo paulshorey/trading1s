@@ -43,7 +43,7 @@ the outright legs of spread trades and stays out of CVD.
 
 ### Storage
 
-DBN files are the permanent tick archive. PostgreSQL (database `trading`) holds everything
+DBN files are the permanent tick archive. PostgreSQL (database `trading1s`) holds everything
 derived: the file catalog with checksums, contracts, the roll schedule, quality reports, one row
 per scheduled-open second and minute per contract, runs, trades, and models. There is no Parquet
 or DuckDB layer. Every derived row can be rebuilt from the files, so any statistic can be added
@@ -365,7 +365,7 @@ change rebuilds is in the [feature pipeline](feature-pipeline.md#what-a-change-c
    the stages that read it show `stale` (run with `--rebuild`); a new stage shows `add`. If a
    longer indicator raised the required lead, the plan says so with `needs_rebuild`.
 
-Apply a migration to `trading` only once the code that needs it is final: an applied migration
+Apply a migration to `trading1s` only once the code that needs it is final: an applied migration
 can never change (see AGENTS.md).
 
 ### What a build costs
@@ -390,7 +390,7 @@ The earlier measurements are in [ingestion-history](../archive/ingestion-history
 schema, per contract (and scale), the row count and an order-free hash of every column but the
 builder, contract, and variant ids. Two databases built from the same files by the same code print
 the same lines, so a rebuild on this machine or another can be compared with `diff`. Contracts are
-named by symbol, since their ids differ between databases. The default database is `trading`.
+named by symbol, since their ids differ between databases. The default database is `trading1s`.
 
 ## Troubleshooting
 
@@ -412,7 +412,7 @@ Run with `--rebuild`.
 **A session is `missing`.** The files for that date are not on the machine or `condition.json`
 marks it unavailable (2026-11-06 is such a date). Download it, then `plan` and `run` again.
 
-**`research db` or `research ingest` fails on a branch.** A migration applied to `trading` is not
+**`research db` or `research ingest` fails on a branch.** A migration applied to `trading1s` is not
 in this branch's `migrations/`; merge or rebase onto the branch that added it.
 
 **Slow queries.** Bound `slot_ordinal` so the primary key is used, and filter pivot tables on
