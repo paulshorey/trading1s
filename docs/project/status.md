@@ -1,19 +1,19 @@
 # Status
 
-Updated November 27, 2026. Read [AGENTS.md](../../AGENTS.md) first: the goal, the six-step
+Updated November 28, 2026. Read [AGENTS.md](../../AGENTS.md) first: the goal, the six-step
 process, and the rules. This page says where the work stands, what is next, and how to work
 here. Rewrite it at the end of each session; it is not a history.
 
-| To know | Read |
-| --- | --- |
-| The plan, the decisions in force, how a result is judged | [roadmap.md](roadmap.md) |
-| What every experiment found | [results.md](results.md) |
-| What was built and when | [build-log.md](build-log.md) |
-| The data files and how they become stored rows | [ingestion.md](ingestion.md) |
-| Stages, tiers, units, warm-up | [feature-pipeline.md](feature-pipeline.md) |
-| Swings and structure | [pivot-structure-design.md](pivot-structure-design.md), [series-structure-spec.md](series-structure-spec.md) |
-| The engine, timing, simulated orders | [engine.md](engine.md) |
-| The decision model | [yardstick-spec.md](yardstick-spec.md) |
+| To know                                                  | Read                                                                                                         |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| The plan, the decisions in force, how a result is judged | [roadmap.md](roadmap.md)                                                                                     |
+| What every experiment found                              | [results.md](results.md)                                                                                     |
+| What was built and when                                  | [build-log.md](build-log.md)                                                                                 |
+| The data files and how they become stored rows           | [ingestion.md](ingestion.md)                                                                                 |
+| Stages, tiers, units, warm-up                            | [feature-pipeline.md](feature-pipeline.md)                                                                   |
+| Swings and structure                                     | [pivot-structure-design.md](pivot-structure-design.md), [series-structure-spec.md](series-structure-spec.md) |
+| The engine, timing, simulated orders                     | [engine.md](engine.md)                                                                                       |
+| The decision model                                       | [yardstick-spec.md](yardstick-spec.md)                                                                       |
 
 ## Where the work stands
 
@@ -35,36 +35,40 @@ over the free year, and the clock becomes an input
 
 ## Next
 
-The [build order](roadmap.md#build-order), reordered November 27:
+The [working plan](plan.md) lists the steps in order, each written to be handed to an
+agent. It was rewritten on November 28 after a review. Paul confirmed its direction the
+same day: bars are valid data, and only Paul downloads
+([decisions 44 and 45](roadmap.md#decisions)). Its periods and gates are still proposed
+([open decisions](plan.md#open-decisions)).
 
-1. The original clock and session inputs: tested ([result](results.md#do-the-clock-and-session-inputs-add-skill): no
-   detectable gain on two metals). [Dated venue rules](clock-spec.md#dated-venue-clocks) now supply the training and replay clocks.
-2. Whether the minute-end result holds between minute ends.
-3. One-second values stored only where they are read, so that many products fit the disk.
-4. More products on the free year, one of each kind of market first.
-5. The book between trades and the scheduled-news table.
-6. The codes that compare the structures of price, RSI, and CVD.
+- **First:** Paul downloads a pilot month of GC minute bars, an agent checks it against
+  the stored rows, then Paul downloads the minutes of 24 products
+  ([step 0.1](plan.md#phase-0-this-week)). The screen
+  ([step 2.0](plan.md#phase-2-which-markets-and-rules-with-a-known-cause)) then says, from
+  2010 to 2022 alone, how much cost each market can bear, before anything is bought.
+- **Research only.** Trading with money is a separate decision of Paul's; the holdout can
+  reject a candidate ([gate 3](plan.md#the-gates)).
+- **Bars from 2010 are quoted at no cost, and the free year of ticks is a moving window**
+  ([what the review found](plan.md#what-the-review-found)). The plan asks the slow
+  question, direction over hours, on sixteen years of bars, and keeps the year of ticks
+  for costs, fills, and the entry.
+- **Nothing is running.** The model with and without the dated market clocks (run 15)
+  stopped with an error after 95 minutes and has no result
+  ([step 0.4](plan.md#phase-0-this-week)).
+- **A tick date not fetched ages out** of the free window. Whether to fetch more products
+  now, to keep their months from before the holdout, is
+  [open decision 9](plan.md#open-decisions).
 
 ## Open questions for Paul
 
-1. **Which products, in what order?** Every CME product's latest year is free. Proposed to
-   Paul on November 27, not yet confirmed: ES and NQ first, then CL; 6E, 6J, and ZN
-   downloaded but never trained on, as held-out products; grains later (their sessions have
-   a midday break); micros only for pricing fills. Rates are left out of training because
-   their price moves in whole ticks at these timeframes; the rule proposed is to train a
-   product on a timeframe only where its typical range is many spreads wide. For each
-   stage, fit one pooled model, one per kind of market, and one leaving a kind out, and let
-   that decide what is pooled.
-2. **Is the free year a moving window?** If a newer month becomes free each month, history
-   grows at no cost by downloading as it does.
-3. **The evaluation for many products** in the roadmap is proposed, not confirmed: two
-   held-out products, and a result counting only on at least three kinds of market
-   ([how results are judged](roadmap.md#how-results-are-judged)).
-4. **Session quality.** A flagged session is ineligible for entries (decision 23); whether
+The decisions that shape the plan are listed in it, each with a recommendation
+([open decisions](plan.md#open-decisions)). Older questions still open:
+
+1. **Session quality.** A flagged session is ineligible for entries (decision 23); whether
    its rows also stay out of indicator history is open.
-5. **The live contract** (full-size or micro), which sets the cost model. Until it is
+2. **The live contract** (full-size or micro), which sets the cost model. Until it is
    chosen, results are reported at both.
-6. **The largest loss from a peak** that would make a policy unacceptable. The daily limit
+3. **The largest loss from a peak** that would make a policy unacceptable. The daily limit
    is a percentage (decision 36); a drawdown limit is not set.
 
 ## Open items
@@ -131,18 +135,17 @@ pnpm lint && pnpm test:fast && pnpm build   # pnpm test runs the slow tests too
 
 Ingestion, its failures, and adding files: [ingestion.md](ingestion.md).
 
-## Original project snapshot
+## This machine
 
-These figures and service addresses describe the predecessor project. The local database
-for this fork is `trading1s`.
-
-- **Data:** one year of MBP-1 for GC and SI (2025-11-09 to 2026-11-05) in
-  `data/databento/mbp-1/`, 27 GB, gitignored.
+- **Data:** one year of MBP-1 in `data/databento/mbp-1/`, 185 GB, gitignored: GC and SI
+  (2025-11-09 to 2026-11-05, 27 GB, stored), and ES, NQ, YM, RTY, and PL (downloaded, not
+  stored).
 - **Database:** PostgreSQL 18 (Homebrew), database `trading`, 375 GB; migrations to `0017`;
   `ingest plan GC SI` reports every contract `current`.
 - **Baseline:** `~/tmp_trading/fingerprint-series.txt` has 1,020 lines. A rebuild by the
   same code must reproduce it.
-- **Model runs:** `research.run`; the latest yardstick run is 13. Models and each row's
+- **Model runs:** `research.run`; the latest finished yardstick run is 13 (14 and 15 did
+  not finish). Models and each row's
   forecasts are in `data/models/yardstick/run-<n>/`.
 - **Services:** UI on 4400 and API on 4401 under `~/git/local-dev`.
 - `DATABENTO_API_KEY` is exported by `~/.secrets.sh`; the code does not use it yet.
@@ -152,31 +155,32 @@ for this fork is `trading1s`.
 Nothing in the database is copied: every row is rebuilt from the files.
 
 1. **Copy** the repository folders under `~/git`, `data/databento/` (keep each job folder
-   unchanged), the shared agent configuration, and copy the original baseline from
-   `~/tmp_trading/fingerprint-series.txt` to `~/tmp_trading1s/fingerprint-series.txt`.
+   unchanged), the shared agent configuration, and the baseline at
+   `~/tmp_trading/fingerprint-series.txt`.
 2. **Install** PostgreSQL 18, uv, and pnpm; `pnpm deps:install`; apply the bulk-load server
    settings ([storage](../../lib/db-research/README.md#local-setup)).
 3. **Build:**
 
    ```sh
-   psql -d postgres -c "CREATE ROLE trading1s LOGIN CREATEDB"
-   psql -d postgres -c "CREATE DATABASE trading1s OWNER trading1s"
+   psql -d postgres -c "CREATE ROLE trading LOGIN CREATEDB"
+   psql -d postgres -c "CREATE DATABASE trading OWNER trading"
    uv run research catalog --verify
    uv run research db migrate
    uv run research db register
-   mkdir -p "$HOME/tmp_trading1s"
-   trading1s_ingest_output=$(mktemp -d "$HOME/tmp_trading1s/ingest.XXXXXX") &&
-     caffeinate -i uv run research ingest run GC SI 2> "$trading1s_ingest_output/ingest.log"
+   mkdir -p "$HOME/tmp_trading"
+   trading_ingest_output=$(mktemp -d "$HOME/tmp_trading/ingest.XXXXXX") &&
+     caffeinate -i uv run research ingest run GC SI 2> "$trading_ingest_output/ingest.log"
    uv run research ingest plan GC SI     # every contract `current`
    ```
 
 4. **Compare with the baseline** in the same shell as the ingest command.
 
    ```sh
-   scripts/db-fingerprint.sh > "${trading1s_ingest_output:?Run step 3 in this shell}/fingerprint.txt" &&
-     diff "$HOME/tmp_trading1s/fingerprint-series.txt" "$trading1s_ingest_output/fingerprint.txt"
+   scripts/db-fingerprint.sh > "${trading_ingest_output:?Run step 3 in this shell}/fingerprint.txt" &&
+     diff "$HOME/tmp_trading/fingerprint-series.txt" "$trading_ingest_output/fingerprint.txt"
    ```
 
    Row counts and integer columns must match. If a float column differs, find out by how
    much before going on.
+
 5. **Check:** `pnpm lint && pnpm test && pnpm build` and `research verify`.
