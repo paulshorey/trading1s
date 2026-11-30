@@ -79,7 +79,7 @@ def test_pilot_applies_thanksgiving_trade_date_and_verifies_retry(
     assert result["windows"] == {"1m@1s": 360, "10m@10s": 36, "1h@1m": 6}
     [published] = output.iterdir()
     manifest = json.loads((published / "manifest.json").read_bytes())
-    assert manifest["version"] == 2
+    assert manifest["version"] == 3
     assert manifest["trade_date_overrides"] == {"2021-11-25": "2021-11-26"}
     assert manifest["non_outright_rows"] == 1
     assert list(manifest["sessions"]) == ["2021-11-26", "2021-11-29"]

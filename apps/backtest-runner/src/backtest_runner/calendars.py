@@ -31,6 +31,7 @@ def load_sessions(
     start: date,
     end: date,
     warmup: int,
+    gc_history: bool = False,
 ) -> tuple[SessionCalendar, list[Session], list[Session]]:
     """The calendar, `warmup` sessions before `start`, and trading sessions `start..end`."""
     if end < start:
@@ -39,10 +40,21 @@ def load_sessions(
         raise ValueError(f"Sessions before {PHASE_ORIGIN} are not supported")
     cal = mcal.get_calendar(product.calendar)
     schedule = cal.schedule(start_date=PHASE_ORIGIN, end_date=end + timedelta(days=7))
+    if gc_history and product.root != "GC":
+        raise ValueError("Historical COMEX corrections apply only to GC")
     opens, closes, sessions = [], [], []
     previous_close = None
     for day, row in schedule.iterrows():
         o, c = row["market_open"].value, row["market_close"].value
+        if gc_history and day.date() < date(2015, 9, 21):
+            # COMEX 15-387 moved the regular close from 16:15 to 16:00 CT.
+            local = row["market_close"].tz_convert("America/Chicago")
+            if (local.hour, local.minute) == (16, 0):
+                c += 15 * 60_000_000_000
+            # CME Globex Independence Day 2010, COMEX schedule (all times CT).
+            if day.date() in (date(2010, 7, 2), date(2010, 7, 5)):
+                hour = 15 if day.date().day == 2 else 12
+                c = local.replace(hour=hour, minute=15).value
         if "break_start" in schedule.columns and row["break_start"] < row["break_end"]:
             opens += [o, row["break_end"].value]
             closes += [row["break_start"].value, c]
@@ -52,7 +64,8 @@ def load_sessions(
         sessions.append(Session(day.date(), o, c, o if previous_close is None else previous_close))
         previous_close = c
     calendar = SessionCalendar(
-        f"{product.calendar} (pandas_market_calendars {version('pandas_market_calendars')})",
+        f"{product.calendar} (pandas_market_calendars {version('pandas_market_calendars')})"
+        + (" GC historical hours v1" if gc_history else ""),
         np.array(opens, np.int64),
         np.array(closes, np.int64),
     )
