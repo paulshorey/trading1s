@@ -18,23 +18,6 @@ DELIVERIES = {
     "2022-02-01": ("2022-01-28", "2022-01-31", "2022-02-24", "2022/01/Chadv22-020"),
 }
 
-# Physical intervals exist, but their exchange trade-date grouping has not been
-# independently verified. Abstain on both segments and when either supplies volume.
-UNVERIFIED = frozenset(
-    (
-        "2021-01-18",
-        "2021-01-19",
-        "2021-02-15",
-        "2021-02-16",
-        "2021-05-31",
-        "2021-06-01",
-        "2021-07-05",
-        "2021-07-06",
-        "2021-09-06",
-        "2021-09-07",
-    )
-)
-
 
 def front_table(sessions, partitions, mappings):
     by_day = defaultdict(list)
@@ -75,7 +58,10 @@ def front_table(sessions, partitions, mappings):
         selection = None
         if previous is None:
             reason = "no_prior_session"
-        elif day in UNVERIFIED or previous in UNVERIFIED:
+        elif "provisional_holiday_segment" in (
+            session.get("date_status"),
+            sessions[previous].get("date_status"),
+        ):
             reason = "unverified_trade_date"
         elif set(sessions[previous]["utc_conditions"].values()) != {"available"}:
             reason = "incomplete_prior_coverage"

@@ -1,11 +1,10 @@
-"""Build, reconcile and publish one development month of native GC session partitions."""
+"""Build, reconcile and publish native GC session partitions for a benchmark period."""
 
 import calendar as month_calendar
 import hashlib
 import json
 import tempfile
 from collections import Counter, defaultdict
-from dataclasses import replace
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -100,21 +99,12 @@ def build(month, output):
     if end_day > date(2022, 12, 31):
         raise ValueError("Pilot restricted to development months through December 2022")
     product = PRODUCTS["GC"]
-    cal, _, sessions = load_sessions(product, first_day, end_day, 0, True)
-    trade_date_overrides = {}
-    if annual or first_day in (date(2021, 11, 1), date(2010, 7, 1)):
-        # CME assigns the Wednesday evening and Thanksgiving segment to November 26.
-        # The calendar retains both trading intervals and the closure between them.
-        holiday, trade_date = date(2021, 11, 25), date(2021, 11, 26)
-        if first_day.year == 2010:
-            holiday, trade_date = date(2010, 7, 5), date(2010, 7, 6)
-        by_date = {session.trade_date: session for session in sessions}
-        if holiday not in by_date or trade_date not in by_date:
-            raise ValueError("Expected both scheduled GC holiday intervals")
-        early = by_date.pop(holiday)
-        by_date[trade_date] = replace(by_date[trade_date], open=early.open, after=early.after)
-        sessions = list(by_date.values())
-        trade_date_overrides[str(holiday)] = str(trade_date)
+    cal, _, sessions = load_sessions(product, first_day, end_day, 0, gc_history=True)
+    trade_date_overrides = {
+        str(session.holiday_segment_date): str(session.trade_date)
+        for session in sessions
+        if session.holiday_segment_date is not None
+    }
     start, end = sessions[0].open, sessions[-1].close
     matches = [
         j
@@ -233,7 +223,7 @@ def build(month, output):
             raise ValueError("Native reconciliation count mismatch")
         windows = verify_windows(folder, parts, schedule, conditions, mappings)
         report = dict(
-            version=3,
+            version=4,
             month=month,
             calendar=cal.name,
             trade_date_overrides=trade_date_overrides,
@@ -261,10 +251,8 @@ def build(month, output):
             partitions=parts,
         )
         if annual:
-            from .gc_roll import UNVERIFIED, front_table
+            from .gc_roll import front_table
 
-            for key in UNVERIFIED:
-                report["sessions"][key]["date_status"] = "provisional_holiday_segment"
             table = front_table(report["sessions"], parts, mappings)
             rolls = folder / "front-selection.json"
             rolls.write_text(json.dumps(table, sort_keys=True, indent=2) + "\n")
@@ -272,10 +260,14 @@ def build(month, output):
         index = folder / "manifest.json"
         index.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
         if dest.exists():
+            existing_rolls = dest / "front-selection.json"
             if (
                 (
                     annual
-                    and digest(dest / "front-selection.json") != report["front_selection_sha256"]
+                    and (
+                        not existing_rolls.is_file()
+                        or digest(existing_rolls) != report["front_selection_sha256"]
+                    )
                 )
                 or index.read_bytes() != (dest / "manifest.json").read_bytes()
                 or any(digest(dest / p["path"]) != p["sha256"] for p in parts)
