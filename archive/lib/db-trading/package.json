@@ -1,0 +1,31 @@
+{
+  "name": "@lib/db-trading",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./generated/*": "./generated/*",
+    "./lib/*": "./lib/*.ts",
+    "./sql/log": "./sql/log/index.ts",
+    "./sql/order": "./sql/order/index.ts",
+    "./sql/strength": "./sql/strength/index.ts",
+    "./sql/*": "./sql/*.ts"
+  },
+  "scripts": {
+    "db:schema:snapshot": "bash scripts/snapshot-schema.sh",
+    "db:types:generate": "node scripts/generate-types.mjs",
+    "db:migrate": "node scripts/migrate.mjs",
+    "db:verify": "node scripts/verify-contract.mjs",
+    "db:migrate:baseline": "node scripts/baseline.mjs",
+    "db:migration:new": "node scripts/new-migration.mjs",
+    "db:sync": "pnpm db:migrate && pnpm db:schema:snapshot && pnpm db:types:generate"
+  },
+  "dependencies": {
+    "next": "^14.2.5",
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10"
+  }
+}

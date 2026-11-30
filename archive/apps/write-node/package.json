@@ -1,0 +1,35 @@
+{
+  "name": "write-node",
+  "version": "1.0.1",
+  "description": "Ingest futures and crypto market data, calculate indicators, aggregate candles and higher timeframes",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "dev": "tsx watch src/index.ts",
+    "build": "tsc --noEmit",
+    "historical:tbbo": "tsx scripts/tbbo-1m-1s.ts",
+    "historical:1h1m": "tsx scripts/candles-1h-1m.ts",
+    "historical:1d1h": "tsx scripts/candles-1d-1h.ts",
+    "env:pull": "node ../../scripts/fetch-infisical.mjs --app write-node"
+  },
+  "author": "",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "@lib/db-timescale": "workspace:*",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "tsx": "^4.19.0"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.0",
+    "@types/node": "^22.0.0",
+    "eslint": "^9.39.2",
+    "typescript": "^5.6.0"
+  }
+}

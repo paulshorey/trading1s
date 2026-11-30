@@ -1,0 +1,15 @@
+{
+  "baseImage": "ghcr.io/cursor-images/node-20:latest",
+  "install": "pnpm run cloud:install",
+  "start": "pnpm run cloud:start",
+  "persistedDirectories": [
+    "/workspace/.pnpm-store",
+    "/workspace/.turbo"
+  ],
+  "env": {
+    "CI": "true",
+    "COREPACK_ENABLE_DOWNLOAD_PROMPT": "0",
+    "HUSKY": "0",
+    "TURBO_TELEMETRY_DISABLED": "1"
+  }
+}

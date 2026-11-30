@@ -1,0 +1,12 @@
+{
+  "name": "backtest-runner",
+  "private": true,
+  "dependencies": {
+    "@lib/strategy-core": "workspace:*"
+  },
+  "scripts": {
+    "build": "uv run --no-sync python -m compileall -q src",
+    "test": "uv run --no-sync pytest tests",
+    "dev": "uv run --no-sync research serve"
+  }
+}

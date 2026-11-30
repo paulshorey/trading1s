@@ -1,0 +1,4 @@
+packages:
+  - "apps/*"
+  - "lib/*"
+  # archive/legacy is intentionally excluded.

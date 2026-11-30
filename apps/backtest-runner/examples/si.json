@@ -1,0 +1,11 @@
+{
+  "product": "SI",
+  "start": "2026-08-03",
+  "end": "2026-08-31",
+  "warmup_sessions": 2,
+  "strategy": "bias_pullback",
+  "strategy_params": {
+    "bracket": { "target_atr": 1.5, "stop_atr": 1.0, "max_hold_s": 180 }
+  },
+  "execution": { "contracts": 1, "commission_per_contract": 2.5 }
+}

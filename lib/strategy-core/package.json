@@ -1,0 +1,8 @@
+{
+  "name": "@lib/strategy-core",
+  "private": true,
+  "scripts": {
+    "build": "uv run --no-sync python -m compileall -q src",
+    "test": "uv run --no-sync pytest tests"
+  }
+}

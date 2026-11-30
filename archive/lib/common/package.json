@@ -1,0 +1,22 @@
+{
+  "name": "@lib/common",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@lib/db-trading": "workspace:*",
+    "tailwindcss": "^4.1.11",
+    "@mantine/core": "7.17.8",
+    "@mantine/hooks": "7.17.8",
+    "@tabler/icons-react": "^2.47.0",
+    "next": "^14.2.5",
+    "pg": "^8.16.3",
+    "react": "^18",
+    "react-dom": "^18",
+    "react-json-view-lite": "^1.5.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.11.10",
+    "@types/react": "^18"
+  }
+}

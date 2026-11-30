@@ -1,0 +1,6 @@
+archive/
+node_modules/
+data/databento/
+data/runs/
+**/dist/
+pnpm-lock.yaml

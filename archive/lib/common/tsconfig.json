@@ -1,0 +1,11 @@
+{
+  "extends": "@lib/config/typescript/react-library.json",
+  "compilerOptions": {
+    "composite": false,
+    "declaration": false,
+    "declarationMap": false,
+    "noEmit": true
+  },
+  "include": ["./**/*.ts", "./**/*.tsx", "../../apps/strength/scripts/backfill-nulls.ts"],
+  "exclude": ["node_modules", ".next"]
+}

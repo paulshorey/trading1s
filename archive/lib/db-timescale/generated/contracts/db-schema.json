@@ -1,0 +1,551 @@
+{
+  "backtests": [
+    {
+      "column": "id",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "model_id",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "strategy",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "ticker",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "range_start",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "range_end",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "params",
+      "nullable": false,
+      "type": "unknown"
+    },
+    {
+      "column": "metrics",
+      "nullable": false,
+      "type": "unknown"
+    },
+    {
+      "column": "created_at",
+      "nullable": false,
+      "type": "Date"
+    }
+  ],
+  "candles_1d_1h": [
+    {
+      "column": "time",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "ticker",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "symbol",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "column": "open",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "high",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "low",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "close",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "ask_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "bid_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "cvd_open",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_high",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_low",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_close",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "vd",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "vd_ratio",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "book_imbalance",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "price_pct",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "divergence",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "trades",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "max_trade_size",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "big_trades",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "big_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_bid_depth",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_ask_depth",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_price_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "unknown_volume",
+      "nullable": false,
+      "type": "number"
+    }
+  ],
+  "candles_1h_1m": [
+    {
+      "column": "time",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "ticker",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "symbol",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "column": "open",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "high",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "low",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "close",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "ask_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "bid_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "cvd_open",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_high",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_low",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_close",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "vd",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "vd_ratio",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "book_imbalance",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "price_pct",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "divergence",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "trades",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "max_trade_size",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "big_trades",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "big_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_bid_depth",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_ask_depth",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_price_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "unknown_volume",
+      "nullable": false,
+      "type": "number"
+    }
+  ],
+  "candles_1m_1s": [
+    {
+      "column": "time",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "ticker",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "open",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "high",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "low",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "close",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "volume",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "ask_volume",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "bid_volume",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_open",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_high",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_low",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "cvd_close",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "vd",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "trades",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "max_trade_size",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "big_trades",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "big_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "symbol",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "column": "vd_ratio",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "book_imbalance",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "price_pct",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "divergence",
+      "nullable": true,
+      "type": "number"
+    },
+    {
+      "column": "sum_bid_depth",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_ask_depth",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "sum_price_volume",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "unknown_volume",
+      "nullable": false,
+      "type": "number"
+    }
+  ],
+  "features_v1": [
+    {
+      "column": "time",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "ticker",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "timeframe",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "feature",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "value",
+      "nullable": true,
+      "type": "number"
+    }
+  ],
+  "models": [
+    {
+      "column": "id",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "name",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "version",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "params",
+      "nullable": false,
+      "type": "unknown"
+    },
+    {
+      "column": "metrics",
+      "nullable": false,
+      "type": "unknown"
+    },
+    {
+      "column": "artifact_uri",
+      "nullable": true,
+      "type": "string"
+    },
+    {
+      "column": "created_at",
+      "nullable": false,
+      "type": "Date"
+    }
+  ],
+  "predictions": [
+    {
+      "column": "time",
+      "nullable": false,
+      "type": "Date"
+    },
+    {
+      "column": "model_id",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "ticker",
+      "nullable": false,
+      "type": "string"
+    },
+    {
+      "column": "prediction",
+      "nullable": false,
+      "type": "number"
+    },
+    {
+      "column": "label",
+      "nullable": true,
+      "type": "number"
+    }
+  ]
+}

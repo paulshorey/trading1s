@@ -1,0 +1,58 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# Dependencies
+node_modules
+.pnp
+.pnp.js
+
+# Local env files
+**/.env
+**/.env.local
+**/.env.development.local
+**/.env.test.local
+**/.env.production.local
+
+# Testing
+coverage
+
+# Tools
+.android-sdk
+.android-user-home
+.gradle
+.turbo
+.pnpm-store
+.android-sdk
+.android-user-home
+.gradle
+.vercel
+._vscode
+
+# Build Outputs
+.next/
+out/
+build
+dist
+
+# Debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Misc
+.DS_Store
+*.pem
+
+# Research data and generated outputs; manifests/reports stay in git
+/data/databento/
+/data/sample/
+/data/runs/
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+.pytest_cache/
+# Local credentials
+credentials
+.secrets.sh
+/data/research/
+/data/models/
