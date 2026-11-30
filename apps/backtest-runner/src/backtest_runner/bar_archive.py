@@ -84,6 +84,12 @@ def contract_day(job: dict, symbol: str, day: date):
     job_end = to_ns(job["end_exclusive"])
     if not (job_start <= start and end <= job_end):
         raise ValueError(f"{day} outside the complete UTC days in {job['job_id']}")
+    store = open_job(job)
+    yield from select_contract(job, symbol, day, store.mappings, scan(store, job, start, end))
+
+
+def open_job(job):
+    job_start, job_end = to_ns(job["start"]), to_ns(job["end_exclusive"])
     store = db.DBNStore.from_file(job["file"])
     if (
         str(store.schema) != "ohlcv-1s"
@@ -96,11 +102,11 @@ def contract_day(job: dict, symbol: str, day: date):
         or store.end.value != job_end
     ):
         raise ValueError(f"DBN header disagrees with metadata for {job['file']}")
-    iid = instrument_id(store.mappings, symbol, day)
-    if iid is None:
-        raise ValueError(f"No mapping for {symbol} on {day}")
+    return store
+
+
+def scan(store, job, start, end):
     previous_scan = -1
-    previous_bar = -1
     for batch in store.to_ndarray(count=100_000):
         times = batch["ts_event"]
         if not len(times):
@@ -108,6 +114,24 @@ def contract_day(job: dict, symbol: str, day: date):
         if int(times[0]) < previous_scan or np.any(times[1:] < times[:-1]):
             raise ValueError(f"Out-of-order OHLCV timestamps in {job['file']}")
         previous_scan = int(times[-1])
+        if times[-1] >= start:
+            selected = batch[(times >= start) & (times < end)]
+            if len(selected):
+                yield selected
+        if previous_scan >= end:
+            break
+
+
+def select_contract(job, symbol, day, mappings, batches):
+    """Native UTC-day selection, also used with bounded day batches during reconciliation."""
+    start = to_ns(day.isoformat())
+    end = start + DAY_NS
+    iid = instrument_id(mappings, symbol, day)
+    if iid is None:
+        raise ValueError(f"No mapping for {symbol} on {day}")
+    previous_bar = -1
+    for batch in batches:
+        times = batch["ts_event"]
         rows = batch[(times >= start) & (times < end) & (batch["instrument_id"] == iid)]
         if len(rows):
             t = rows["ts_event"]
@@ -125,5 +149,3 @@ def contract_day(job: dict, symbol: str, day: date):
                 raise ValueError(f"Invalid OHLCV or timestamp for {symbol} on {day}")
             previous_bar = int(t[-1])
             yield rows
-        if previous_scan >= end:
-            break

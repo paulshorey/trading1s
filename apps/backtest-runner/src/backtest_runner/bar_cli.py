@@ -32,6 +32,9 @@ def main() -> None:
     audit.add_argument("product")
     audit.add_argument("contract")
     audit.add_argument("day", type=date.fromisoformat)
+    pilot = sub.add_parser("session-pilot", help="Build and verify one GC development month")
+    pilot.add_argument("month", help="Trade month YYYY-MM")
+    pilot.add_argument("output", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -39,7 +42,11 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "catalog":
+        if args.command == "session-pilot":
+            from .session_pilot import build
+
+            result = build(args.month, args.output)
+        elif args.command == "catalog":
             result = jobs(verify=args.verify)
         else:
             start = to_ns(args.day.isoformat())

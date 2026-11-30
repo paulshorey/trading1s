@@ -1,0 +1,271 @@
+"""Build, reconcile and publish one development month of native GC session partitions."""
+
+import calendar as month_calendar
+import hashlib
+import json
+import tempfile
+from collections import Counter, defaultdict
+from dataclasses import replace
+from datetime import UTC, date, datetime
+from pathlib import Path
+
+import numpy as np
+from strategy_core.market import PRODUCTS, SECOND
+from strategy_core.native_windows import FRAMES, LiveWindow, bulk
+
+from .bar_archive import jobs, open_job, scan, select_contract
+from .calendars import load_sessions
+from .databento_common import DAY_NS, instrument_id, to_ns
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def utc_day(number):
+    return datetime.fromtimestamp(int(number) * 86400, UTC).date()
+
+
+def day_batches(store, job, start, end):
+    parts = []
+    previous = None
+    for batch in scan(store, job, start, end):
+        days = batch["ts_event"] // DAY_NS
+        for number in np.unique(days):
+            if parts and previous != number:
+                yield utc_day(previous), np.concatenate(parts)
+                parts = []
+            parts.append(batch[days == number])
+            previous = number
+    if parts:
+        yield utc_day(previous), np.concatenate(parts)
+
+
+def verify_windows(folder, partitions, schedule, conditions, mappings):
+    """Replay every scheduled second of each observed partition from disk."""
+    by_contract = defaultdict(list)
+    for part in partitions:
+        by_contract[part["symbol"]].append(part)
+    counts = Counter()
+    for symbol, parts in by_contract.items():
+        last = None
+        for part in parts:
+            ends, first = schedule[part["trade_date"]]
+            if first != last:
+                live = [LiveWindow(f.seconds) for f in FRAMES]
+                history = np.zeros((0, 6), dtype=np.int64)
+            records = np.load(folder / part["path"], allow_pickle=False)
+            if digest(folder / part["path"]) != part["sha256"]:
+                raise ValueError("Partition checksum mismatch")
+            dense = np.zeros((len(ends), 6), dtype=np.int64)
+            for number in np.unique((ends - SECOND) // DAY_NS):
+                day = utc_day(number)
+                if (
+                    conditions.get(str(day)) != "available"
+                    or instrument_id(mappings, symbol, day) is None
+                ):
+                    dense[(ends - SECOND) // DAY_NS == number, 5] = 1
+            indices = np.searchsorted(ends, records["ts_event"] + SECOND)
+            for col, key in enumerate(("open", "high", "low", "close", "volume")):
+                dense[indices, col] = records[key]
+            joined = np.concatenate((history, dense))
+            for frame, stream in zip(FRAMES, live, strict=True):
+                step = frame.seconds
+                expected = bulk(joined, first - len(history), step)[len(history) // step :]
+                # Feed even the silent seconds, using the same ordinal through the closure.
+                actual = np.empty_like(expected)
+                written = 0
+                for ordinal, row in enumerate(dense, first):
+                    result = stream.update(ordinal, row)
+                    if result is not None:
+                        actual[written] = result
+                        written += 1
+                if written != len(expected) or not np.array_equal(actual, expected):
+                    raise ValueError(f"Replay mismatch: {symbol} {part['trade_date']} {frame.name}")
+                counts[frame.name] += written
+            history = joined[-3600:]
+            last = first + len(ends)
+    return dict(counts)
+
+
+def build(month, output):
+    first_day = date.fromisoformat(month + "-01")
+    end_day = first_day.replace(day=month_calendar.monthrange(first_day.year, first_day.month)[1])
+    if end_day > date(2022, 12, 31):
+        raise ValueError("Pilot restricted to development months through December 2022")
+    product = PRODUCTS["GC"]
+    cal, _, sessions = load_sessions(product, first_day, end_day, 0)
+    trade_date_overrides = {}
+    if first_day == date(2021, 11, 1):
+        # CME assigns the Wednesday evening and Thanksgiving segment to November 26.
+        # The calendar retains both trading intervals and the closure between them.
+        holiday, trade_date = date(2021, 11, 25), date(2021, 11, 26)
+        by_date = {session.trade_date: session for session in sessions}
+        if holiday not in by_date or trade_date not in by_date:
+            raise ValueError("Expected two November 2021 GC Thanksgiving intervals")
+        early = by_date.pop(holiday)
+        by_date[trade_date] = replace(by_date[trade_date], open=early.open, after=early.after)
+        sessions = list(by_date.values())
+        trade_date_overrides[str(holiday)] = str(trade_date)
+    start, end = sessions[0].open, sessions[-1].close
+    matches = [
+        j
+        for j in jobs()
+        if j["product"] == "GC" and to_ns(j["start"]) < end and to_ns(j["end_exclusive"]) > start
+    ]
+    if (
+        len(matches) != 1
+        or to_ns(matches[0]["start"]) > start
+        or to_ns(matches[0]["end_exclusive"]) < end
+    ):
+        raise ValueError("Expected one complete, nonoverlapping GC source")
+    job = matches[0]
+    path = Path(job["file"])
+    from .bar_archive import read_job
+
+    read_job(path.parent, verify=True)
+    manifest = json.loads((path.parent / "manifest.json").read_text())
+    conditions = {
+        r["date"]: r["condition"] for r in json.loads((path.parent / "condition.json").read_text())
+    }
+    store = open_job(job)
+    mappings = store.mappings
+    schedule = {}
+    for session in sessions:
+        ends = cal.slot_ends(session.open, session.close, SECOND)
+        schedule[str(session.trade_date)] = (ends, int(cal.slot_ordinals(ends[:1], SECOND)[0]))
+    closes = np.array([s.close for s in sessions])
+    output.mkdir(parents=True, exist_ok=True)
+    dest = output / f"GC-{month}"
+    with tempfile.TemporaryDirectory(dir=output) as tmp:
+        folder = Path(tmp) / "month"
+        folder.mkdir()
+        total = excluded = 0
+        # Write each UTC slice into its venue trade date and dated outright.
+        for day, rows in day_batches(store, job, start, end):
+            total += len(rows)
+            names = {}
+            for symbol in mappings:
+                iid = instrument_id(mappings, symbol, day)
+                if iid is not None:
+                    if iid in names and names[iid] != symbol:
+                        raise ValueError(f"Ambiguous mapping {day} {iid}")
+                    names[iid] = symbol
+            for iid in np.unique(rows["instrument_id"]):
+                raw = rows[rows["instrument_id"] == iid]
+                symbol = names.get(int(iid))
+                if symbol is None:
+                    raise ValueError(f"No mapping for instrument {iid} on {day}")
+                if not product.is_outright(symbol):
+                    excluded += len(raw)
+                    continue
+                if any(
+                    np.any(raw[k] % product.tick_size) for k in ("open", "high", "low", "close")
+                ) or np.any(raw["volume"] == 0):
+                    raise ValueError(f"Invalid price grid or volume {day} {symbol}")
+                times = raw["ts_event"]
+                session_idx = closes.searchsorted(times, side="right")
+                for ix in np.unique(session_idx):
+                    key = str(sessions[ix].trade_date)
+                    block = raw[session_idx == ix]
+                    ends = schedule[key][0]
+                    if not np.isin(block["ts_event"] + SECOND, ends).all():
+                        raise ValueError(f"Off-calendar observations for {symbol} {key}")
+                    target = folder / key
+                    target.mkdir(exist_ok=True)
+                    np.save(target / f"{symbol}.{day}.npy", block)
+        parts = []
+        totals = Counter()
+        for key in schedule:
+            directory = folder / key
+            for symbol in sorted({p.name.split(".")[0] for p in directory.glob("*.npy")}):
+                chunks = sorted(directory.glob(f"{symbol}.*.npy"))
+                rows = np.concatenate([np.load(p) for p in chunks])
+                p = directory / f"{symbol}.npy"
+                np.save(p, rows)
+                for chunk in chunks:
+                    chunk.unlink()
+                volume = int(rows["volume"].sum())
+                totals[key] += len(rows)
+                parts.append(
+                    dict(
+                        path=str(p.relative_to(folder)),
+                        trade_date=key,
+                        symbol=symbol,
+                        delivery_month=str(product.contract_month(symbol, date.fromisoformat(key))),
+                        rows=len(rows),
+                        volume=volume,
+                        sha256=digest(p),
+                    )
+                )
+        if not parts or sum(totals.values()) + excluded != total:
+            raise ValueError("Incomplete partition build")
+        # Compare each native UTC day against the overlapping venue sessions.
+        compared = 0
+        for day, raw in day_batches(open_job(job), job, start, end):
+            lo = to_ns(str(day))
+            hi = lo + DAY_NS
+            by_symbol = defaultdict(list)
+            for p in parts:
+                ends, _ = schedule[p["trade_date"]]
+                if ends[0] - SECOND >= hi or ends[-1] <= lo:
+                    continue
+                r = np.load(folder / p["path"])
+                by_symbol[p["symbol"]].append(r[(r["ts_event"] >= lo) & (r["ts_event"] < hi)])
+            for symbol, pieces in by_symbol.items():
+                actual = np.concatenate(pieces)
+                if instrument_id(mappings, symbol, day) is None and not len(actual):
+                    continue
+                native = list(select_contract(job, symbol, day, mappings, [raw]))
+                expected = np.concatenate(native) if native else raw[:0]
+                if not np.array_equal(actual, expected):
+                    raise ValueError(f"Native reconciliation failed {day} {symbol}")
+                compared += len(actual)
+        if compared != total - excluded:
+            raise ValueError("Native reconciliation count mismatch")
+        windows = verify_windows(folder, parts, schedule, conditions, mappings)
+        report = dict(
+            version=2,
+            month=month,
+            calendar=cal.name,
+            trade_date_overrides=trade_date_overrides,
+            job_id=job["job_id"],
+            source_files={f["filename"]: f["hash"] for f in manifest["files"]},
+            parent_rows=total,
+            non_outright_rows=excluded,
+            reconciled=compared,
+            windows=windows,
+            sessions={
+                key: dict(
+                    first_ordinal=o,
+                    scheduled_seconds=len(t),
+                    intervals=[
+                        [int(part[0] - SECOND), int(part[-1])]
+                        for part in np.split(t, np.where(np.diff(t) != SECOND)[0] + 1)
+                    ],
+                    utc_conditions={
+                        str(utc_day(d)): conditions.get(str(utc_day(d)), "unknown")
+                        for d in np.unique((t - SECOND) // DAY_NS)
+                    },
+                )
+                for key, (t, o) in schedule.items()
+            },
+            partitions=parts,
+        )
+        index = folder / "manifest.json"
+        index.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
+        if dest.exists():
+            if index.read_bytes() != (dest / "manifest.json").read_bytes() or any(
+                digest(dest / p["path"]) != p["sha256"] for p in parts
+            ):
+                raise ValueError(f"Existing partition set differs: {dest}")
+        else:
+            folder.rename(dest)
+    return dict(
+        path=str(dest),
+        sessions=len(sessions),
+        partitions=len(parts),
+        reconciled=compared,
+        windows=windows,
+    )

@@ -1,6 +1,10 @@
 # OHLCV-1s conversion plan
 
-Implement and validate each boundary before switching its consumers. Step 1 is underway. No historical tick results or weights qualify as a baseline on the new dataset.
+Implement and validate each boundary before switching its consumers. The GC partition and window pilot passed. No historical tick results or weights qualify as a baseline on the new dataset.
+
+## Immediate continuity work
+
+The November 2021 GC pilot reconciles native rows and all three rolling timeframes. Before scaling it, implement historical product calendars, listing/notice/expiry dates, coverage masks for empty sessions, and a causal front selection table. Surface requested versus observed ranges in the UI, beginning with RTY. Benchmark one product-year after the July 2010 discrepancy passes a dated calendar regression. See the [continuity guide](contract-continuity.md) and [pilot results](status.md).
 
 ## 1. Archive to per-contract sessions
 
