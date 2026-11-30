@@ -57,8 +57,8 @@ function App() {
               {jobs.map((job) => (
                 <tr key={job.job_id}>
                   <td>{job.product}</td>
-                  <td>{job.start.slice(0, 19)}</td>
-                  <td>{job.end_exclusive.slice(0, 19)}</td>
+                  <td>{job.start.slice(0, -6)}</td>
+                  <td>{job.end_exclusive.slice(0, -6)}</td>
                   <td>{(job.bytes / 1e9).toFixed(2)}</td>
                   <td>
                     {Object.entries(job.condition_days)
@@ -75,4 +75,8 @@ function App() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(<App />);
+createRoot(document.getElementById("root")!).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+);

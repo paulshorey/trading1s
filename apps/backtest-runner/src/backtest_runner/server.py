@@ -1,26 +1,18 @@
 """Loopback-only local development API. Not an authenticated deployment server."""
 
 import json
-import logging
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from .catalog import describe
+from .json_server import JsonHandler, serve_json
 from .service import backtest, list_runs, read_run, trade_window
 
 TRUSTED_ORIGINS = ("http://localhost:4400", "http://127.0.0.1:4400")
 MAX_BODY = 16384
 
 
-class Handler(BaseHTTPRequestHandler):
-    def reply(self, status: int, body) -> None:
-        data = json.dumps(body, allow_nan=False).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(data)
+class Handler(JsonHandler):
+    failure_message = "Research run failed; check the server log"
 
     def route(self):
         url = urlparse(self.path)
@@ -59,26 +51,6 @@ class Handler(BaseHTTPRequestHandler):
             return backtest(json.loads(self.rfile.read(size)))
         raise FileNotFoundError("Unknown route")
 
-    def dispatch(self) -> None:
-        try:
-            self.reply(200, self.route())
-        except FileNotFoundError:
-            self.reply(404, {"error": "Resource not found"})
-        except (ValueError, TypeError, KeyError) as error:
-            self.reply(400, {"error": str(error)})
-        except Exception:
-            logging.exception("Research API failed")
-            self.reply(500, {"error": "Research run failed; check the server log"})
-
-    do_GET = do_POST = dispatch
-
 
 def serve(port: int) -> None:
-    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    print(f"Research API: http://127.0.0.1:{port}", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    serve_json(port, Handler)

@@ -51,11 +51,11 @@ command returns when the new engine boundary passes the gates in the working pla
 Write on the PR the commit tested, the counts passed and skipped, and why anything was
 skipped; a later push needs the run again unless it changed only documentation. A PR that
 changes only documentation or comments needs neither. Mark a new test `@pytest.mark.slow`
-when it takes more than about ten seconds. The whole suite can also be run on GitHub by
-hand: the workflow's "Run workflow" with `full` ticked.
+when it takes more than about ten seconds. To run the whole suite on GitHub, select
+`full` under the workflow's **Run workflow** option.
 
 The two Python test suites take about 25 minutes each: run them in the background with
 their output in a file, and never piped through `tail`, which shows nothing until the end.
-Do not edit Python source while a suite, `research yardstick`, `research policy`, or
-`research ingest` is running: their workers import the code again, and a run records and
-checks the hash of the source it started with. Documentation can be edited meanwhile.
+Do not edit Python source while a Python test suite or research job is running. Workers
+can import the code again and research runs can check their starting source hash.
+Documentation can be edited meanwhile.

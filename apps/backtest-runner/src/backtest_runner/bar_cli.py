@@ -3,16 +3,17 @@
 import argparse
 import json
 from datetime import date
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+from databento import BentoError
+
 from .bar_archive import contract_day, jobs
-from .catalog import to_ns
-from .server import Handler
+from .databento_common import DAY_NS, to_ns
+from .json_server import JsonHandler, serve_json
 
 
-class BarHandler(Handler):
+class BarHandler(JsonHandler):
     def route(self):
         path = urlparse(self.path).path
         if self.command == "GET" and path == "/api/catalog":
@@ -36,8 +37,7 @@ def main() -> None:
     args = parser.parse_args()
     try:
         if args.command == "serve":
-            with ThreadingHTTPServer(("127.0.0.1", args.port), BarHandler) as server:
-                server.serve_forever()
+            serve_json(args.port, BarHandler)
             return
         if args.command == "catalog":
             result = jobs(verify=args.verify)
@@ -47,29 +47,36 @@ def main() -> None:
                 job
                 for job in jobs()
                 if job["product"] == args.product
-                and to_ns(job["start"]) <= start < to_ns(job["end_exclusive"])
+                and to_ns(job["start"]) <= start
+                and start + DAY_NS <= to_ns(job["end_exclusive"])
             ]
             if len(matches) != 1:
                 raise ValueError(
-                    f"Expected one job for {args.product} on {args.day}, found {len(matches)}"
+                    f"Expected one job covering the full UTC day {args.day} for "
+                    f"{args.product}, found {len(matches)}"
                 )
-            rows = volume = 0
-            for batch in contract_day(matches[0], args.contract, args.day):
-                rows += len(batch)
-                volume += int(batch["volume"].sum())
-            condition_file = Path(matches[0]["file"]).parent / "condition.json"
+            job = matches[0]
+            condition_file = Path(job["file"]).parent / "condition.json"
             conditions = json.loads(condition_file.read_text())
             condition = next(
                 (row["condition"] for row in conditions if row["date"] == str(args.day)), "unknown"
             )
+            if condition not in ("available", "degraded"):
+                raise ValueError(
+                    f"Dataset condition for {args.day} in {job['job_id']}: {condition}"
+                )
+            rows = volume = 0
+            for batch in contract_day(job, args.contract, args.day):
+                rows += len(batch)
+                volume += int(batch["volume"].sum())
             result = {
                 "dataset_condition": condition,
-                "job_id": matches[0]["job_id"],
+                "job_id": job["job_id"],
                 "contract": args.contract,
                 "utc_day": str(args.day),
                 "observed_seconds": rows,
                 "volume": volume,
             }
         print(json.dumps(result, indent=2))
-    except (OSError, ValueError, KeyError, RuntimeError) as error:
+    except (BentoError, OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
         parser.exit(1, f"Error: {error}\n")

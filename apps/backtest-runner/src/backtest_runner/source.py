@@ -31,6 +31,7 @@ from strategy_core.market import (
 
 from .calendars import Session
 from .catalog import MARKET, DbnFile, verify
+from .databento_common import instrument_id
 
 SIDES = {b"B": 1, b"A": -1}  # Databento: B = bid or buyer aggressor, A = ask or seller aggressor
 DAY = 86_400 * NS
@@ -65,14 +66,6 @@ class DayCache:
                 self.items.popitem(last=False)
         self.items.move_to_end(key)
         return self.items[key]
-
-
-def instrument_id(mappings: dict, symbol: str, day: date) -> int | None:
-    """Instrument IDs are unique only within a day; resolve the raw symbol for this date."""
-    for interval in mappings.get(symbol, []):
-        if interval["start_date"] <= day < interval["end_date"]:
-            return int(interval["symbol"])
-    return None
 
 
 def to_trades(records: np.ndarray) -> Trades:

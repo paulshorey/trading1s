@@ -1,7 +1,6 @@
 # Research storage
 
-> Inherited implementation reference. See the [OHLCV-1s conversion plan](../../docs/project/plan.md) for the active pipeline.
-
+> Inherited MBP-1 implementation reference. The current public CLI exposes the bar catalog and audit. Database migration and registration commands will return after bar storage passes the [conversion gates](../../docs/project/plan.md#6-storage-ui-and-retirement).
 
 Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:
@@ -34,7 +33,7 @@ and of CVD, `market.pivot_rsi_<rows>` and `market.pivot_cvd_<rows>` for each tim
 row per step row and scale; the fast ones at ten-second ends), and their views.
 Runs and ML rows come next.
 
-## Local setup
+## PostgreSQL test setup
 
 The database runs on the Homebrew `postgresql@18` service at `127.0.0.1:5432` with
 local trust authentication (no password). The app reads `TRADING1S_DATABASE_URL`,
@@ -44,9 +43,7 @@ defaulting to `postgresql://trading1s@127.0.0.1:5432/trading1s`.
 brew services start postgresql@18
 psql -d postgres -c "CREATE ROLE trading1s LOGIN CREATEDB"
 psql -d postgres -c "CREATE DATABASE trading1s OWNER trading1s"
-uv run research db migrate      # apply pending migrations
-uv run research db status       # applied, pending, or changed files
-uv run research db register     # record downloaded Databento files
+pnpm test
 ```
 
 Server settings for bulk loads were applied with `ALTER SYSTEM` (`postgresql.auto.conf`):
@@ -57,17 +54,10 @@ throwaway `trading1s_test_*` databases; CI runs them against a `postgres:18` ser
 
 ## Migrations
 
-Add `NNNN_short_name.sql` with the next number. `research db migrate` applies each
-pending file once, in order, in a transaction, and records its SHA-256 in
-`meta.schema_migration`. Never edit an applied file; the runner refuses to continue
-when one changes. Add a new migration instead.
-
-Every stored row is derived from the DBN files, so the migrations can be folded into a new
-baseline when their history stops being useful, as on November 4, 2026. That replaces the
-database: with Paul's approval, drop the schemas (`DROP SCHEMA market, research, ml, meta
-CASCADE`), run `research db migrate` and `research db register`, then rebuild every stored
-product with `research ingest run GC SI` (name each product stored before). Agents apply migrations to the local
-database when their code needs them ([AGENTS.md](../../AGENTS.md#local-database-agents-may-write-to-it)).
+Add `NNNN_short_name.sql` with the next number. The migration runner applies each pending
+file once, in order, in a transaction, and records its SHA-256 in `meta.schema_migration`.
+Use new migration files for the bar pipeline and preserve applied migrations. See the
+[workspace storage rules](../../AGENTS.md#research-and-storage).
 
 ## One-second and one-minute rows
 
