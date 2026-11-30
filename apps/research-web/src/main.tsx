@@ -81,7 +81,7 @@ function App() {
         <a className="brand" href="/">
           ◫{" "}
           <span>
-            TRADING<span className="brand-light"> / RESEARCH</span>
+            TRADING1S<span className="brand-light"> / RESEARCH</span>
           </span>
         </a>
         <span className="status">

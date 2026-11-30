@@ -1,6 +1,6 @@
 """PostgreSQL connection and schema migrations.
 
-The database URL comes from `TRADING_DATABASE_URL`, defaulting to the local
+The database URL comes from `TRADING1S_DATABASE_URL`, defaulting to the local
 Homebrew PostgreSQL database set up for this project. Migrations are numbered SQL
 files in `lib/db-research/migrations/` (`0001_name.sql`), applied once each, in
 order, inside a transaction. An applied migration must never change; add a new one.
@@ -16,17 +16,17 @@ import psycopg
 
 from .catalog import ROOT, DbnFile
 
-DEFAULT_URL = "postgresql://trading@127.0.0.1:5432/trading"
+DEFAULT_URL = "postgresql://trading1s@127.0.0.1:5432/trading1s"
 MIGRATIONS = ROOT / "lib/db-research/migrations"
 NAME = re.compile(r"^(\d{4})_([a-z0-9_]+)\.sql$")
 
 
 def database_url() -> str:
-    return os.environ.get("TRADING_DATABASE_URL", DEFAULT_URL)
+    return os.environ.get("TRADING1S_DATABASE_URL", DEFAULT_URL)
 
 
 def connect(url: str | None = None) -> psycopg.Connection:
-    return psycopg.connect(url or database_url(), application_name="trading-research")
+    return psycopg.connect(url or database_url(), application_name="trading1s")
 
 
 @dataclass(frozen=True)

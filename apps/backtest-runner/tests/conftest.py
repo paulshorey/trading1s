@@ -15,14 +15,14 @@ sys.path.insert(0, str(Path(__file__).parent))
 @pytest.fixture
 def database():
     """A throwaway database on the configured server, dropped afterwards. Skips when the
-    server is unreachable unless TRADING_REQUIRE_DB is set (CI sets it)."""
+    server is unreachable unless TRADING1S_REQUIRE_DB is set (CI sets it)."""
     base = conninfo.conninfo_to_dict(db.database_url())
     admin = conninfo.make_conninfo(**{**base, "dbname": "postgres"})
-    name = f"trading_test_{uuid.uuid4().hex[:10]}"
+    name = f"trading1s_test_{uuid.uuid4().hex[:10]}"
     try:
         conn = psycopg.connect(admin, autocommit=True, connect_timeout=3)
     except psycopg.OperationalError as error:
-        if os.environ.get("TRADING_REQUIRE_DB"):
+        if os.environ.get("TRADING1S_REQUIRE_DB"):
             raise
         pytest.skip(f"PostgreSQL not reachable: {error}")
     with conn:

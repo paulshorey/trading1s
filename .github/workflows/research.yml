@@ -1,4 +1,4 @@
-name: Research workspace
+name: trading1s
 on:
   push:
     branches: [main]
@@ -18,16 +18,16 @@ jobs:
       postgres:
         image: postgres:18
         env:
-          POSTGRES_USER: trading
-          POSTGRES_DB: trading
+          POSTGRES_USER: trading1s
+          POSTGRES_DB: trading1s
           POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
         options: >-
-          --health-cmd "pg_isready -U trading" --health-interval 5s --health-timeout 5s
+          --health-cmd "pg_isready -U trading1s" --health-interval 5s --health-timeout 5s
           --health-retries 10
     env:
-      TRADING_DATABASE_URL: postgresql://trading@127.0.0.1:5432/trading
-      TRADING_REQUIRE_DB: "1"
+      TRADING1S_DATABASE_URL: postgresql://trading1s@127.0.0.1:5432/trading1s
+      TRADING1S_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
