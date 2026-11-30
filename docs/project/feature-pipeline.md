@@ -1,5 +1,8 @@
 # Feature pipeline: tiers, stages, and database rules
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 This is the frame every stored value fits into: calculations run in tiers, each tier is
 made of stages, and a few database rules keep every stage rebuildable. Swing and structure
 semantics are in the [pivot and structure contract](pivot-structure-design.md). The
@@ -123,7 +126,7 @@ stage, and a changed one is rebuilt alone. A stage may also emit events next to 
 
 ## Model stages
 
-No trained model sits in the middle of the stage graph ([decision 29](roadmap.md#decisions)).
+No trained model sits in the middle of the stage graph ([decision 29](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
 The decision model is the only trained model and reads the stages; nothing reads it. If a
 model's output ever becomes a stage, it must be scored walk-forward (fitted only on
 sessions that ended before the block it scores, less a purge as long as its label's
@@ -136,7 +139,7 @@ These choices are fixed, because changing them would mean rewriting every table.
 - **Row grid.** One row per scheduled-open slot and contract, keyed
   `(contract_id, slot_ordinal, end_ns)`, with monthly partitions on `end_ns`. Sparse layers
   are computed on the same grid but may store only the rows that are read: the fast swing
-  scales do ([rule](ingestion.md#fast-swing-rows-are-stored-sparsely)).
+  scales do ([rule](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#fast-swing-rows-are-stored-sparsely)).
 - **One table per stage.** Each stage owns its tables and replaces a session's rows (and
   events) in one transaction. For a stage with variants the replacement covers only the
   variant being built, `(stage, variant, session)`.

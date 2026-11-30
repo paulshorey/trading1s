@@ -1,5 +1,8 @@
 # Build log
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 The full text before it was shortened on November 27, 2026 is
 [archived](../archive/build-log-original-2026-11-27.md).
 
@@ -11,7 +14,7 @@ withdrawn reversal design has its own record in
 
 ## The clock and session inputs (November 27, 2026)
 
-[Decision 43](roadmap.md#decisions); [spec](clock-spec.md), frozen before the build.
+[Decision 43](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions); [spec](clock-spec.md), frozen before the build.
 
 **Built** (`stage_clock.py`): `clock_1s`, nine inputs computed from the calendar and the
 product alone: the time of day in New York time as a point on a circle, the seconds until
@@ -35,7 +38,7 @@ same main hours do not test what the inputs are for.
 
 ## Swings and structure of RSI and of CVD (November 24, 2026)
 
-Build-order item 11, step 5 of the process ([decision 41](roadmap.md#decisions);
+Build-order item 11, step 5 of the process ([decision 41](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions);
 [spec](series-structure-spec.md), frozen before the build and before the model run).
 
 **What a series is.** One value per aggregated row of a timeframe, at the row's close: the
@@ -111,7 +114,7 @@ shorter horizons, the seconds between minute ends, and results after costs were 
 `research verify` again found identical features and all 18 trades. The 1,296-line
 fingerprint kept every earlier line and added 288 for the new RSI scales. The retired
 scales' rows were then deleted with Paul's agreement (61.3 million rows, 4.6 million
-events). Removing their 288 lines left 1,008 in the [baseline](status.md#this-machine).
+events). Removing their 288 lines left 1,008 in the [baseline](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/status.md#this-machine).
 
 **Two more corrections from review** (November 27). The policy opens and closes nothing on a
 row where a swing scale has no confirmed high or low yet, which training leaves out
@@ -198,9 +201,9 @@ stage reads, made together because each forces a rebuild of every table.
 
 - **`cvd`**, on the rows of every step (`bar_1s`, `bar_10s`, `bar_1m`): buy minus sell volume
   through the life of a contract. `session_cvd` restarts at each session open; `cvd` never
-  does, so a swing of it can cross the daily break ([decision 41](roadmap.md#decisions)).
+  does, so a swing of it can cross the daily break ([decision 41](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
   It is NULL only on a missing row. Both stay stored.
-- **The ATR floor** ([decision 23](roadmap.md#decisions); `strategy_core/normalizer.py`).
+- **The ATR floor** ([decision 23](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions); `strategy_core/normalizer.py`).
   Every value in ATRs now divides by the larger of the ATR and the last sampled book spread:
   the window features, the indicators, the statistics, the volatility family, and the frozen
   ATR of the swings. `atr_bps` and `atr_price` are unchanged, and where the floor does not
@@ -309,7 +312,7 @@ Build-order item 8, step 4 of the process.
 
 ## The engine makes position decisions (November 24, 2026)
 
-Build-order item 7, step 6 of the process ([decisions 35 to 39](roadmap.md#decisions)). The
+Build-order item 7, step 6 of the process ([decisions 35 to 39](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). The
 rules it built (decision at every second in two parts, market and passive entries, brackets
 without a time limit and sized by any timeframe's ATR, a moved stop, risk sizing and the
 daily limit, the trend gate, closing orders, and the costs a strategy sees) are described
@@ -330,7 +333,7 @@ stored row changed.
 
 ## The reversal design, withdrawn (November 23, 2026)
 
-Paul withdrew the trained reversal model ([decision 29](roadmap.md#decisions)) on November
+Paul withdrew the trained reversal model ([decision 29](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)) on November
 23, 2026, and the code, tables, and commands that served it were removed (last commit that
 has them: `df5a907`). What was tried: label stages that recorded, for a swing candidate, whether
 price completed the reversal; a benchmark of swing detectors against hindsight turning points;
@@ -345,7 +348,7 @@ in [build-log-withdrawn.md](../archive/build-log-withdrawn.md).
 ## The new machine (November 23, 2026)
 
 The database was rebuilt from the DBN files on the new Mac (Apple M1 Max, 10 cores, 64 GB,
-4 TB), following [the handoff](status.md#setting-up-another-machine).
+4 TB), following [the handoff](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/status.md#setting-up-another-machine).
 
 - `research catalog --verify`: 622 files, 29.19 GB, no checksum failure, 12 files `degraded`.
 - Migrations `0001` to `0009` applied; 622 files registered. (The old registry listed 1,866:
@@ -360,7 +363,7 @@ The database was rebuilt from the DBN files on the new Mac (Apple M1 Max, 10 cor
 - **The fingerprints could not be compared.** The old machine's fingerprint file was
   unavailable, so the two processors' floats could not be compared bit for bit. Paul chose
   the new machine's build as the starting point. Its fingerprint then had 576 lines by
-  table, contract, and variant. See the [current baseline](status.md#this-machine).
+  table, contract, and variant. See the [current baseline](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/status.md#this-machine).
 - **What stands in for it, in part:** a replay of the candidates on the rebuilt database
   reproduced every number of the two tables recorded on November 19, so the results that
   depend on the fast labels, both ATRs, the slow swings, and every trade and book record of
@@ -436,7 +439,7 @@ Build-order item 4. `10m@10s` is a window of 60 rows of ten seconds, between `1m
 Decisions made here:
 
 - **The fast swing rows are kept at every ten-second row's end**, not only at minute ends
-  ([rule](ingestion.md#fast-swing-rows-are-stored-sparsely)), so a decision on
+  ([rule](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#fast-swing-rows-are-stored-sparsely)), so a decision on
   the middle timeframe finds the fast scales in storage. `pivot_1s` went from 14,286,813 to
   31,095,900 rows.
 - **`stats_*` column names stay** (`minute_returns`, `up_minute_ratio`, `vr_5`); on another
@@ -510,7 +513,7 @@ between trades shows what a simulated order would really have paid.
 
 - **Files:** all 1,878 files match their manifests (size and SHA-256), and all 1,866 data
   files decode completely: 5.94 billion records, 222.8 million trades, receive order sorted
-  ([data](ingestion.md#the-data-on-this-machine)).
+  ([data](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#the-data-on-this-machine)).
 - **Same as TBBO:** four whole sessions of MBP-1 trades (GCZ6 and SIZ6 2026-09-15, GCG6
   2025-12-10, SIK6 2026-03-16) equal the stored second rows for all 82,800 seconds each: 0
   differences. A pilot ingest from MBP-1 (GCZ6 and SIZ6, 2026-09-08 to 09-18, 47 s) equals
@@ -687,7 +690,7 @@ stages bit for bit (a test keeps it so); `verify` compares an hour at a time (2.
 week). One edge case waits for a `source.py` change: if a download started partway through a
 session, a backtest whose warm-up reaches before it would read that partial session while
 storage skips it. No download does this (MBP-1 starts on Saturday 2025-11-08)
-([todo](status.md#open-items)).
+([todo](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/status.md#open-items)).
 
 **Baseline rebuild** (November 4, with Paul's authorization to reset the experimental
 database): the four project schemas were dropped, `0001_baseline` applied, 2,182 files

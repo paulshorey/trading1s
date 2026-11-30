@@ -1,7 +1,10 @@
 # Swings and structure of RSI and of CVD: spec
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 The current definition. Step 5
-of the process, [decision 41](roadmap.md#decisions). What was measured to choose it, and
+of the process, [decision 41](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions). What was measured to choose it, and
 what the model test found, is in [results.md](results.md#do-the-swings-of-rsi-and-cvd-add-skill).
 
 ## In plain words

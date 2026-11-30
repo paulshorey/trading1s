@@ -43,7 +43,7 @@ yarn-error.log*
 *.pem
 
 # Research data and generated outputs; manifests/reports stay in git
-/data/databento/
+/data/databento
 /data/sample/
 /data/runs/
 __pycache__/

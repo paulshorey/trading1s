@@ -1,9 +1,12 @@
 # The clock and session inputs: spec
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 The [dated venue clocks](#dated-venue-clocks) are the inputs used by training and
 replay. The original experiment specification below was frozen on November 27,
 2026 before run 13. It records step 1 of the process and
-[decision 43](roadmap.md#decisions).
+[decision 43](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions).
 
 ## In plain words
 
@@ -74,7 +77,7 @@ new features beside the 1,449.
 of two metals. The first run's horizon map gave the session inputs alone no skill at any
 horizon. The inputs are built anyway: they are cheap, they let the model condition every
 other input on the time of day, and they matter more once products with different main
-hours are trained together ([decision 42](roadmap.md#decisions)).
+hours are trained together ([decision 42](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
 
 **Result:** no detectable gain at either horizon
 ([run 13](results.md#do-the-clock-and-session-inputs-add-skill)).

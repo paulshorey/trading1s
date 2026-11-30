@@ -1,5 +1,8 @@
 # Design notes that the code cites
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 The code points to this file by section and finding number, so the numbers below keep
 the numbering of the original plan. The plan itself (the proposal, its decisions, the
 step-by-step work and its results) is finished and archived in

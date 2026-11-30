@@ -1,5 +1,8 @@
 # Backtest and live engine
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 One engine serves backtests, rehearsals, and (next) live sessions. Strategy logic,
 features, and simulated fills are the same code in every mode; only the data source
 and the pace differ. Historical runs and second-by-second rehearsal of recorded
@@ -26,7 +29,7 @@ It holds 1,590 features: the windows, indicators, swings of price, RSI, and CVD,
   the latest completed row of the slower timeframes with its age.
 - **Trend gate:** a long is not opened while a named trend feature (any timeframe) is
   down, and a short not while one is up. A mixed or unknown trend forbids nothing
-  (`strategies.trend_gate`, [decision 38](roadmap.md#decisions)).
+  (`strategies.trend_gate`, [decision 38](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
 - **Bracket:** a target and a stop, each a multiple of one timeframe's ATR at the
   decision (`Bracket.atr`; the decision model uses the slow `1h@1m` ATR, the same
   distance both ways). It has no time limit by default for the decision model
@@ -78,7 +81,7 @@ All times are UTC nanoseconds. Each configurable delay applies in every mode (de
 3. **Decision.** Features of the second ending at `T` are computed at `T + close_delay`,
    and the strategy decides then. The position is long, flat, or short and moves one
    step per decision: while flat, the signal opens a position; while one is open, the
-   closing decision closes it ([decision 35](roadmap.md#decisions)). A strategy that
+   closing decision closes it ([decision 35](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). A strategy that
    makes no closing decisions leaves every position to its bracket.
 4. **Entry.** The order reaches the exchange `order_latency` later.
    - A **market entry** fills then, at the best ask (buy) or bid (sell) of the book after
@@ -115,7 +118,7 @@ All times are UTC nanoseconds. Each configurable delay applies in every mode (de
    contracts as keep its stop's risk within `risk_pct` of the account; a signal whose one
    contract risks more is not traded and is counted. Once a session's closed trades have
    lost `daily_loss_pct` of the account, no position is opened until the next session
-   ([decision 36](roadmap.md#decisions)). Without an account size every trade is
+   ([decision 36](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). Without an account size every trade is
    `contracts`, and `daily_loss_r` sets the same limit in R.
 7. **Costs for the decision.** A strategy also sees `exec.spread_r` and `exec.commission_r`:
    the spread of the book the engine holds at the row and both commissions, over the stop
@@ -224,7 +227,7 @@ Every product uses Databento MBP-1 under identical rules. MBP-1 records every tr
 every change to the best bid and ask: price, displayed size, and order count on each side,
 one price level deep. A trade record carries the book just before the trade; these records
 alone are exactly the TBBO schema, and they reproduce the second rows stored from TBBO
-field for field ([check](ingestion.md#the-data-on-this-machine)).
+field for field ([check](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/ingestion.md#the-data-on-this-machine)).
 
 **Exact:** every trade's price, size, aggressor side, and time, so OHLCV, VWAP, buy and
 sell volume, CVD, trade counts and sizes, and sweeps are exact at any resolution and in

@@ -1,7 +1,10 @@
 # The first decision model (the yardstick): spec
 
+> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+
+
 The current specification of the one trained model's first version. It is step 6 of the
-[process](roadmap.md#the-process-and-where-it-stands). What each run found is in [results.md](results.md);
+[process](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#the-process-and-where-it-stands). What each run found is in [results.md](results.md);
 where this page was changed after a result was seen, a line says so.
 
 ## In plain words
@@ -18,9 +21,9 @@ forecasts zero and trades nothing ([results](results.md)).
 
 | Setting | Value |
 | --- | --- |
-| Decision rows | Every `1m@1s` row (every second) of a warm front session, January 2 to August 31, 2026 (171 trade dates a product), with every timeframe's features as of that second ([decision 38](roadmap.md#decisions)). Training reads one row a minute (the second that ends the minute): neighbours share 59 of 60 window rows and almost all of their label |
+| Decision rows | Every `1m@1s` row (every second) of a warm front session, January 2 to August 31, 2026 (171 trade dates a product), with every timeframe's features as of that second ([decision 38](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). Training reads one row a minute (the second that ends the minute): neighbours share 59 of 60 window rows and almost all of their label |
 | Features | Every feature the engine holds at the row (1,590), read as the engine reads them. No price level, contract, or product identity |
-| Splits | Test months May to August 2026 (`periods.TEST_MONTHS`). The model that scores a month is fitted on all earlier sessions of both products except the last one before the month. On six years: by quarter, as [frozen](roadmap.md#how-results-are-judged) |
+| Splits | Test months May to August 2026 (`periods.TEST_MONTHS`). The model that scores a month is fitted on all earlier sessions of both products except the last one before the month. On six years: by quarter, as [frozen](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#how-results-are-judged) |
 
 **Eligibility** is decided at the row and counted by reason:
 
@@ -30,7 +33,7 @@ forecasts zero and trades nothing ([results](results.md)).
   [results.md](results.md#run-9-one-row-a-session-fewer).
 - No file of the session is flagged.
 - The engine holds a usable book whose spread is at most a quarter of the stop distance
-  ([decisions 21, 23, 27](roadmap.md#decisions)).
+  ([decisions 21, 23, 27](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
 - Every stage slice exists and every fixed warm-up has elapsed. A swing scale is ready when
   it has confirmed both a high and a low in its current segment; each decision checks all
   scales at that minute, and a later gap can end a segment and make rows ineligible until
@@ -41,7 +44,7 @@ forecasts zero and trades nothing ([results](results.md)).
 
 - Reference price: the mid-price of the book the engine holds at the decision.
 - One R is 1.5 ATRs of the latest completed `1h@1m` row, fixed at the row: the distance to
-  the stop and to the target ([decision 39](roadmap.md#decisions)).
+  the stop and to the target ([decision 39](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)).
 - Trades are read in order from the decision until the session's forced exit: `+1` if price
   reaches one R above the reference first, `-1` if it reaches one R below first, else the
   move of the mid-price at the forced exit in R, which lies between them.
@@ -105,16 +108,16 @@ It runs in the [engine](engine.md), every second.
 
 | Setting | Value |
 | --- | --- |
-| Position and decisions | The position is long, flat, or short. At every eligible decision row the policy decides buy, sell, or nothing, and the position moves one step ([decision 35](roadmap.md#decisions)). A sell while long closes the long with a market order and cancels its orders; a sell at a later row, while flat, opens a short. Buys mirror this |
+| Position and decisions | The position is long, flat, or short. At every eligible decision row the policy decides buy, sell, or nothing, and the position moves one step ([decision 35](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). A sell while long closes the long with a market order and cancels its orders; a sell at a later row, while flat, opens a short. Buys mirror this |
 | Cost `c` | The round trip's cost in R at the row: the spread plus both commissions, over the stop distance |
 | Opening | While flat: buy if the forecast is above `c`, sell if it is below `-c`. A position is opened only when the move forecast is larger than what the trade costs |
-| Trend gate | A buy opens a long only when no timeframe's `trend` on its 3 ATR zigzag is down, and a sell opens a short only when none is up ([decision 38](roadmap.md#decisions)). The gate never blocks a closing decision. The share of seconds it leaves open is reported, and the default policy is also run without it, as its control |
+| Trend gate | A buy opens a long only when no timeframe's `trend` on its 3 ATR zigzag is down, and a sell opens a short only when none is up ([decision 38](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). The gate never blocks a closing decision. The share of seconds it leaves open is reported, and the default policy is also run without it, as its control |
 | Bracket, under every rule | A stop one R against the entry, a target one R in favour, and the session's forced exit. No time limit. It never blocks a decision: a closing decision acts whatever it says |
 | Entry `cross` | A market order |
-| Entry `passive` | A limit order at the best bid for a buy (best ask for a sell) of the book it meets, cancelled after 5 seconds ([decision 28](roadmap.md#decisions)). Unfilled, the next second decides again. The threshold stays `c` for both entries, so they are compared on the same decisions |
+| Entry `passive` | A limit order at the best bid for a buy (best ask for a sell) of the book it meets, cancelled after 5 seconds ([decision 28](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)). Unfilled, the next second decides again. The threshold stays `c` for both entries, so they are compared on the same decisions |
 | Passive fills | Base: the order joins the back of the displayed size and fills when that much has traded at its price since it arrived, or a trade prints through it. Stressed: only a trade through it. MBP-1 cannot say which is nearer the truth; paper trading will |
 | Executions and costs | `base` and `stressed` (250 ms, one extra tick on marketable orders, the strict fill rule); full-size and micro costs |
-| Risk | Variables of the run ([decision 36](roadmap.md#decisions)): 0.5% of the account risked between entry and stop, and no new position on a trade date once 2% is lost (four losing trades). Results are in R, as if a position could be sized exactly. Beside them, for an account of $100,000 in whole micro contracts: the result in percent, and the trades skipped because one contract risks more than the allowance |
+| Risk | Variables of the run ([decision 36](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)): 0.5% of the account risked between entry and stop, and no new position on a trade date once 2% is lost (four losing trades). Results are in R, as if a position could be sized exactly. Beside them, for an account of $100,000 in whole micro contracts: the result in percent, and the trades skipped because one contract risks more than the allowance |
 | Portfolio | One position at a time across the products. Results for buys and sells apart, by product, by month. The engine runs one product, so so far each product has had its own portfolio and daily limit |
 | Sensitivity | The opening threshold at 0.5, 2, and 4 times `c`, reported beside the result. The threshold `c` is the result; the others only show how it depends on that choice |
 
@@ -122,7 +125,7 @@ It runs in the [engine](engine.md), every second.
 
 | Rule | While long (mirror for a short) |
 | --- | --- |
-| `hold` | No closing decision. The default and the headline result ([decision 37](roadmap.md#decisions)): the simple, traditional trade, and exactly the one the label describes |
+| `hold` | No closing decision. The default and the headline result ([decision 37](https://github.com/paulshorey/trading1s/blob/aff9ce09a1d5b61d34ca2fef36acca71f2e8ac14/docs/project/roadmap.md#decisions)): the simple, traditional trade, and exactly the one the label describes |
 | `turn` | Sell when the forecast is at or below 0. The cost of closing is paid sooner or later by every position, so it is no reason to stay in one that the forecast no longer favours. Reopening needs the forecast beyond `c` again, so a forecast hovering near zero cannot trade in and out |
 | `opposite` | Sell only when the forecast is below `-c`, the level that would open a short. The position rides through weak forecasts and leaves on a clear turn |
 

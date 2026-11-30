@@ -1,0 +1,82 @@
+"""Public entry points for the OHLCV research workspace."""
+
+import argparse
+import json
+from datetime import date
+from pathlib import Path
+from urllib.parse import urlparse
+
+from databento import BentoError
+
+from .bar_archive import contract_day, jobs
+from .databento_common import DAY_NS, to_ns
+from .json_server import JsonHandler, serve_json
+
+
+class BarHandler(JsonHandler):
+    def route(self):
+        path = urlparse(self.path).path
+        if self.command == "GET" and path == "/api/catalog":
+            return jobs()
+        if self.command == "GET" and path == "/api/health":
+            return {"status": "ok", "schema": "ohlcv-1s"}
+        raise FileNotFoundError("Unknown OHLCV route")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="research", description="Databento OHLCV-1s research")
+    sub = parser.add_subparsers(dest="command", required=True)
+    catalog = sub.add_parser("catalog", help="List bar jobs and requested UTC ranges")
+    catalog.add_argument("--verify", action="store_true", help="Verify manifest SHA-256 digests")
+    audit = sub.add_parser("audit-day", help="Check native records for one outright and UTC day")
+    audit.add_argument("product")
+    audit.add_argument("contract")
+    audit.add_argument("day", type=date.fromisoformat)
+    serve = sub.add_parser("serve", help="Serve the local bar catalog")
+    serve.add_argument("--port", type=int, default=8001)
+    args = parser.parse_args()
+    try:
+        if args.command == "serve":
+            serve_json(args.port, BarHandler)
+            return
+        if args.command == "catalog":
+            result = jobs(verify=args.verify)
+        else:
+            start = to_ns(args.day.isoformat())
+            matches = [
+                job
+                for job in jobs()
+                if job["product"] == args.product
+                and to_ns(job["start"]) <= start
+                and start + DAY_NS <= to_ns(job["end_exclusive"])
+            ]
+            if len(matches) != 1:
+                raise ValueError(
+                    f"Expected one job covering the full UTC day {args.day} for "
+                    f"{args.product}, found {len(matches)}"
+                )
+            job = matches[0]
+            condition_file = Path(job["file"]).parent / "condition.json"
+            conditions = json.loads(condition_file.read_text())
+            condition = next(
+                (row["condition"] for row in conditions if row["date"] == str(args.day)), "unknown"
+            )
+            if condition not in ("available", "degraded"):
+                raise ValueError(
+                    f"Dataset condition for {args.day} in {job['job_id']}: {condition}"
+                )
+            rows = volume = 0
+            for batch in contract_day(job, args.contract, args.day):
+                rows += len(batch)
+                volume += int(batch["volume"].sum())
+            result = {
+                "dataset_condition": condition,
+                "job_id": job["job_id"],
+                "contract": args.contract,
+                "utc_day": str(args.day),
+                "observed_seconds": rows,
+                "volume": volume,
+            }
+        print(json.dumps(result, indent=2))
+    except (BentoError, OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        parser.exit(1, f"Error: {error}\n")

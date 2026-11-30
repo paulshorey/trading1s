@@ -1,30 +1,14 @@
-# Research data
+# OHLCV-1s archive
 
-Local data, not in git (except this file). Back it up: the DBN files are the permanent
-archive that every stored row is rebuilt from.
+Store one Databento job per folder under `data/databento/ohlcv-1s/ROOT--FIRST--LAST/` (inclusive UTC dates in folder names). Each of the initial jobs requested one `ROOT.FUT` parent. The metadata and DBN mapping identify the underlying instruments. A parent can include calendar spreads.
 
-| Path                                                                     | Contents                                                                                                             |
-| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| `databento/mbp-1/<ROOT>--2025-11-08--2026-11-07/`                        | One Databento batch job per product (GC and SI today), exactly as delivered                      |
-| `databento/mbp-1/<job>/glbx-mdp3-YYYYMMDD.mbp-1.dbn.zst`                 | One UTC day of MBP-1: every trade and every change to the best bid and ask, all contracts and spreads of the product |
-| `databento/mbp-1/<job>/manifest.json`, `metadata.json`, `condition.json` | File checksums, the job's query (dataset, schema, date range), per-day data quality                                  |
-| `databento/definition/` (not downloaded yet)                             | Contract definitions (expirations, tick sizes)                                                                       |
-| `runs/`                                                                  | Saved backtest runs (JSON)                                                                                           |
+The compressed file is named `ROOT--FIRST--LAST.ohlcv-1s.dbn.zst`. The original vendor filename in the same folder is a relative symlink to that payload. Preserve both when copying a job. The archive reader follows only filenames listed in the vendor manifest, so it reads the payload once. New unsplit jobs may also retain their original filenames directly.
 
-DBN is Databento's binary encoding, compressed with zstd: 27 GB for one year of GC and SI.
-Code finds jobs by searching `databento/` for `manifest.json` at any depth
-(`apps/backtest-runner/src/backtest_runner/catalog.py`) and reads only `mbp-1` jobs as
-market data, so add new downloads as new job folders beside the existing ones and keep them
-unchanged. One file is read per UTC day: if two jobs cover different parts of the same day,
-`research` refuses to run, so download whole days, or that day again in one job. A job
-downloaded again over the same days replaces an earlier copy that is pending, missing, or
-absent. Then:
+- `metadata.json` identifies the job, parent and requested UTC interval, with an exclusive end.
+- `manifest.json` records delivered filenames, lengths and SHA-256 digests.
+- `condition.json` gives dataset quality by UTC date. All 15 jobs share those dataset conditions. Each product and contract has its own observed coverage.
+- `uv run research catalog --verify` verifies the listed files including sidecars. A normal catalog checks sizes. An empty archive produces an empty catalog.
+- `uv run research audit-day GC GCQ0 2010-06-07` requires one job covering the full UTC day and an available or degraded dataset condition. It resolves the dated contract mapping, checks OHLC bounds and unique second timestamps for that contract, then reports observed seconds and total volume. Missing, pending or unknown conditions produce an error. A zero observed count describes the file and does not establish session completeness.
+- The diagnostic assumes the parent payload follows Databento's time ordering by bar `ts_event`. It checks chronological order from the start through the batch that reaches the next day. Use the planned partition builder for repeated historical queries. [Databento historical batch API](https://databento.com/docs/api-historical/batch/batch-submit-job), [OHLCV schema](https://databento.com/docs/schemas/ohlcv)
 
-```sh
-uv run research catalog --verify   # sizes and SHA-256 against each manifest
-uv run research db register        # record files in market.source_file
-uv run research ingest plan GC SI  # extend stored rows with the new sessions
-```
-
-See [historical data](../docs/project/ingestion.md#the-data-on-this-machine) for what the files contain and how they were
-verified, and [ingestion](../docs/project/ingestion.md) for the rows built from them.
+All market data and generated artifacts stay outside version control. Only Paul submits downloads.
