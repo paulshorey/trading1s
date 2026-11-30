@@ -8,4 +8,6 @@
 
 **Pilot.** GCQ0 on June 7, 2010 UTC yielded 19,490 observed one-second records and volume of 136,784. This checks the archive reader. Session completeness, rolls, replay parity, forecast skill and after-cost performance still require bar-native validation.
 
-**Next deliverable.** Partition one development month of GC by dated contract, validate it against sequential reads, and compare scheduled base rows and three timeframes under bulk and incremental replay. See the [working plan](plan.md). The inherited [experiments](results.md) describe a different data source and feature set.
+**November 2021 GC pilot complete.** The session builder published 210 observed contract-session partitions across 14 outrights and 22 venue trade dates. All 686,745 outright rows (4,116,500 contracts of volume) matched the native UTC-day reader field for field. Another 100,495 parent rows were non-outrights. All 17,127,000 fast, 1,712,700 middle and 285,450 slow emissions matched independent second-by-second replay, including quality and warm-up. All pilot UTC conditions were available. GCZ1 led outright session volume through November 25. GCG2 led on November 26; a prior-session-volume selector could first use that observation on November 29. No orders were simulated.
+
+**Next deliverable.** Establish the historical session calendar, dated listings and eligibility/roll table before product-year scaling. July 2010 GC fails the inherited calendar. The [continuity guide](contract-continuity.md) describes the discrepancy, handling of RTY, verification command and roll design.

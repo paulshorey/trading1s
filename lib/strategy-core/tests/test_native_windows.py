@@ -1,0 +1,20 @@
+import numpy as np
+import pytest
+from strategy_core.native_windows import EMPTY, GAP, VALID, WARMUP, LiveWindow, bulk
+
+
+@pytest.mark.parametrize("step", [1, 10, 60])
+def test_native_parity_with_gap_empty_and_warmup(step):
+    rows = np.zeros((step * 200, 6), dtype=np.int64)
+    rows[step * 60] = [-3, 5, -8, -1, 17, 0]
+    rows[step * 61] = [-5, 9, -7, 2, 29, 0]
+    rows[step * 70, 5] = 1
+    reference = bulk(rows, 1, step)
+    stream = LiveWindow(step)
+    actual = [r for o, row in enumerate(rows, 1) if (r := stream.update(o, row)) is not None]
+    np.testing.assert_array_equal(actual, reference)
+    assert reference[58, 5] == WARMUP
+    assert reference[59, 5] == EMPTY
+    assert reference[61].tolist() == [-3, 9, -8, 2, 46, VALID]
+    assert reference[70, 5] == GAP
+    assert reference[-1, 5] == EMPTY
