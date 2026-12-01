@@ -57,3 +57,20 @@ def test_published_prefix_and_chunk_parity():
                 np.testing.assert_array_equal(
                     events[field][events["asof_ns"] <= ends[10002]], chunks[0][name][field]
                 )
+
+
+def test_exact_fixed_point_thresholds_confirm_at_equality():
+    tick = 100_000_000
+    rows = np.tile(np.array([1000 * tick, 1161 * tick, 1000 * tick, 1000 * tick, 1, 0]), (846, 1))
+    rows[840, 3] = 1161 * tick
+    t = np.arange(1, len(rows) + 1)
+    high = NativePivots(FAST, tick).update(rows, t, 1)["price_high"]
+    assert (high[0]["extreme_ns"], high[0]["confirmed_ns"]) == (841, 842)
+    assert high[0]["threshold"] == 161 * tick
+    # The rounded 60-phase means 32.01 and 31.76 differ by exactly the RSI floor.
+    series = NativePivots(FAST, tick).rsi
+    x = np.array([30, 30, 32.01, 31.76])
+    scaled = np.rint(x * series.units_per_point)
+    rsi = series.advance(scaled, np.ones(4, bool), np.zeros(4), t[:4], t[:4])["high"]
+    assert rsi[0]["confirmed_ns"] == 4 and rsi[0]["threshold"] == 0.25
+    assert rsi[0]["level"] == 32.01
