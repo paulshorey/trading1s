@@ -11,13 +11,13 @@ Use Databento GLBX.MDP3 OHLCV-1s for 6B, 6E, 6J, 6L, 6S, CL, ES, GC, NG, NQ, PL,
 | Stage | Output | State in this repository |
 | --- | --- | --- |
 | 1. Source | Job provenance, contract bars, scheduled base rows and quality | Range catalog and native UTC-day contract reader work. GC 2021 partitions, historical regular-close corrections, six holiday groupings and a bounded prior-volume front table. Extend reference data before enabling other years or products. |
-| 2. Windows | 1m@1s, 10m@10s and 1h@1m | Reuse the inherited ordinal and phase rules. The three native OHLCV streams support year-scale bulk/incremental comparison in GC. Indicator integration follows coverage validation. |
-| 3. Indicators | RSI, ATR, EMA, stochastic, trailing relative volume, time to known events | Reuse price kernels after testing warm-up, scale and availability. Replace spread-dependent normalization. |
+| 2. Windows | 1m@1s, 10m@10s and 1h@1m | Reuse the inherited ordinal and phase rules. The GC 2021 decision view joins all three latest completed windows each second, replays each selected date and records separate horizon exclusions. |
+| 3. Indicators | RSI, ATR, EMA, stochastic, trailing relative volume, time to known events | Next, verify same-phase RSI and ATR across warm-up, gaps, closures and delivery changes. Test scale and availability before registering inputs. Replace spread-dependent normalization. |
 | 4. Structure | Confirmed price pivots, HH/HL/LH/LL, trend, consolidation and volatility change | Replace ordering assumptions inherited from trades. Record confirmation time separately from extreme time. |
 | 5. Agreement | RSI structure versus price, volume on advances/pullbacks, agreement across timeframes | New bar feature registry. Test volume and RSI contributions separately. |
 | 6. Model and policy | Calibrated direction probabilities each second and one portfolio after costs | New targets, models, execution and policy experiments required. |
 
-See the [continuity and roll design](contract-continuity.md) and [GC benchmark](gc-calendar-benchmark.md) for dated eligibility, contract changes and the remaining calendar gates.
+See the [continuity and roll design](contract-continuity.md), [GC benchmark](gc-calendar-benchmark.md) and [decision view](decision-view.md) for dated eligibility, contract changes and the remaining calendar gates.
 
 ## How results are judged
 
