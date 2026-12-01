@@ -32,6 +32,16 @@ def main() -> None:
     audit.add_argument("product")
     audit.add_argument("contract")
     audit.add_argument("day", type=date.fromisoformat)
+    activity = sub.add_parser(
+        "audit-activity", help="Report observed outright bar seconds and gaps as JSON Lines"
+    )
+    activity.add_argument("product")
+    activity.add_argument("first", type=date.fromisoformat, help="First UTC date (inclusive)")
+    activity.add_argument("end_exclusive", type=date.fromisoformat, help="End UTC date (exclusive)")
+    activity.add_argument("--min-gap-seconds", type=int, default=900)
+    activity.add_argument(
+        "--edition", type=Path, help="Compare all scheduled segments in a dated reference edition"
+    )
     pilot = sub.add_parser(
         "session-pilot", help="Build and verify a GC month or the 2021 benchmark"
     )
@@ -63,6 +73,14 @@ def main() -> None:
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
     try:
+        if args.command == "audit-activity":
+            from .activity_audit import activity_report
+
+            for record in activity_report(
+                args.product, args.first, args.end_exclusive, args.min_gap_seconds, args.edition
+            ):
+                print(json.dumps(record))
+            return
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
