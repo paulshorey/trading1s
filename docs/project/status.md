@@ -1,4 +1,4 @@
-# Status — November 30, 2026
+# Status — December 1, 2026
 
 **Step 1, source data.** Fifteen GLBX.MDP3 parent jobs are organized by product and requested date. Their compressed DBN payloads total 14,524,688,452 bytes. All 45 manifest entries passed size and SHA-256 checks after installation. The first record decoded from every payload. The public CLI and local UI inventory these jobs. The CLI can audit a single outright on a UTC date.
 
@@ -16,4 +16,6 @@
 
 The disk audit intersected the 21,034,772 input-eligible decisions with zero horizon masks. The resulting counts with observed endpoint closes, complete coverage and a same-session, same-delivery horizon are 3,325,995 at 5 minutes, 3,250,212 at 15 minutes, 3,098,730 at 60 minutes and 2,406,048 at 240 minutes. Horizons use scheduled-open time. These counts describe availability before indicator warm-up.
 
-**Next deliverable.** Implement same-phase RSI and ATR on each delivery’s own history. Verify the first usable value, carry across closures, behavior through coverage gaps, scale invariance and exact incremental parity, including roll openings. Register normalized inputs after these checks. Broader use still requires dated instrument definitions, coverage validation and product-specific calendar evidence.
+**GC 2021 native indicators complete.** The [indicator view](decision-view.md#same-phase-indicators) publishes same-phase RSI, ATR and ATR-normalized close changes. Of 21,034,772 window-eligible decisions, 20,464,530 have ready values on all three timeframes. A separate second-by-second replay checked all 252 daily files against the source delivery streams, including values and as-of timestamps on every selected date, all five rolls and the eligibility mask on all 21,264,300 rows.
+
+**Next deliverable.** Begin ordered step 3 with close-confirmed price and RSI pivots. Track extreme and confirmation times separately and verify that extending the history preserves every published signal. Broader use still requires dated instrument definitions, coverage validation and product-specific calendar evidence.
