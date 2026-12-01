@@ -4,7 +4,7 @@ Implement and validate each boundary before switching its consumers. The GC part
 
 ## Immediate continuity work
 
-The November 2021 GC pilot reconciles native rows and all three rolling timeframes. Before scaling it, implement historical product calendars, listing/notice/expiry dates, coverage masks for empty sessions, and a causal front selection table. Surface requested versus observed ranges in the UI, beginning with RTY. Benchmark one product-year after the July 2010 discrepancy passes a dated calendar regression. See the [continuity guide](contract-continuity.md) and [pilot results](status.md).
+The GC 2021 benchmark implements dated front selection and expands replay verification to a product-year. July 2010 is the regression fixture for the COMEX close-time change and cross-closure holiday assignment. See the [benchmark](gc-calendar-benchmark.md) and [results](status.md). Next, consume the selected delivery’s warmed three-timeframe windows at each decision, with eligibility masks for coverage, gaps and rolls. Keep the seven verified deliveries explicit. Expand dated listing, intent and expiry evidence and validate holiday schedules before enabling new products or years. Surface requested versus observed ranges in the catalog, beginning with RTY.
 
 ## 1. Archive to per-contract sessions
 

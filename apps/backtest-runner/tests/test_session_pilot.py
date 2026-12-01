@@ -17,10 +17,10 @@ def pilot_store(tmp_path, monkeypatch):
     opens = np.array([to_ns(f"2021-11-{day}T23:59:00Z") for day in (24, 25, 28)], dtype=np.int64)
     cal = SessionCalendar("test GC calendar", opens, opens + 2 * MINUTE)
     sessions = [
-        Session(date(2021, 11, day), int(start), int(close), int(start))
-        for day, start, close in zip((25, 26, 29), cal.opens, cal.closes, strict=True)
+        Session(date(2021, 11, 26), opens[0], cal.closes[1], opens[0], date(2021, 11, 25)),
+        Session(date(2021, 11, 29), opens[2], cal.closes[2], cal.closes[1]),
     ]
-    monkeypatch.setattr(session_pilot, "load_sessions", lambda *_: (cal, [], sessions))
+    monkeypatch.setattr(session_pilot, "load_sessions", lambda *_, **__: (cal, [], sessions))
 
     start, end = "2021-11-24", "2021-11-30"
     job = dict(
@@ -79,7 +79,7 @@ def test_pilot_applies_thanksgiving_trade_date_and_verifies_retry(
     assert result["windows"] == {"1m@1s": 360, "10m@10s": 36, "1h@1m": 6}
     [published] = output.iterdir()
     manifest = json.loads((published / "manifest.json").read_bytes())
-    assert manifest["version"] == 2
+    assert manifest["version"] == 4
     assert manifest["trade_date_overrides"] == {"2021-11-25": "2021-11-26"}
     assert manifest["non_outright_rows"] == 1
     assert list(manifest["sessions"]) == ["2021-11-26", "2021-11-29"]
@@ -120,3 +120,29 @@ def test_pilot_failure_leaves_no_output(pilot_store, tmp_path, off_calendar):
     with pytest.raises(ValueError, match=message):
         session_pilot.build("2021-11", output)
     assert not list(output.iterdir())
+
+
+def test_annual_pilot_publishes_and_checks_front_selection(pilot_store, tmp_path):
+    output = tmp_path / "annual"
+    result = session_pilot.build("2021", output)
+    [published] = output.iterdir()
+    manifest = json.loads((published / "manifest.json").read_bytes())
+    rolls = published / "front-selection.json"
+    content = rolls.read_bytes()
+    assert manifest["front_selection_sha256"] == hashlib.sha256(content).hexdigest()
+    rows = json.loads(content)["sessions"]
+    assert [r["trade_date"] for r in rows] == ["2021-11-26", "2021-11-29"]
+    assert rows[0]["reason"] == "no_prior_session"
+    assert rows[1]["candidates"][0]["reason"] == "delivery_buffer"
+    assert session_pilot.build("2021", output) == result
+
+    rolls.write_bytes(content + b"unexpected")
+    with pytest.raises(ValueError, match="Existing partition set differs"):
+        session_pilot.build("2021", output)
+    assert rolls.read_bytes() == content + b"unexpected"
+
+    rolls.unlink()
+    with pytest.raises(ValueError, match="Existing partition set differs"):
+        session_pilot.build("2021", output)
+    assert not rolls.exists()
+    assert list(output.iterdir()) == [published]

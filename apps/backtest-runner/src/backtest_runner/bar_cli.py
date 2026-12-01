@@ -32,8 +32,10 @@ def main() -> None:
     audit.add_argument("product")
     audit.add_argument("contract")
     audit.add_argument("day", type=date.fromisoformat)
-    pilot = sub.add_parser("session-pilot", help="Build and verify one GC development month")
-    pilot.add_argument("month", help="Trade month YYYY-MM")
+    pilot = sub.add_parser(
+        "session-pilot", help="Build and verify a GC month or the 2021 benchmark"
+    )
+    pilot.add_argument("month", help="Trade month YYYY-MM or benchmark year 2021")
     pilot.add_argument("output", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
