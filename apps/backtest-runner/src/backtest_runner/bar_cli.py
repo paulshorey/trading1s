@@ -37,6 +37,11 @@ def main() -> None:
     )
     pilot.add_argument("month", help="Trade month YYYY-MM or benchmark year 2021")
     pilot.add_argument("output", type=Path)
+    view = sub.add_parser(
+        "decision-view", help="Build and verify selected-delivery GC 2021 decisions"
+    )
+    view.add_argument("source", type=Path)
+    view.add_argument("output", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -44,7 +49,11 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "session-pilot":
+        if args.command == "decision-view":
+            from .decision_view import build_view
+
+            result = build_view(args.source, args.output)
+        elif args.command == "session-pilot":
             from .session_pilot import build
 
             result = build(args.month, args.output)
