@@ -25,7 +25,7 @@ from strategy_core.market import PRODUCTS
 from strategy_core.native_windows import FRAMES
 from strategy_core.state import export_state, import_state
 
-from . import decision_view
+from . import databento_common, decision_view, gc_roll, session_pilot, source_edition
 from .databento_common import to_ns
 from .decision_view import native_seconds, session_clock, verified_source
 from .gc_roll import front_table
@@ -59,6 +59,10 @@ def schema():
     modules = (
         sys.modules[__name__],
         decision_view,
+        databento_common,
+        source_edition,
+        session_pilot,
+        gc_roll,
         market,
         state,
         timeframes,
@@ -72,21 +76,17 @@ def schema():
     return dict(
         format="ohlcv-1s.delivery-features.v1",
         frames=[f.name for f in FRAMES],
-        features=list(FEATURES),
-        clocks=list(CLOCKS),
+        features=[list(item) for item in FEATURES],
+        clocks=[list(item) for item in CLOCKS],
         releases=FOMC,
         execution_costs="unmodeled",
         builders={m.__name__: digest(Path(m.__file__)) for m in modules},
     )
 
 
-def read_day(path, expected_previous, identity):
+def read_day(path, header):
     meta = json.loads((path / "manifest.json").read_text())
-    if (
-        meta["identity"] != identity
-        or meta["previous"] != expected_previous
-        or meta["schema"] != fingerprint(schema())
-    ):
+    if any(meta.get(key) != value for key, value in header.items()):
         raise ValueError(f"Incompatible feature day: {path}")
     expected_files = {
         "clock.npz",
@@ -101,6 +101,70 @@ def read_day(path, expected_previous, identity):
     return meta
 
 
+def restore_streams(path, meta):
+    states = {}
+    with np.load(path / "checkpoint.npz", allow_pickle=False) as archive:
+        ck = dict(archive)
+        for symbol, delivery in meta["deliveries"].items():
+            streams = [DeliveryFrame(f, meta["tick_size_fixed"]) for f in FRAMES]
+            for f, stream in zip(FRAMES, streams, strict=True):
+                import_state(stream, ck, symbol + "." + f.name + ".")
+            states[(symbol, delivery)] = streams
+    return states
+
+
+def publish_day(path, source, parts, header, states, info, ends, mappings, edition):
+    tick, first = header["tick_size_fixed"], info["first_ordinal"]
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        staged = Path(tmp) / "day"
+        staged.mkdir()
+        ck = {}
+        active = {}
+        for part in parts:
+            symbol = part["symbol"]
+            key = (symbol, part["delivery_month"])
+            rows, _ = native_seconds(source, part, symbol, ends, info["utc_conditions"], mappings)
+            streams = states.get(key)
+            if streams is None:
+                streams = [DeliveryFrame(f, tick) for f in FRAMES]
+            if any(s.pivots.indicators.tick_size != tick for s in streams):
+                raise ValueError("Continuity across a tick regime change needs a declared reset")
+            data = {"coverage_known": rows[:, 5] == 0, "observed": rows[:, 4] > 0}
+            for frame, stream in zip(FRAMES, streams, strict=True):
+                out = stream.session(rows, ends, first)
+                data.update({frame.name + "." + k: v for k, v in out.items()})
+                ck.update(export_state(stream, symbol + "." + frame.name + "."))
+            np.savez_compressed(staged / f"{symbol}.npz", **data)
+            active[key] = streams
+
+        np.savez_compressed(staged / "checkpoint.npz", **ck)
+        intervals = info["intervals"]
+        releases = (
+            [(to_ns(FOMC["known_at"]), to_ns(at)) for at in FOMC["dates"]]
+            if header["day"].startswith("2021-")
+            else []
+        )
+        clocks = clock_rows(
+            ends, intervals, to_ns(edition["known_at"]) if edition else None, releases
+        )
+        np.savez_compressed(staged / "clock.npz", end_ns=ends, features=clocks)
+        meta = dict(
+            **header,
+            hashes={p.name: digest(p) for p in staged.glob("*.npz")},
+        )
+        (staged / "manifest.json").write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n")
+        try:
+            staged.rename(path)
+        except OSError:
+            if (
+                not path.is_dir()
+                or (path / "manifest.json").read_bytes() != (staged / "manifest.json").read_bytes()
+            ):
+                raise
+            read_day(path, header)
+    return meta, active
+
+
 def build_features(sources, destination, through=None):
     destination.mkdir(parents=True, exist_ok=True)
     with (destination / ".writer.lock").open("a") as lock:
@@ -111,7 +175,9 @@ def build_features(sources, destination, through=None):
 def _build(sources, destination, through):
     spec = schema()
     spec_id = fingerprint(spec)
+    meta = {}
     previous = None
+    prior_mappings = None
     previous_info = None
     previous_day = None
     prior_parts = []
@@ -119,6 +185,7 @@ def _build(sources, destination, through):
     states = {}
     paths = []
     days = {}
+    sealed_days = {}
     for source in sources:
         m, table, parts, mappings = verified_source(source)
         product = table["product"]
@@ -126,17 +193,35 @@ def _build(sources, destination, through):
         tick = edition["tick_size_fixed"] if edition else PRODUCTS[product].tick_size
         if paths and paths[-1].parent.name != product:
             raise ValueError("Supply adjacent sources for one product")
+        if not paths:
+            for seal in (destination / product / "datasets").glob("*.json"):
+                bundle = json.loads(seal.read_text())
+                if fingerprint(bundle) != seal.stem or bundle["product"] != product:
+                    raise ValueError("Modified prior dataset seal")
+                for day, sha in bundle["days"].items():
+                    if sealed_days.setdefault(day, sha) != sha:
+                        raise ValueError("Conflicting sealed feature days")
         by_day = defaultdict(list)
         for part in parts.values():
             by_day[part["trade_date"]].append(part)
         source_id = digest(source / "manifest.json")
-        for row in table["sessions"]:
+        for index, row in enumerate(table["sessions"]):
             day = row["trade_date"]
             if through and day > through:
                 break
             info = m["sessions"][day]
             first = info["first_ordinal"]
             ends = session_clock(info)
+            if (
+                index == 0
+                and previous_info
+                and (
+                    not edition
+                    or edition.get("previous_trade_date") != previous_day
+                    or to_ns(edition["previous_close"]) != previous_info["intervals"][-1][1]
+                )
+            ):
+                raise ValueError("Missing or incompatible preceding trade date and close")
             if previous_info and (
                 day <= previous_day
                 or first != previous_info["first_ordinal"] + previous_info["scheduled_seconds"]
@@ -147,7 +232,12 @@ def _build(sources, destination, through):
                 # Re-rank at shard openings with the previous completed session and incumbent.
                 pair = {previous_day: previous_info, day: info}
                 row = front_table(
-                    pair, prior_parts, mappings, edition=edition, incumbent=incumbent
+                    pair,
+                    prior_parts,
+                    mappings,
+                    edition=edition,
+                    incumbent=incumbent,
+                    previous_mappings=prior_mappings,
                 )["sessions"][-1]
             chosen = row["selected"]
             if chosen:
@@ -156,101 +246,56 @@ def _build(sources, destination, through):
             folder = destination / product
             folder.mkdir(parents=True, exist_ok=True)
             path = folder / day
+            deliveries = {part["symbol"]: part["delivery_month"] for part in by_day[day]}
+            if chosen and deliveries.get(chosen["symbol"]) != chosen["delivery"]:
+                raise ValueError("Selected delivery missing from feature archive")
+            if len(set(deliveries.values())) != len(deliveries):
+                raise ValueError("Duplicate delivery identity")
+            if previous_info:
+                previous_symbols = {v: k for k, v in meta["deliveries"].items()}
+                if any(previous_symbols.get(v, k) != k for k, v in deliveries.items()):
+                    raise ValueError("Delivery alias transition needs dated continuity evidence")
+            previous_deliveries = meta["deliveries"] if previous_info else {}
+            header = dict(
+                identity=identity,
+                previous=previous,
+                schema=spec_id,
+                contract=spec,
+                source_manifest=source_id,
+                product=product,
+                day=day,
+                tick_size_fixed=tick,
+                calendar=fingerprint(info),
+                selection=row,
+                deliveries=deliveries,
+                discontinued=sorted(
+                    k for k, v in previous_deliveries.items() if deliveries.get(k) != v
+                ),
+                absence_policy="reset_missing_partition_classify_scanned_slots",
+            )
+            if day in sealed_days and (
+                not path.is_dir() or digest(path / "manifest.json") != sealed_days[day]
+            ):
+                raise ValueError("Feature day differs from prior dataset seal")
             if path.exists():
                 for part in by_day[day]:
                     if digest(source / part["path"]) != part["sha256"]:
                         raise ValueError("Input partition checksum mismatch")
-                meta = read_day(path, previous, identity)
+                meta = read_day(path, header)
                 states = None  # restore only at the first unpublished day
             else:
                 if not paths and any(folder.glob("*/manifest.json")):
                     raise ValueError("Existing history starts on a different date")
                 if states is None:
-                    states = {}
-                    with np.load(paths[-1] / "checkpoint.npz", allow_pickle=False) as archive:
-                        ck = dict(archive)
-                        for symbol, delivery in meta["deliveries"].items():
-                            streams = [DeliveryFrame(f, meta["tick_size_fixed"]) for f in FRAMES]
-                            for f, stream in zip(FRAMES, streams, strict=True):
-                                import_state(stream, ck, symbol + "." + f.name + ".")
-                            states[(symbol, delivery)] = streams
-                with tempfile.TemporaryDirectory(dir=folder) as tmp:
-                    staged = Path(tmp) / "day"
-                    staged.mkdir()
-                    ck = {}
-                    prior_keys = set(states)
-                    active = {}
-                    deliveries = {}
-                    for part in by_day[day]:
-                        symbol = part["symbol"]
-                        key = (symbol, part["delivery_month"])
-                        rows, _ = native_seconds(
-                            source, part, symbol, ends, info["utc_conditions"], mappings
-                        )
-                        streams = states.get(key)
-                        if streams is None:
-                            streams = [DeliveryFrame(f, tick) for f in FRAMES]
-                        if any(s.pivots.indicators.tick_size != tick for s in streams):
-                            raise ValueError(
-                                "Continuity across a tick regime change needs a declared reset"
-                            )
-                        data = {"coverage_known": rows[:, 5] == 0, "observed": rows[:, 4] > 0}
-                        for frame, stream in zip(FRAMES, streams, strict=True):
-                            out = stream.session(rows, ends, first)
-                            data.update({frame.name + "." + k: v for k, v in out.items()})
-                            ck.update(export_state(stream, symbol + "." + frame.name + "."))
-                        np.savez_compressed(staged / f"{symbol}.npz", **data)
-                        active[key] = streams
-                        deliveries[symbol] = key[1]
-                    states = active
-                    np.savez_compressed(staged / "checkpoint.npz", **ck)
-                    intervals = info["intervals"]
-                    releases = [
-                        (to_ns(FOMC["known_at"]), to_ns(at))
-                        for at in FOMC["dates"]
-                        if intervals[0][0] <= to_ns(at) <= intervals[-1][1]
-                    ]
-                    clocks = clock_rows(
-                        ends, intervals, to_ns(edition["known_at"]) if edition else None, releases
-                    )
-                    np.savez_compressed(staged / "clock.npz", end_ns=ends, features=clocks)
-                    meta = dict(
-                        identity=identity,
-                        previous=previous,
-                        schema=spec_id,
-                        contract=spec,
-                        source_manifest=source_id,
-                        product=product,
-                        day=day,
-                        tick_size_fixed=tick,
-                        calendar=fingerprint(info),
-                        selection=row,
-                        deliveries=deliveries,
-                        discontinued=sorted(
-                            symbol
-                            for symbol, delivery in prior_keys
-                            if (symbol, delivery) not in active
-                        ),
-                        absence_policy="reset_missing_partition_classify_scanned_slots",
-                        hashes={p.name: digest(p) for p in staged.glob("*.npz")},
-                    )
-                    (staged / "manifest.json").write_text(
-                        json.dumps(meta, sort_keys=True, indent=2) + "\n"
-                    )
-                    try:
-                        staged.rename(path)
-                    except OSError:
-                        if (
-                            not path.is_dir()
-                            or (path / "manifest.json").read_bytes()
-                            != (staged / "manifest.json").read_bytes()
-                        ):
-                            raise
-                        read_day(path, previous, identity)
+                    states = restore_streams(paths[-1], meta)
+                meta, states = publish_day(
+                    path, source, by_day[day], header, states, info, ends, mappings, edition
+                )
             paths.append(path)
             previous = digest(path / "manifest.json")
             days[day] = previous
             previous_day, previous_info, prior_parts = day, info, by_day[day]
+            prior_mappings = mappings
     if not paths:
         raise ValueError("No sessions in requested range")
     bundle = dict(
@@ -289,7 +334,7 @@ def feature_order():
     ]
 
 
-def dataset_day(manifest_path, day):
+def dataset_day(manifest_path, day, *, decisions=None):
     bundle = json.loads(manifest_path.read_text())
     if (
         bundle.get("format") != "ohlcv-1s.feature-dataset.v1"
@@ -304,6 +349,17 @@ def dataset_day(manifest_path, day):
     expected = bundle["days"][day]
     if digest(folder / "manifest.json") != expected:
         raise ValueError("Feature day differs from sealed dataset")
+    if decisions is not None:
+        meta = json.loads((folder / "manifest.json").read_text())
+        decision = json.loads((decisions / "manifest.json").read_text())
+        entry = decision["sessions"][day]
+        if (
+            decision["source_manifest"] != meta["source_manifest"]
+            or entry["selected"] != meta["selection"]["selected"]
+            or digest(decisions / f"{day}.npz") != entry["sha256"]
+            or digest(decisions / f"{day}.horizons.npy") != entry["horizon_sha256"]
+        ):
+            raise ValueError("Decision or horizon source differs from feature dataset")
     return decision_features(folder)
 
 

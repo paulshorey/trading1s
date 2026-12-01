@@ -14,5 +14,32 @@
       ]
     ]
   },
-  "deliveries": {}
+  "deliveries": {
+    "GCG2": {
+      "delivery_month": "2022-02-01",
+      "listed": "2021-12-31",
+      "exclude_from": "2022-01-25",
+      "first_intent": "2022-01-28",
+      "first_notice": "2022-01-31",
+      "last_trade": "2022-02-24",
+      "source": "https://www.cmegroup.com/notices/clearing/2022/01/Chadv22-020.pdf",
+      "eligibility_basis": "GC 2021 verified prior prints and seven-day pre-delivery buffer; clearing dates are retrospective checks."
+    }
+  },
+  "observed_delivery_months": {
+    "GCF2": "2022-01-01",
+    "GCG3": "2023-02-01",
+    "GCH2": "2022-03-01",
+    "GCJ2": "2022-04-01",
+    "GCM2": "2022-06-01",
+    "GCQ2": "2022-08-01",
+    "GCV2": "2022-10-01",
+    "GCZ2": "2022-12-01",
+    "GCZ4": "2024-12-01",
+    "GCZ5": "2025-12-01",
+    "GCZ6": "2026-12-01"
+  },
+  "previous_trade_date": "2021-12-31",
+  "previous_close": "2021-12-31T22:00Z",
+  "settlement": "physical"
 }

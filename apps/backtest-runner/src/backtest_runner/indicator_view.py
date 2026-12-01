@@ -92,7 +92,7 @@ def build_indicators(source: Path, decisions: Path, destination: Path):
         meta = dict(
             version=1,
             product=table["product"],
-            **({"period": manifest["month"]} if "reference" in manifest else {"year": 2021}),
+            **({"source_period": manifest["month"]} if "reference" in manifest else {"year": 2021}),
             source_manifest=source_hash,
             decision_manifest=digest(decision_index),
             period=PERIOD,

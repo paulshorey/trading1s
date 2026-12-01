@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
+from databento_dbn import OHLCVMsg
 from strategy_core.market import PRODUCTS, SECOND
 from strategy_core.native_windows import FRAMES, LiveWindow, bulk
 
@@ -118,6 +119,9 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
         if session.holiday_segment_date is not None
     }
     start, end = sessions[0].open, sessions[-1].close
+    scan_start = (
+        to_ns(edition["previous_close"]) if edition and edition.get("previous_close") else start
+    )
     matches = [
         j
         for j in jobs()
@@ -127,7 +131,7 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
     ]
     if (
         len(matches) != 1
-        or to_ns(matches[0]["start"]) > start
+        or to_ns(matches[0]["start"]) > scan_start
         or to_ns(matches[0]["end_exclusive"]) < end
     ):
         raise ValueError("Expected one complete, nonoverlapping product source")
@@ -157,9 +161,13 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
         folder = Path(tmp) / "month"
         folder.mkdir()
         total = excluded = 0
-        record_dtype = None
+        record_dtype = np.dtype(OHLCVMsg._dtypes)
         # Write each UTC slice into its venue trade date and dated outright.
-        for day, rows in day_batches(store, job, start, end):
+        for day, rows in day_batches(store, job, scan_start, end):
+            if rows["ts_event"][0] < start:
+                raise ValueError(
+                    "Source contains observations during the declared inter-shard closure"
+                )
             total += len(rows)
             record_dtype = rows.dtype
             names = {}
@@ -205,18 +213,30 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                     chunk.unlink()
                 volume = int(rows["volume"].sum())
                 totals[key] += len(rows)
+                delivery = str(product.contract_month(symbol, date.fromisoformat(key)))
+                if edition:
+                    ref = edition["deliveries"].get(symbol)
+                    if ref and not ref["listed"] <= key <= ref["last_trade"]:
+                        raise ValueError(f"Observed {symbol} outside referenced listing on {key}")
+                    delivery = (
+                        ref["delivery_month"]
+                        if ref
+                        else edition["observed_delivery_months"].get(symbol)
+                    )
+                    if not delivery:
+                        raise ValueError(f"Missing dated delivery identity for {symbol} on {key}")
                 parts.append(
                     dict(
                         path=str(p.relative_to(folder)),
                         trade_date=key,
                         symbol=symbol,
-                        delivery_month=str(product.contract_month(symbol, date.fromisoformat(key))),
+                        delivery_month=delivery,
                         rows=len(rows),
                         volume=volume,
                         sha256=digest(p),
                     )
                 )
-        if edition and record_dtype is not None:
+        if edition:
             present = {(p["trade_date"], p["symbol"]) for p in parts}
             for key in schedule:
                 for symbol, ref in edition["deliveries"].items():
@@ -239,7 +259,7 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                             absence="no_native_prints_in_source_interval",
                         )
                     )
-        if not parts or sum(totals.values()) + excluded != total:
+        if (not parts and not edition) or sum(totals.values()) + excluded != total:
             raise ValueError("Incomplete partition build")
         # Compare each native UTC day against the overlapping venue sessions.
         compared = 0

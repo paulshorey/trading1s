@@ -38,16 +38,16 @@ def main() -> None:
     pilot.add_argument("month", help="Trade month YYYY-MM or benchmark year 2021")
     pilot.add_argument("output", type=Path)
     view = sub.add_parser(
-        "decision-view", help="Build and verify selected-delivery GC 2021 decisions"
+        "decision-view", help="Build and verify selected-delivery native decisions"
     )
     view.add_argument("source", type=Path)
     view.add_argument("output", type=Path)
     indicators = sub.add_parser(
-        "indicator-view", help="Join native RSI and ATR to GC 2021 decisions"
+        "indicator-view", help="Join native RSI and ATR to native decisions"
     )
     for name in ("source", "decisions", "output"):
         indicators.add_argument(name, type=Path)
-    pivots = sub.add_parser("pivot-view", help="Build per-delivery close-confirmed GC 2021 pivots")
+    pivots = sub.add_parser("pivot-view", help="Build per-delivery close-confirmed native pivots")
     pivots.add_argument("source", type=Path)
     pivots.add_argument("output", type=Path)
     edition = sub.add_parser(

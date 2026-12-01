@@ -64,5 +64,7 @@
       "exclude_from": "2018-09-21",
       "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf"
     }
-  }
+  },
+  "observed_delivery_months": {},
+  "settlement": "cash"
 }

@@ -239,3 +239,91 @@ def test_feature_archive_checkpoint_resumes_and_rejects_corruption(tmp_path, dec
     bad.write_bytes(b"damaged")
     with pytest.raises(ValueError, match="checksum mismatch"):
         build_features([source], second)
+
+
+def test_v5_joins_shards_with_checked_front_and_source(tmp_path, decision_source):
+    from backtest_runner import feature_archive, indicator_view
+    from backtest_runner.gc_roll import front_table
+
+    source, dates, original = decision_source
+    d0, d1 = dates[:2]
+    mappings = view.open_job({}).mappings
+
+    # Split a bounded edition into independently built session sources.
+    def shard(day, previous):
+        folder = tmp_path / day
+        folder.mkdir()
+        session = original["sessions"][day]
+        parts = [dict(p, volume=2) for p in original["partitions"] if p["trade_date"] == day]
+        edition = dict(
+            product="GC",
+            source="test",
+            calendar_source="test",
+            tick_size_fixed=1,
+            multiplier=100,
+            known_at="2020-01-01",
+            first_ordinal=session["first_ordinal"],
+            sessions={day: session["intervals"]},
+            observed_delivery_months={},
+            settlement="cash",
+            deliveries={
+                p["symbol"]: dict(
+                    source="fixture",
+                    listed=d0,
+                    exclude_from="2021-02-01",
+                    last_trade="2021-02-01",
+                    delivery_month=p["delivery_month"],
+                )
+                for p in parts
+            },
+        )
+        if previous:
+            edition.update(
+                previous_trade_date=previous,
+                previous_close=original["sessions"][previous]["intervals"][-1][1],
+            )
+        sessions = {day: session}
+        table = front_table(sessions, parts, mappings, edition=edition)
+        (folder / "front-selection.json").write_text(json.dumps(table))
+        for p in parts:
+            (folder / p["path"]).hardlink_to(source / p["path"])
+        manifest = dict(
+            original,
+            version=5,
+            month=day,
+            product="GC",
+            reference=edition,
+            sessions=sessions,
+            partitions=parts,
+            front_selection_sha256=view.digest(folder / "front-selection.json"),
+        )
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        return folder
+
+    a, b = shard(d0, None), shard(d1, d0)
+    decisions = Path(view.build_view(b, tmp_path / "dec")["path"])
+    indicators = Path(indicator_view.build_indicators(b, decisions, tmp_path / "ind")["path"])
+    spec = json.loads((indicators / "manifest.json").read_text())
+    assert spec["source_period"] == d1 and spec["period"] == indicator_view.PERIOD
+    out = tmp_path / "combined"
+    feature_archive.build_features([a], out)
+    joined = feature_archive.build_features([a, b], out)
+    meta = json.loads((out / "GC" / d1 / "manifest.json").read_text())
+    assert meta["selection"]["selected"]["symbol"] == "GCG1"
+    with pytest.raises(ValueError, match="Decision or horizon source"):
+        feature_archive.dataset_day(Path(joined["dataset"]), d1, decisions=decisions)
+    uninterrupted = feature_archive.build_features([a, b], tmp_path / "fresh")
+    assert uninterrupted["head"] == joined["head"]
+    path = b / "manifest.json"
+    m = json.loads(path.read_text())
+    m["reference"].update(previous_trade_date="2021-01-03", previous_close="2021-01-03T01:00Z")
+    path.write_text(json.dumps(m))
+    with pytest.raises(ValueError, match="preceding trade date"):
+        feature_archive.build_features([a, b], out)
+    pair = {day: original["sessions"][day] for day in (d0, d1)}
+    prior_parts = json.loads((a / "manifest.json").read_text())["partitions"]
+    bad_mapping = {**mappings, "GCG1": []}
+    row = front_table(
+        pair, prior_parts, mappings, edition=m["reference"], previous_mappings=bad_mapping
+    )["sessions"][-1]
+    assert row["selected"] is None and row["reason"] == "incomplete_prior_mapping"

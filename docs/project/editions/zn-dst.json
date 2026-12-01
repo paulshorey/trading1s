@@ -20,5 +20,9 @@
       ]
     ]
   },
-  "deliveries": {}
+  "deliveries": {},
+  "observed_delivery_months": {
+    "ZNH2": "2022-03-01",
+    "ZNZ1": "2021-12-01"
+  }
 }

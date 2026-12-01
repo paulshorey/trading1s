@@ -146,3 +146,56 @@ def test_annual_pilot_publishes_and_checks_front_selection(pilot_store, tmp_path
         session_pilot.build("2021", output)
     assert not rolls.exists()
     assert list(output.iterdir()) == [published]
+
+
+def test_dated_edition_validates_observations_and_declared_predecessor(tmp_path, pilot_store):
+    from backtest_runner.source_edition import validate_edition
+
+    start = int(pilot_store.records[-1]["ts_event"])
+    edition = dict(
+        product="GC",
+        tick_size_fixed=100_000_000,
+        multiplier=100,
+        source="test reference",
+        calendar_source="fixture",
+        known_at="2020-01-01",
+        first_ordinal=241,
+        sessions={"2021-11-29": [[start, start + 2 * MINUTE]]},
+        previous_trade_date="2021-11-25",
+        previous_close="2021-11-25T01:00Z",
+        deliveries={},
+        observed_delivery_months={"GCZ1": "2021-12-01"},
+    )
+    edition_path = tmp_path / "edition.json"
+
+    def build():
+        edition_path.write_text(json.dumps(edition))
+        return session_pilot.build_edition(edition_path, tmp_path / "bounded")
+
+    with pytest.raises(ValueError, match="inter-shard closure"):
+        build()
+    edition.update(previous_trade_date="2021-11-26", previous_close="2021-11-26T00:01Z")
+    edition["observed_delivery_months"] = {}
+    with pytest.raises(ValueError, match="Missing dated delivery identity"):
+        build()
+    edition.update(
+        settlement="physical",
+        deliveries={
+            "GCZ1": dict(
+                source="fixture",
+                listed="2021-11-29",
+                exclude_from="2021-11-30",
+                last_trade="2021-12-29",
+                delivery_month="2021-12-01",
+            )
+        },
+    )
+    with pytest.raises(ValueError, match="delivery deadline"):
+        validate_edition(edition)
+    edition["deliveries"]["GCZ1"]["first_notice"] = "2021-11-30"
+    built = build()
+    assert built["reconciled"] == 1
+    pilot_store.records = pilot_store.records[:0]
+    empty_path = tmp_path / "empty"
+    empty = session_pilot.build_edition(edition_path, empty_path)
+    assert empty["partitions"] == 1 and empty["reconciled"] == 0
