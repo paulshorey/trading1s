@@ -47,6 +47,9 @@ def main() -> None:
     )
     for name in ("source", "decisions", "output"):
         indicators.add_argument(name, type=Path)
+    pivots = sub.add_parser("pivot-view", help="Build per-delivery close-confirmed GC 2021 pivots")
+    pivots.add_argument("source", type=Path)
+    pivots.add_argument("output", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -54,7 +57,11 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "indicator-view":
+        if args.command == "pivot-view":
+            from .pivot_view import build_pivots
+
+            result = build_pivots(args.source, args.output)
+        elif args.command == "indicator-view":
             from .indicator_view import build_indicators
 
             result = build_indicators(args.source, args.decisions, args.output)
