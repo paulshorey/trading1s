@@ -18,7 +18,11 @@ from .session_pilot import digest
 def build_pivots(source: Path, destination: Path):
     manifest, table, parts, mappings = verified_source(source)
     product = table["product"]
-    tick = PRODUCTS[product].tick_size
+    tick = (
+        manifest["reference"]["tick_size_fixed"]
+        if "reference" in manifest
+        else PRODUCTS[product].tick_size
+    )
     by_day = defaultdict(list)
     for part in parts.values():
         by_day[part["trade_date"]].append(part)

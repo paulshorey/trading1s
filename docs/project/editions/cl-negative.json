@@ -1,0 +1,18 @@
+{
+  "product": "CL",
+  "tick_size_fixed": 10000000,
+  "multiplier": 1000,
+  "source": "https://www.cmegroup.com/content/dam/cmegroup/education/trading_challenge/files/2018-trading-challenge-rules-and-regulations.pdf",
+  "calendar_source": "https://www.cmegroup.com/market-regulation/files/15-386.pdf",
+  "known_at": "2019-01-01",
+  "first_ordinal": 1,
+  "sessions": {
+    "2020-04-20": [
+      [
+        "2020-04-19T22:00Z",
+        "2020-04-20T21:00Z"
+      ]
+    ]
+  },
+  "deliveries": {}
+}

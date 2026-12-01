@@ -208,3 +208,34 @@ def test_native_pivot_archive_includes_unselected_deliveries(tmp_path, decision_
     path.write_bytes(b"damage")
     with pytest.raises(ValueError, match="Existing pivot view differs"):
         build_pivots(source, out)
+
+
+def test_feature_archive_checkpoint_resumes_and_rejects_corruption(tmp_path, decision_source):
+    from backtest_runner.feature_archive import build_features, dataset_day, decision_features
+
+    source, dates, _ = decision_source
+    first = tmp_path / "whole"
+    second = tmp_path / "retry"
+    build_features([source], first)
+    build_features([source], second, dates[1])
+    built = build_features([source], second)
+    assert built["sessions"] == 6
+    for day in dates:
+        a, b = (out / "GC" / day for out in (first, second))
+        assert (a / "manifest.json").read_bytes() == (b / "manifest.json").read_bytes()
+        ends, features = decision_features(b)
+        assert all(len(v) == len(ends) for v in features.values())
+        if day == dates[0]:
+            assert np.isnan(features["1m@1s.rsi"]).all()
+        assert not any("atr_price" in key for key in features)
+    sealed = Path(built["dataset"])
+    ends, result = dataset_day(sealed, dates[-1])
+    assert len(result) == 40 and len(ends) == 3600
+    invalid = tmp_path / "tick.json"
+    invalid.write_text('{"format":"MBP-1"}')
+    with pytest.raises(ValueError, match="native dataset"):
+        dataset_day(invalid, dates[-1])
+    bad = second / "GC" / dates[1] / "checkpoint.npz"
+    bad.write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        build_features([source], second)

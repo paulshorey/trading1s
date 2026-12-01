@@ -19,12 +19,14 @@ COLUMNS = ("rsi", "atr_price", "ret_atr")
 class NativeIndicators:
     """One timeframe, carried across contiguous chunks on the scheduled-second clock."""
 
+    STATE = ("next_ordinal", "tail", "latest", "latest_end", "rsi", "atr", "change_prev")
+
     def __init__(self, frame, tick_size):
         if tick_size <= 0:
             raise ValueError("Expected a positive fixed-point tick size")
         self.step = frame.seconds
         self.tick_size = tick_size
-        self.next_ordinal = None
+        self.next_ordinal = -1
         self.tail = np.empty((0, 6), dtype=np.int64)
         self.latest = np.full(len(COLUMNS), np.nan)
         self.latest_end = -1
@@ -56,7 +58,7 @@ class NativeIndicators:
         """Return offsets, windows, indicators with fixed-point ATR, and observed-step flags."""
         if len(rows) != len(ends) or not len(rows):
             raise ValueError("Invalid indicator chunk length")
-        if self.next_ordinal is None:
+        if self.next_ordinal == -1:
             if (first - 1) % self.step:
                 raise ValueError("Start the delivery at a step boundary")
         elif first != self.next_ordinal:

@@ -33,6 +33,8 @@ def asof(timeline, ends):
 class ClosePivots:
     """One chronological additive series. Each side publishes confirmations and resets."""
 
+    STATE = ("detector", "previous_scale", "active", "latest")
+
     def __init__(self, step, floor, units_per_point=1):
         self.detector = swings.Detector(swings.ADDITIVE, 1, step)
         self.floor = floor
@@ -63,7 +65,7 @@ class ClosePivots:
         obs = dict(value=values[where], row=where, at=ends[where], size=zero, side=zero)
         _, events, metrics = self.detector.advance(obs, rows)
         resets = ends[~ready & np.r_[self.active, ready[:-1]]]
-        self.active = ready[-1]
+        self.active = bool(ready[-1])
         result = {}
         for side, kind in (("high", swings.HIGH), ("low", swings.LOW)):
             mask = events[:, swings.E_KIND] == kind
@@ -86,6 +88,8 @@ class ClosePivots:
 
 
 class NativePivots:
+    STATE = ("indicators", "price", "rsi", "ring", "tail", "scale")
+
     def __init__(self, frame, tick_size):
         self.frame = frame
         self.indicators = NativeIndicators(frame, tick_size)
@@ -99,8 +103,11 @@ class NativePivots:
         offsets, windows, indicators, observed = self.indicators.completed(rows, ends, first)
         if not len(offsets):
             return {}
-        ordinals = (first + offsets) // self.frame.seconds
-        at = ends[offsets]
+        return self.advance(
+            windows, indicators, observed, (first + offsets) // self.frame.seconds, ends[offsets]
+        )
+
+    def advance(self, windows, indicators, observed, ordinals, at):
         closes = np.where(windows[:, 5] == VALID, windows[:, 3], np.nan)
         price = self.price.advance(closes, observed, indicators[:, 1], ordinals, at)
         full = np.r_[self.ring, np.rint(indicators[:, 0] * RSI_PRECISION)]

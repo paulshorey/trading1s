@@ -19,13 +19,12 @@ DELIVERIES = {
 }
 
 
-def front_table(sessions, partitions, mappings):
+def front_table(sessions, partitions, mappings, *, edition=None, incumbent=None):
     by_day = defaultdict(list)
     for part in partitions:
         by_day[part["trade_date"]].append(part)
     rows = []
     previous = None
-    incumbent = None
     for day, session in sorted(sessions.items()):
         start = session["intervals"][0][0]
         opening_day = datetime.fromtimestamp(start // 1_000_000_000, UTC).date()
@@ -35,10 +34,17 @@ def front_table(sessions, partitions, mappings):
             delivery = part["delivery_month"]
             symbol = part["symbol"]
             iid = instrument_id(mappings, symbol, opening_day)
-            if delivery not in DELIVERIES:
+            ref = edition["deliveries"].get(symbol) if edition else None
+            if edition and (ref is None or ref["delivery_month"] != delivery):
                 reason = "outside_verified_delivery_set"
-            elif day >= str(date.fromisoformat(delivery) - timedelta(days=7)):
+            elif edition and not ref["listed"] <= day < ref["exclude_from"]:
+                reason = "outside_eligible_dates"
+            elif not edition and delivery not in DELIVERIES:
+                reason = "outside_verified_delivery_set"
+            elif not edition and day >= str(date.fromisoformat(delivery) - timedelta(days=7)):
                 reason = "delivery_buffer"
+            elif part["volume"] <= 0:
+                reason = "no_prior_observations"
             elif incumbent and delivery < incumbent:
                 reason = "backward_roll"
             elif iid is None:
@@ -83,6 +89,10 @@ def front_table(sessions, partitions, mappings):
             )
         )
         previous = day
+    if edition:
+        return dict(
+            product=edition["product"], delivery_evidence=edition["deliveries"], sessions=rows
+        )
     return dict(
         product="GC",
         year=2021,

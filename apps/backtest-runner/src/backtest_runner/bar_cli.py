@@ -50,6 +50,15 @@ def main() -> None:
     pivots = sub.add_parser("pivot-view", help="Build per-delivery close-confirmed GC 2021 pivots")
     pivots.add_argument("source", type=Path)
     pivots.add_argument("output", type=Path)
+    edition = sub.add_parser(
+        "session-edition", help="Build dated, evidence-backed product sessions"
+    )
+    edition.add_argument("edition", type=Path)
+    edition.add_argument("output", type=Path)
+    features = sub.add_parser("feature-view", help="Publish or resume per-delivery native features")
+    features.add_argument("output", type=Path)
+    features.add_argument("sources", type=Path, nargs="+")
+    features.add_argument("--through", type=date.fromisoformat)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -57,7 +66,17 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "pivot-view":
+        if args.command == "session-edition":
+            from .session_pilot import build_edition
+
+            result = build_edition(args.edition, args.output)
+        elif args.command == "feature-view":
+            from .feature_archive import build_features
+
+            result = build_features(
+                args.sources, args.output, args.through.isoformat() if args.through else None
+            )
+        elif args.command == "pivot-view":
             from .pivot_view import build_pivots
 
             result = build_pivots(args.source, args.output)

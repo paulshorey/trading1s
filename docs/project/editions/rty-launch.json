@@ -1,0 +1,68 @@
+{
+  "product": "RTY",
+  "tick_size_fixed": 100000000,
+  "multiplier": 50,
+  "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf",
+  "calendar_source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf",
+  "known_at": "2017-07-01",
+  "first_ordinal": 1,
+  "sessions": {
+    "2017-07-10": [
+      [
+        "2017-07-09T22:00Z",
+        "2017-07-10T20:15Z"
+      ],
+      [
+        "2017-07-10T20:30Z",
+        "2017-07-10T21:00Z"
+      ]
+    ],
+    "2017-07-11": [
+      [
+        "2017-07-10T22:00Z",
+        "2017-07-11T20:15Z"
+      ],
+      [
+        "2017-07-11T20:30Z",
+        "2017-07-11T21:00Z"
+      ]
+    ]
+  },
+  "deliveries": {
+    "RTYU7": {
+      "delivery_month": "2017-09-01",
+      "listed": "2017-07-10",
+      "last_trade": "2017-09-15",
+      "exclude_from": "2017-09-15",
+      "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf"
+    },
+    "RTYZ7": {
+      "delivery_month": "2017-12-01",
+      "listed": "2017-07-10",
+      "last_trade": "2017-12-15",
+      "exclude_from": "2017-12-15",
+      "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf"
+    },
+    "RTYH8": {
+      "delivery_month": "2018-03-01",
+      "listed": "2017-07-10",
+      "last_trade": "2018-03-16",
+      "exclude_from": "2018-03-16",
+      "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf"
+    },
+    "RTYM8": {
+      "delivery_month": "2018-06-01",
+      "listed": "2017-07-10",
+      "last_trade": "2018-06-15",
+      "exclude_from": "2018-06-15",
+      "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf"
+    },
+    "RTYU8": {
+      "delivery_month": "2018-09-01",
+      "listed": "2017-07-10",
+      "last_trade": "2018-09-21",
+      "exclude_from": "2018-09-21",
+      "source": "https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf"
+    }
+  }
+}

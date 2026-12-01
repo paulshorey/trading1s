@@ -39,6 +39,7 @@ def read_job(folder: Path, *, verify: bool = False) -> dict:
     end = to_ns(query["end"])
     if end <= start:
         raise ValueError(f"Invalid OHLCV job range in {folder}")
+    coverage = None
     files = []
     names = set()
     for entry in manifest["files"]:
@@ -56,6 +57,9 @@ def read_job(folder: Path, *, verify: bool = False) -> dict:
                 raise ValueError(f"Checksum mismatch for {path}")
         if name.endswith(".ohlcv-1s.dbn.zst"):
             files.append(name)
+            coverage = json.loads(
+                Path(__file__).with_name("observed_coverage.json").read_text()
+            ).get(entry["hash"])
     if not {"metadata.json", "condition.json"} <= names or len(files) != 1:
         raise ValueError(f"Expected one unsplit payload and both sidecars in {folder}")
     conditions = json.loads((folder / "condition.json").read_text())
@@ -64,6 +68,7 @@ def read_job(folder: Path, *, verify: bool = False) -> dict:
         "job_id": meta["job_id"],
         "start": _utc_text(start),
         "end_exclusive": _utc_text(end),
+        "observed_outrights": coverage,
         "condition_days": dict(Counter(row["condition"] for row in conditions)),
         "file": str(folder / files[0]),
         "bytes": (folder / files[0]).stat().st_size,

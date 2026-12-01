@@ -28,14 +28,18 @@ def build_indicators(source: Path, decisions: Path, destination: Path):
         raise ValueError("Decision manifest disagrees with session source")
     by_day = {}
     for (day, _symbol), part in parts.items():
-        if part["delivery_month"] in DELIVERIES:
+        if "reference" in manifest or part["delivery_month"] in DELIVERIES:
             by_day.setdefault(day, []).append(part)
-    tick = PRODUCTS["GC"].tick_size
+    tick = (
+        manifest["reference"]["tick_size_fixed"]
+        if "reference" in manifest
+        else PRODUCTS["GC"].tick_size
+    )
     states = {}
     index = {}
     ready_total = 0
     destination.mkdir(parents=True, exist_ok=True)
-    final = destination / "GC-2021-indicators-v1"
+    final = destination / f"{table['product']}-{manifest['month']}-indicators-v1"
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
         folder = Path(tmp) / "indicators"
         folder.mkdir()
@@ -87,8 +91,8 @@ def build_indicators(source: Path, decisions: Path, destination: Path):
             index[day] = dict(sha256=digest(path), ready=int(ready.sum()), rows=len(ends))
         meta = dict(
             version=1,
-            product="GC",
-            year=2021,
+            product=table["product"],
+            **({"period": manifest["month"]} if "reference" in manifest else {"year": 2021}),
             source_manifest=source_hash,
             decision_manifest=digest(decision_index),
             period=PERIOD,

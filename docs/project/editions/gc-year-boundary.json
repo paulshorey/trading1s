@@ -1,0 +1,18 @@
+{
+  "product": "GC",
+  "tick_size_fixed": 100000000,
+  "multiplier": 100,
+  "source": "https://www.cmegroup.com/content/dam/cmegroup/education/trading_challenge/files/2018-trading-challenge-rules-and-regulations.pdf",
+  "calendar_source": "https://www.cmegroup.com/market-regulation/files/15-387.pdf",
+  "known_at": "2021-01-01",
+  "first_ordinal": 256372201,
+  "sessions": {
+    "2022-01-03": [
+      [
+        "2022-01-02T23:00Z",
+        "2022-01-03T22:00Z"
+      ]
+    ]
+  },
+  "deliveries": {}
+}

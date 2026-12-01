@@ -1,0 +1,24 @@
+{
+  "product": "ZN",
+  "tick_size_fixed": 15625000,
+  "multiplier": 1000,
+  "source": "https://www.cmegroup.com/content/dam/cmegroup/education/trading_challenge/files/2018-trading-challenge-rules-and-regulations.pdf",
+  "calendar_source": "https://www.cmegroup.com/education/whitepapers/insights-into-us-treasury-futures",
+  "known_at": "2019-01-01",
+  "first_ordinal": 1,
+  "sessions": {
+    "2021-11-05": [
+      [
+        "2021-11-04T22:00Z",
+        "2021-11-05T21:00Z"
+      ]
+    ],
+    "2021-11-08": [
+      [
+        "2021-11-07T23:00Z",
+        "2021-11-08T22:00Z"
+      ]
+    ]
+  },
+  "deliveries": {}
+}

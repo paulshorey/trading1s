@@ -61,18 +61,17 @@ def verified_source(source: Path):
     manifest = json.loads(manifest_path.read_text())
     front_path = source / "front-selection.json"
     if (
-        manifest["version"] != 4
-        or manifest["month"] != "2021"
-        or digest(front_path) != manifest["front_selection_sha256"]
-    ):
+        manifest["version"] != 5 and (manifest["version"] != 4 or manifest["month"] != "2021")
+    ) or digest(front_path) != manifest["front_selection_sha256"]:
         raise ValueError("Expected verified GC 2021 v4 front selection")
     table = json.loads(front_path.read_text())
     sessions = manifest["sessions"]
     days = sorted(sessions)
-    if table["product"] != "GC" or [r["trade_date"] for r in table["sessions"]] != days:
+    root = manifest.get("product", "GC")
+    if table["product"] != root or [r["trade_date"] for r in table["sessions"]] != days:
         raise ValueError("Front table and session dates differ")
     parts = {(p["trade_date"], p["symbol"]): p for p in manifest["partitions"]}
-    matches = [j for j in jobs() if j["job_id"] == manifest["job_id"] and j["product"] == "GC"]
+    matches = [j for j in jobs() if j["job_id"] == manifest["job_id"] and j["product"] == root]
     if len(matches) != 1:
         raise ValueError("Expected one GC source matching the partition manifest")
     job = matches[0]
@@ -90,7 +89,7 @@ def build_view(source: Path, destination: Path):
     manifest_path = source / "manifest.json"
     front_path = source / "front-selection.json"
     destination.mkdir(parents=True, exist_ok=True)
-    final = destination / "GC-2021-decisions"
+    final = destination / f"{table['product']}-{manifest['month']}-decisions"
     counts = Counter()
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
         folder = Path(tmp) / "view"
