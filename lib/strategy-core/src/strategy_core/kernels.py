@@ -15,11 +15,14 @@ from numba import njit
 
 
 @njit(cache=True)
-def wilder_rsi(close, valid, phase, period, prev, gain, loss, count, out):
+def wilder_rsi(close, valid, phase, period, prev, gain, loss, count, out, reset=False):
     n = period
     for i in range(close.shape[0]):
         p = phase[i]
         if not valid[i]:
+            if reset:
+                gain[p] = loss[p] = 0.0
+                count[p] = 0
             prev[p] = np.nan
             out[i] = np.nan
             continue
@@ -49,12 +52,15 @@ def wilder_rsi(close, valid, phase, period, prev, gain, loss, count, out):
 
 
 @njit(cache=True)
-def wilder_atr(high, low, close, valid, phase, period, prev, atr, count, out):
+def wilder_atr(high, low, close, valid, phase, period, prev, atr, count, out, reset=False):
     """Average true range in price units. Callers normalize it before use as a feature."""
     n = period
     for i in range(close.shape[0]):
         p = phase[i]
         if not valid[i]:
+            if reset:
+                atr[p] = 0.0
+                count[p] = 0
             prev[p] = np.nan
             out[i] = np.nan
             continue

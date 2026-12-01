@@ -42,6 +42,11 @@ def main() -> None:
     )
     view.add_argument("source", type=Path)
     view.add_argument("output", type=Path)
+    indicators = sub.add_parser(
+        "indicator-view", help="Join native RSI and ATR to GC 2021 decisions"
+    )
+    for name in ("source", "decisions", "output"):
+        indicators.add_argument(name, type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -49,7 +54,11 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "decision-view":
+        if args.command == "indicator-view":
+            from .indicator_view import build_indicators
+
+            result = build_indicators(args.source, args.decisions, args.output)
+        elif args.command == "decision-view":
             from .decision_view import build_view
 
             result = build_view(args.source, args.output)

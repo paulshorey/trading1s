@@ -1,5 +1,6 @@
 import json
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -150,3 +151,39 @@ def test_build_distinguishes_missing_history_from_missing_selection(tmp_path, de
     with pytest.raises(ValueError, match="Unclassified missing selected partition"):
         view.build_view(source, output)
     assert not (output / "GC-2021-decisions").exists()
+
+
+def test_indicator_sidecar_warms_unselected_delivery_and_retries(tmp_path, decision_source):
+    from backtest_runner.indicator_view import build_indicators
+
+    source, dates, manifest = decision_source
+    # Give each incoming phase sufficient pre-selection observations.
+    for part in manifest["partitions"]:
+        path = source / part["path"]
+        records = np.load(path)
+        template = records[0]
+        expanded = np.repeat(
+            records[:1], 1 + (records[-1]["ts_event"] - template["ts_event"]) // (10 * SECOND)
+        )
+        expanded["ts_event"] += np.arange(len(expanded)) * 10 * SECOND
+        for k in ("open", "high", "low", "close"):
+            expanded[k] += np.arange(len(expanded)) * (1 if part["symbol"] == "GCJ1" else -1)
+        np.save(path, expanded)
+        part["sha256"] = view.digest(path)
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    out = tmp_path / "views"
+    decisions = Path(view.build_view(source, out)["path"])
+    built = build_indicators(source, decisions, out)
+    assert build_indicators(source, decisions, out) == built
+    folder = Path(built["path"])
+    with np.load(folder / f"{dates[0]}.npz") as abstain:
+        assert np.isnan(abstain["1m@1s"]).all()
+    with np.load(folder / f"{dates[2]}.npz") as roll:
+        assert np.isfinite(roll["1m@1s"][0]).all()
+        assert 0 < roll["1m@1s"][0, 0] < 100
+    with np.load(folder / f"{dates[3]}.npz") as gap:
+        assert np.isnan(gap["1m@1s"]).all()
+        assert not gap["eligible"].any()
+    (folder / f"{dates[0]}.npz").write_bytes(b"damage")
+    with pytest.raises(ValueError, match="Existing indicator view differs"):
+        build_indicators(source, decisions, out)

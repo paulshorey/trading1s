@@ -36,3 +36,15 @@ Each `.horizons.npy` file aligns with the corresponding decision rows. Columns r
 | 32 | The interval crosses a trade date after the origin. |
 
 The manifest's `same_session_observed_pairs` counts rows with a zero mask for each horizon. Intersect that mask with the decision's `eligible` flag to count pairs with three usable input windows. An eligible decision can occur during a quiet second if its windows contain earlier trades. Requiring observed closes at both endpoints selects a more actively traded sample. Any comparison of targets or features must account for that selection. Keep these outcome files outside model inputs.
+
+## Same-phase indicators
+
+Build the version 1 indicator files next to the verified decision view.
+
+```sh
+uv run research indicator-view data/research/gc-history-v4/GC-2021 data/research/decision-views/GC-2021-decisions data/research/decision-views
+```
+
+Each daily file in `GC-2021-indicators-v1` uses the decision file's row order, selected delivery and per-frame emission timestamps. Each timeframe contains three float64 columns: RSI(14), ATR(14) in quoted price units, and the same-phase close change divided by the larger of raw ATR and one product tick. Only RSI and the normalized change are model inputs. The manifest records their units, column order, floor, period and input manifest hashes. The sidecar's `eligible` requires base eligibility and finite indicators on all three frames.
+
+Each of the 60 phases advances once per non-overlapping window on its delivery, including before selection. ATR seeds from 14 consecutive valid ranges (the first uses high minus low). RSI needs 15 valid closes for 14 changes, with a flat sequence scoring 50. Both then use Wilder smoothing. An empty, degraded or warm-up window clears that phase and publishes missing values. A missing delivery partition clears all its state. Scheduled closures preserve state. At each decision second a slower timeframe retains its latest completed emission, including a missing value until another emission arrives. An abstention publishes missing values while available deliveries continue warming.

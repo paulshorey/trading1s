@@ -56,7 +56,7 @@ def native_seconds(folder, part, symbol, ends, conditions, mappings):
     return dense, ids
 
 
-def build_view(source: Path, destination: Path):
+def verified_source(source: Path):
     manifest_path = source / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     front_path = source / "front-selection.json"
@@ -80,6 +80,15 @@ def build_view(source: Path, destination: Path):
     if manifest["source_files"][payload.name] != "sha256:" + digest(payload):
         raise ValueError("Mapping source checksum mismatch")
     mappings = open_job(job).mappings
+    return manifest, table, parts, mappings
+
+
+def build_view(source: Path, destination: Path):
+    manifest, table, parts, mappings = verified_source(source)
+    sessions = manifest["sessions"]
+    days = sorted(sessions)
+    manifest_path = source / "manifest.json"
+    front_path = source / "front-selection.json"
     destination.mkdir(parents=True, exist_ok=True)
     final = destination / "GC-2021-decisions"
     counts = Counter()
