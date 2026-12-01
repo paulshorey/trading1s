@@ -4,7 +4,7 @@ Implement and validate each boundary before switching its consumers. The GC part
 
 ## Immediate continuity work
 
-The GC 2021 benchmark implements dated front selection and expands replay verification to a product-year. July 2010 is the regression fixture for the COMEX close-time change and cross-closure holiday assignment. See the [benchmark](gc-calendar-benchmark.md) and [results](status.md). The [decision view](decision-view.md) joins the selected delivery’s warmed windows each second and records coverage, roll and horizon masks. The indicator sidecar warms same-phase RSI and ATR on each verified delivery before joining the selected values. The close-confirmed pivot pilot processes each observed delivery independently. Front selection is limited to the seven verified deliveries. Expand dated listing, intent and expiry evidence and validate holiday schedules before enabling new products or years. Surface requested versus observed ranges in the catalog, beginning with RTY.
+The [GC benchmark](gc-calendar-benchmark.md) covers dated front selection and a product-year of replay. July 2010 covers the COMEX close-time change and holiday assignment. The [decision view](decision-view.md) joins each selected delivery’s warmed windows. The [per-delivery feature archive](delivery-features.md) publishes Step 2 indicators, confirmed Step 3 structure and dated clocks with a separate front decision. Dated editions extend validation to bounded CL, RTY, ZN and January 2022 GC sessions. See the [results](status.md) and the rollout gates below.
 
 ## 1. Archive to per-contract sessions
 
@@ -31,9 +31,9 @@ Compute time before/after opens, closes and publicly scheduled releases using th
 
 ### Before expanding to the full archive
 
-1. Keep the GC product-year for roll, closure, missing-data, causal-prefix and replay regression. Add small dated slices of CL across zero/negative prices, a fractional-tick product such as ZN, and RTY around its observed history start. Include a quiet delivery, a historical session-rule change, a DST transition and an early close. Reconcile actual contract rows, partial coverage and dated tick definitions before enabling each product.
-2. Generalize the bounded session/decision/indicator CLI using product-specific listing, last-trade, delivery and calendar evidence. The inherited product table lacks CL and ZN, among others. Supply effective-dated definitions alongside each calendar. Enumerate all observed outrights by dated identity. Produce per-delivery indicators and pivots before joining a separately validated front policy. Preserve a reason for every omitted date or partition. The GC indicator sidecar currently publishes only selected decisions.
-3. On adjacent date shards spanning a roll and year boundary, prove restarts and incremental appends equal uninterrupted history, including source hashes, warm-up, indicator and pivot state. Measure runtime, disk and peak memory on liquid and quiet contracts, including the cost of reading each parent archive. Then backfill validated products and dates in resumable batches. Keep the reserved holdout isolated from feature selection and evaluation.
+1. Retain the GC annual roll, early-close, degraded-coverage and historical calendar regressions. The CL negative-price session, ZN fractional-tick/DST pair and RTY launch with silent listed deliveries now have native source and replay checks.
+2. Build each new product-period from dated reference evidence. The generic CLI supports session partitions, standalone decision/indicator/pivot views and a resumable per-delivery feature archive. Record abstentions and reset reasons. Complete listing, aliases, cutoff and holiday evidence for the remaining product-dates. Anchor local fixture ordinals before attaching more history.
+3. Keep a restart regression spanning a roll and a year boundary. Use the [measured source and feature costs](delivery-features.md#bounded-source-and-cost-measurements) when sizing batches. Admit complete, verified product-periods individually. Reserve the September 2026 holdout and freeze the evaluation splits before fitting.
 
 ## 4. Outcomes and probability model
 

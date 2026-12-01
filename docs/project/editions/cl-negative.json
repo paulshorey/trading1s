@@ -1,0 +1,55 @@
+{
+  "product": "CL",
+  "tick_size_fixed": 10000000,
+  "multiplier": 1000,
+  "source": "https://www.cmegroup.com/content/dam/cmegroup/education/trading_challenge/files/2018-trading-challenge-rules-and-regulations.pdf",
+  "calendar_source": "https://www.cmegroup.com/market-regulation/files/15-386.pdf",
+  "known_at": "2019-01-01",
+  "first_ordinal": 1,
+  "sessions": {
+    "2020-04-20": [
+      [
+        "2020-04-19T22:00Z",
+        "2020-04-20T21:00Z"
+      ]
+    ]
+  },
+  "deliveries": {},
+  "observed_delivery_months": {
+    "CLF1": "2021-01-01",
+    "CLF2": "2022-01-01",
+    "CLG1": "2021-02-01",
+    "CLG2": "2022-02-01",
+    "CLH1": "2021-03-01",
+    "CLH2": "2022-03-01",
+    "CLJ1": "2021-04-01",
+    "CLJ2": "2022-04-01",
+    "CLK0": "2020-05-01",
+    "CLK1": "2021-05-01",
+    "CLK2": "2022-05-01",
+    "CLM0": "2020-06-01",
+    "CLM1": "2021-06-01",
+    "CLM2": "2022-06-01",
+    "CLM3": "2023-06-01",
+    "CLN0": "2020-07-01",
+    "CLN1": "2021-07-01",
+    "CLN2": "2022-07-01",
+    "CLQ0": "2020-08-01",
+    "CLQ1": "2021-08-01",
+    "CLQ2": "2022-08-01",
+    "CLU0": "2020-09-01",
+    "CLU1": "2021-09-01",
+    "CLU2": "2022-09-01",
+    "CLV0": "2020-10-01",
+    "CLV1": "2021-10-01",
+    "CLV2": "2022-10-01",
+    "CLX0": "2020-11-01",
+    "CLX1": "2021-11-01",
+    "CLX2": "2022-11-01",
+    "CLZ0": "2020-12-01",
+    "CLZ1": "2021-12-01",
+    "CLZ2": "2022-12-01",
+    "CLZ3": "2023-12-01",
+    "CLZ4": "2024-12-01"
+  }
+}

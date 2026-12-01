@@ -1,4 +1,4 @@
-"""Build the bounded 2021 GC decision view from verified v4 native partitions."""
+"""Build a selected decision view from verified native partitions."""
 
 import json
 import tempfile
@@ -60,21 +60,54 @@ def verified_source(source: Path):
     manifest_path = source / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
     front_path = source / "front-selection.json"
-    if (
-        manifest["version"] != 4
-        or manifest["month"] != "2021"
-        or digest(front_path) != manifest["front_selection_sha256"]
+    if manifest["version"] == 5:
+        from .source_edition import validate_edition
+
+        edition, product, cal, scheduled = validate_edition(manifest["reference"])
+        if product.root != manifest["product"] or sorted(manifest["sessions"]) != [
+            str(s.trade_date) for s in scheduled
+        ]:
+            raise ValueError("Source disagrees with reference edition")
+        for s in scheduled:
+            info = manifest["sessions"][str(s.trade_date)]
+            expected = cal.slot_ends(s.open, s.close, SECOND)
+            ordinal = int(cal.slot_ordinals(expected[:1], SECOND)[0]) + edition["first_ordinal"] - 1
+            if ordinal != info["first_ordinal"] or not np.array_equal(
+                expected, session_clock(info)
+            ):
+                raise ValueError("Session clock disagrees with reference edition")
+    elif (manifest["version"], manifest.get("product", "GC"), manifest["month"]) != (
+        4,
+        "GC",
+        "2021",
     ):
-        raise ValueError("Expected verified GC 2021 v4 front selection")
+        raise ValueError("Expected verified v4 GC 2021 or v5 source")
+    if digest(front_path) != manifest["front_selection_sha256"]:
+        raise ValueError("Front selection checksum mismatch")
     table = json.loads(front_path.read_text())
     sessions = manifest["sessions"]
     days = sorted(sessions)
-    if table["product"] != "GC" or [r["trade_date"] for r in table["sessions"]] != days:
+    root = manifest.get("product", "GC")
+    if table["product"] != root or [r["trade_date"] for r in table["sessions"]] != days:
         raise ValueError("Front table and session dates differ")
     parts = {(p["trade_date"], p["symbol"]): p for p in manifest["partitions"]}
-    matches = [j for j in jobs() if j["job_id"] == manifest["job_id"] and j["product"] == "GC"]
+    if len(parts) != len(manifest["partitions"]) or any(day not in sessions for day, _ in parts):
+        raise ValueError("Duplicate or unscheduled source partition")
+    if manifest["version"] == 5:
+        for (day, symbol), part in parts.items():
+            ref = edition["deliveries"].get(symbol)
+            expected = (
+                ref["delivery_month"] if ref else edition["observed_delivery_months"].get(symbol)
+            )
+            if (
+                expected is None
+                or part["delivery_month"] != expected
+                or (ref and not ref["listed"] <= day <= ref["last_trade"])
+            ):
+                raise ValueError("Partition disagrees with dated delivery evidence")
+    matches = [j for j in jobs() if j["job_id"] == manifest["job_id"] and j["product"] == root]
     if len(matches) != 1:
-        raise ValueError("Expected one GC source matching the partition manifest")
+        raise ValueError("Expected one source matching the partition manifest")
     job = matches[0]
     payload = Path(job["file"])
     if manifest["source_files"][payload.name] != "sha256:" + digest(payload):
@@ -90,7 +123,7 @@ def build_view(source: Path, destination: Path):
     manifest_path = source / "manifest.json"
     front_path = source / "front-selection.json"
     destination.mkdir(parents=True, exist_ok=True)
-    final = destination / "GC-2021-decisions"
+    final = destination / f"{table['product']}-{manifest['month']}-decisions"
     counts = Counter()
     with tempfile.TemporaryDirectory(dir=destination) as tmp:
         folder = Path(tmp) / "view"

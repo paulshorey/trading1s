@@ -19,26 +19,50 @@ DELIVERIES = {
 }
 
 
-def front_table(sessions, partitions, mappings):
+def front_table(
+    sessions, partitions, mappings, *, edition=None, incumbent=None, previous_mappings=None
+):
     by_day = defaultdict(list)
     for part in partitions:
         by_day[part["trade_date"]].append(part)
     rows = []
     previous = None
-    incumbent = None
     for day, session in sorted(sessions.items()):
         start = session["intervals"][0][0]
         opening_day = datetime.fromtimestamp(start // 1_000_000_000, UTC).date()
         candidates = []
         eligible = []
+        incomplete_candidate = False
         for part in by_day.get(previous, ()):
             delivery = part["delivery_month"]
             symbol = part["symbol"]
             iid = instrument_id(mappings, symbol, opening_day)
-            if delivery not in DELIVERIES:
+            ref = edition["deliveries"].get(symbol) if edition else None
+            if edition and (ref is None or ref["delivery_month"] != delivery):
                 reason = "outside_verified_delivery_set"
-            elif day >= str(date.fromisoformat(delivery) - timedelta(days=7)):
+            elif edition and not ref["listed"] <= previous < day < ref["exclude_from"]:
+                reason = "outside_eligible_dates"
+            elif not edition and delivery not in DELIVERIES:
+                reason = "outside_verified_delivery_set"
+            elif not edition and day >= str(date.fromisoformat(delivery) - timedelta(days=7)):
                 reason = "delivery_buffer"
+            elif edition and incumbent and delivery < incumbent:
+                reason = "backward_roll"
+            elif edition and iid is None:
+                reason = "unmapped_at_open"
+            elif edition and any(
+                instrument_id(
+                    previous_mappings if previous_mappings is not None else mappings,
+                    symbol,
+                    date.fromisoformat(utc),
+                )
+                is None
+                for utc in sessions[previous]["utc_conditions"]
+            ):
+                reason = "unmapped_prior_session"
+                incomplete_candidate = True
+            elif part["volume"] <= 0:
+                reason = "no_prior_observations"
             elif incumbent and delivery < incumbent:
                 reason = "backward_roll"
             elif iid is None:
@@ -65,6 +89,8 @@ def front_table(sessions, partitions, mappings):
             reason = "unverified_trade_date"
         elif set(sessions[previous]["utc_conditions"].values()) != {"available"}:
             reason = "incomplete_prior_coverage"
+        elif incomplete_candidate:
+            reason = "incomplete_prior_mapping"
         elif not eligible:
             reason = "no_eligible_prior_volume"
         else:
@@ -83,6 +109,10 @@ def front_table(sessions, partitions, mappings):
             )
         )
         previous = day
+    if edition:
+        return dict(
+            product=edition["product"], delivery_evidence=edition["deliveries"], sessions=rows
+        )
     return dict(
         product="GC",
         year=2021,

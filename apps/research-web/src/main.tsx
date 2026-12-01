@@ -9,6 +9,11 @@ type BarJob = {
   start: string;
   end_exclusive: string;
   bytes: number;
+  observed_outrights: {
+    first_utc: string;
+    last_utc: string;
+    observed_days: number;
+  } | null;
   condition_days: Record<string, number>;
 };
 
@@ -47,8 +52,9 @@ function App() {
             <thead>
               <tr>
                 <th>Product</th>
-                <th>Start (UTC)</th>
-                <th>End (exclusive, UTC)</th>
+                <th>Requested start (UTC)</th>
+                <th>Requested end (exclusive, UTC)</th>
+                <th>Audited outright dates (UTC)</th>
                 <th>Compressed GB</th>
                 <th>Days by condition</th>
               </tr>
@@ -59,6 +65,11 @@ function App() {
                   <td>{job.product}</td>
                   <td>{job.start.slice(0, -6)}</td>
                   <td>{job.end_exclusive.slice(0, -6)}</td>
+                  <td>
+                    {job.observed_outrights
+                      ? `${job.observed_outrights.first_utc} – ${job.observed_outrights.last_utc} (${job.observed_outrights.observed_days.toLocaleString()} days)`
+                      : "Unverified"}
+                  </td>
                   <td>{(job.bytes / 1e9).toFixed(2)}</td>
                   <td>
                     {Object.entries(job.condition_days)

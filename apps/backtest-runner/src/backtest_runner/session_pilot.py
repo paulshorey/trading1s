@@ -9,6 +9,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
+from databento_dbn import OHLCVMsg
 from strategy_core.market import PRODUCTS, SECOND
 from strategy_core.native_windows import FRAMES, LiveWindow, bulk
 
@@ -49,7 +50,7 @@ def verify_windows(folder, partitions, schedule, conditions, mappings):
     counts = Counter()
     for symbol, parts in by_contract.items():
         last = None
-        for part in parts:
+        for part in sorted(parts, key=lambda p: p["trade_date"]):
             ends, first = schedule[part["trade_date"]]
             if first != last:
                 live = [LiveWindow(f.seconds) for f in FRAMES]
@@ -100,23 +101,40 @@ def build(month, output):
         raise ValueError("Pilot restricted to development months through December 2022")
     product = PRODUCTS["GC"]
     cal, _, sessions = load_sessions(product, first_day, end_day, 0, gc_history=True)
+    return build_sessions(month, output, product, cal, sessions, annual)
+
+
+def build_edition(path, output):
+    from .source_edition import read_edition
+
+    edition, product, cal, sessions = read_edition(path)
+    period = f"{sessions[0].trade_date}_{sessions[-1].trade_date}"
+    return build_sessions(period, output, product, cal, sessions, True, edition)
+
+
+def build_sessions(month, output, product, cal, sessions, annual, edition=None):
     trade_date_overrides = {
         str(session.holiday_segment_date): str(session.trade_date)
         for session in sessions
         if session.holiday_segment_date is not None
     }
     start, end = sessions[0].open, sessions[-1].close
+    scan_start = (
+        to_ns(edition["previous_close"]) if edition and edition.get("previous_close") else start
+    )
     matches = [
         j
         for j in jobs()
-        if j["product"] == "GC" and to_ns(j["start"]) < end and to_ns(j["end_exclusive"]) > start
+        if j["product"] == product.root
+        and to_ns(j["start"]) < end
+        and to_ns(j["end_exclusive"]) > start
     ]
     if (
         len(matches) != 1
-        or to_ns(matches[0]["start"]) > start
+        or to_ns(matches[0]["start"]) > scan_start
         or to_ns(matches[0]["end_exclusive"]) < end
     ):
-        raise ValueError("Expected one complete, nonoverlapping GC source")
+        raise ValueError("Expected one complete, nonoverlapping product source")
     job = matches[0]
     path = Path(job["file"])
     from .bar_archive import read_job
@@ -131,17 +149,27 @@ def build(month, output):
     schedule = {}
     for session in sessions:
         ends = cal.slot_ends(session.open, session.close, SECOND)
-        schedule[str(session.trade_date)] = (ends, int(cal.slot_ordinals(ends[:1], SECOND)[0]))
+        first = int(cal.slot_ordinals(ends[:1], SECOND)[0])
+        schedule[str(session.trade_date)] = (
+            ends,
+            first + (edition["first_ordinal"] - 1 if edition else 0),
+        )
     closes = np.array([s.close for s in sessions])
     output.mkdir(parents=True, exist_ok=True)
-    dest = output / f"GC-{month}"
+    dest = output / f"{product.root}-{month}"
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         folder = Path(tmp) / "month"
         folder.mkdir()
         total = excluded = 0
+        record_dtype = np.dtype(OHLCVMsg._dtypes)
         # Write each UTC slice into its venue trade date and dated outright.
-        for day, rows in day_batches(store, job, start, end):
+        for day, rows in day_batches(store, job, scan_start, end):
+            if rows["ts_event"][0] < start:
+                raise ValueError(
+                    "Source contains observations during the declared inter-shard closure"
+                )
             total += len(rows)
+            record_dtype = rows.dtype
             names = {}
             for symbol in mappings:
                 iid = instrument_id(mappings, symbol, day)
@@ -185,18 +213,53 @@ def build(month, output):
                     chunk.unlink()
                 volume = int(rows["volume"].sum())
                 totals[key] += len(rows)
+                delivery = str(product.contract_month(symbol, date.fromisoformat(key)))
+                if edition:
+                    ref = edition["deliveries"].get(symbol)
+                    if ref and not ref["listed"] <= key <= ref["last_trade"]:
+                        raise ValueError(f"Observed {symbol} outside referenced listing on {key}")
+                    delivery = (
+                        ref["delivery_month"]
+                        if ref
+                        else edition["observed_delivery_months"].get(symbol)
+                    )
+                    if not delivery:
+                        raise ValueError(f"Missing dated delivery identity for {symbol} on {key}")
                 parts.append(
                     dict(
                         path=str(p.relative_to(folder)),
                         trade_date=key,
                         symbol=symbol,
-                        delivery_month=str(product.contract_month(symbol, date.fromisoformat(key))),
+                        delivery_month=delivery,
                         rows=len(rows),
                         volume=volume,
                         sha256=digest(p),
                     )
                 )
-        if not parts or sum(totals.values()) + excluded != total:
+        if edition:
+            present = {(p["trade_date"], p["symbol"]) for p in parts}
+            for key in schedule:
+                for symbol, ref in edition["deliveries"].items():
+                    if (key, symbol) in present or not ref["listed"] <= key <= ref["last_trade"]:
+                        continue
+                    # The full source scan found no prints. Dated mapping and condition
+                    # still determine whether each dense second is known or unknown.
+                    path = folder / key / f"{symbol}.npy"
+                    path.parent.mkdir(exist_ok=True)
+                    np.save(path, np.empty(0, dtype=record_dtype))
+                    parts.append(
+                        dict(
+                            path=str(path.relative_to(folder)),
+                            trade_date=key,
+                            symbol=symbol,
+                            delivery_month=ref["delivery_month"],
+                            rows=0,
+                            volume=0,
+                            sha256=digest(path),
+                            absence="no_native_prints_in_source_interval",
+                        )
+                    )
+        if (not parts and not edition) or sum(totals.values()) + excluded != total:
             raise ValueError("Incomplete partition build")
         # Compare each native UTC day against the overlapping venue sessions.
         compared = 0
@@ -250,10 +313,12 @@ def build(month, output):
             },
             partitions=parts,
         )
+        if edition:
+            report.update(version=5, product=product.root, reference=edition)
         if annual:
             from .gc_roll import front_table
 
-            table = front_table(report["sessions"], parts, mappings)
+            table = front_table(report["sessions"], parts, mappings, edition=edition)
             rolls = folder / "front-selection.json"
             rolls.write_text(json.dumps(table, sort_keys=True, indent=2) + "\n")
             report["front_selection_sha256"] = digest(rolls)
