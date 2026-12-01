@@ -4,7 +4,7 @@ Implement and validate each boundary before switching its consumers. The GC part
 
 ## Immediate continuity work
 
-The GC 2021 benchmark implements dated front selection and expands replay verification to a product-year. July 2010 is the regression fixture for the COMEX close-time change and cross-closure holiday assignment. See the [benchmark](gc-calendar-benchmark.md) and [results](status.md). The [decision view](decision-view.md) joins the selected delivery’s warmed windows each second and records coverage, roll and horizon masks. The indicator sidecar warms same-phase RSI and ATR on each verified delivery before joining the selected values. Next, implement close-confirmed pivots on these streams. Keep the seven verified deliveries explicit. Expand dated listing, intent and expiry evidence and validate holiday schedules before enabling new products or years. Surface requested versus observed ranges in the catalog, beginning with RTY.
+The GC 2021 benchmark implements dated front selection and expands replay verification to a product-year. July 2010 is the regression fixture for the COMEX close-time change and cross-closure holiday assignment. See the [benchmark](gc-calendar-benchmark.md) and [results](status.md). The [decision view](decision-view.md) joins the selected delivery’s warmed windows each second and records coverage, roll and horizon masks. The indicator sidecar warms same-phase RSI and ATR on each verified delivery before joining the selected values. The close-confirmed pivot pilot processes each observed delivery independently. Front selection is limited to the seven verified deliveries. Expand dated listing, intent and expiry evidence and validate holiday schedules before enabling new products or years. Surface requested versus observed ranges in the catalog, beginning with RTY.
 
 ## 1. Archive to per-contract sessions
 
@@ -28,6 +28,12 @@ Use an explicit, versioned tick-size floor for ATR distances in price units. Kee
 Compute ATR pivots of price and RSI, normalize RSI moves in RSI units, and record the extreme and its later confirmation separately. Begin with close-based price confirmations. Define ambiguous high/low crossings before testing a range-based variant. Snapshot pivot state each second. Test HH/HL/LH/LL, consolidation, ATR expansion between confirmed pivots, price/RSI agreement or divergence, and whether relative volume confirms a move. Test that later data never revises a published signal.
 
 Compute time before/after opens, closes and publicly scheduled releases using the schedule available on the decision date. Preserve unknown historical schedules and DST/holiday exceptions. Build a versioned allowlist and one feature manifest per training dataset. Fingerprint calendar, feature order, units, costs and source hashes. Reject copied tick-model artifacts.
+
+### Before expanding to the full archive
+
+1. Keep the GC product-year for roll, closure, missing-data, causal-prefix and replay regression. Add small dated slices of CL across zero/negative prices, a fractional-tick product such as ZN, and RTY around its observed history start. Include a quiet delivery, a historical session-rule change, a DST transition and an early close. Reconcile actual contract rows, partial coverage and dated tick definitions before enabling each product.
+2. Generalize the bounded session/decision/indicator CLI using product-specific listing, last-trade, delivery and calendar evidence. The inherited product table lacks CL and ZN, among others. Supply effective-dated definitions alongside each calendar. Enumerate all observed outrights by dated identity. Produce per-delivery indicators and pivots before joining a separately validated front policy. Preserve a reason for every omitted date or partition. The GC indicator sidecar currently publishes only selected decisions.
+3. On adjacent date shards spanning a roll and year boundary, prove restarts and incremental appends equal uninterrupted history, including source hashes, warm-up, indicator and pivot state. Measure runtime, disk and peak memory on liquid and quiet contracts, including the cost of reading each parent archive. Then backfill validated products and dates in resumable batches. Keep the reserved holdout isolated from feature selection and evaluation.
 
 ## 4. Outcomes and probability model
 

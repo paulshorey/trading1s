@@ -187,3 +187,24 @@ def test_indicator_sidecar_warms_unselected_delivery_and_retries(tmp_path, decis
     (folder / f"{dates[0]}.npz").write_bytes(b"damage")
     with pytest.raises(ValueError, match="Existing indicator view differs"):
         build_indicators(source, decisions, out)
+
+
+def test_native_pivot_archive_includes_unselected_deliveries(tmp_path, decision_source):
+    from backtest_runner.pivot_view import build_pivots
+
+    source, dates, _ = decision_source
+    out = tmp_path / "pivots"
+    result = build_pivots(source, out)
+    folder = Path(result["path"])
+    meta = json.loads((folder / "manifest.json").read_text())
+    assert meta["sessions"][dates[0]]["selected"] is None
+    assert set(meta["sessions"][dates[0]]["files"]) == {"GCG1", "GCJ1"}
+    assert meta["sessions"][dates[2]]["selected"]["symbol"] == "GCJ1"
+    assert build_pivots(source, out) == result
+    path = folder / dates[0] / "GCJ1.npz"
+    with np.load(path) as data:
+        assert len(data.files) == 12
+        assert data["1m@1s.price_high"]["confirmed_ns"][0] == -1
+    path.write_bytes(b"damage")
+    with pytest.raises(ValueError, match="Existing pivot view differs"):
+        build_pivots(source, out)

@@ -33,6 +33,11 @@ class NativeIndicators:
         self.change_prev = np.full(SLOTS, np.nan)
 
     def emissions(self, windows, ordinals):
+        values = self._fixed_emissions(windows, ordinals)
+        values[:, 1] /= PX
+        return values
+
+    def _fixed_emissions(self, windows, ordinals):
         phase = (ordinals // self.step) % SLOTS
         valid = windows[:, 5] == VALID
         high, low, close = windows[:, 1:4].astype(np.float64).T
@@ -45,11 +50,10 @@ class NativeIndicators:
         )
         kernels.phase_change(close, valid, phase, self.change_prev, change)
         change /= np.maximum(atr, self.tick_size)
-        atr /= PX
         return values
 
-    def update(self, rows, ends, first, *, join=True):
-        """Consume any nonempty chunk; optionally return as-of rows and emission timestamps."""
+    def completed(self, rows, ends, first):
+        """Return offsets, windows, indicators with fixed-point ATR, and observed-step flags."""
         if len(rows) != len(ends) or not len(rows):
             raise ValueError("Invalid indicator chunk length")
         if self.next_ordinal is None:
@@ -64,11 +68,25 @@ class NativeIndicators:
         offsets = np.arange((-first) % self.step, len(rows), self.step)
         ordinals = offsets + first
         values = np.empty((0, len(COLUMNS)))
+        windows = np.empty((0, 6), dtype=np.int64)
+        observed = np.empty(0, dtype=bool)
         if len(offsets):
             windows = bulk(joined[:complete], start, self.step)
-            values = self.emissions(windows[-len(offsets) :], ordinals)
+            windows = windows[-len(offsets) :]
+            values = self._fixed_emissions(windows, ordinals)
+            observed = (
+                joined[complete - len(offsets) * self.step : complete, 4]
+                .reshape(-1, self.step)
+                .any(axis=1)
+            )
         # Keep enough complete groups for the next rolling window plus any partial step.
         self.tail = joined[max(0, complete - (SLOTS - 1) * self.step) :].copy()
+        return offsets, windows, values, observed
+
+    def update(self, rows, ends, first, *, join=True):
+        """Consume any nonempty chunk; optionally join emissions to each second."""
+        offsets, _, values, _ = self.completed(rows, ends, first)
+        values[:, 1] /= PX
         result = None
         if join:
             source = np.searchsorted(offsets, np.arange(len(rows)), side="right")
