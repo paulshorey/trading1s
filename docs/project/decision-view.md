@@ -10,7 +10,7 @@ The command verifies the front-selection table, native mapping source and each p
 
 ## Reading a decision
 
-Each trade date has a NumPy `.npz` file with one row per completed scheduled-open second. The manifest identifies the date's selected delivery, raw symbol, opening instrument ID and selection reason. A roll marks the first row of the new delivery. The first selection after initialization has no predecessor to roll from. An abstention preserves the clock and marks every row ineligible.
+Each trade date has a NumPy `.npz` file with one row per completed scheduled-open second. The manifest identifies the date's selected delivery, raw symbol, opening instrument ID and selection reason. A roll marks the first row of the new delivery. The first selection initializes the delivery. An abstention preserves the clock, marks every row ineligible and gives every window GAP status.
 
 | Field | Meaning |
 | --- | --- |
@@ -20,7 +20,7 @@ Each trade date has a NumPy `.npz` file with one row per completed scheduled-ope
 | `<frame>_end_ns` | End of the latest emitted window for that timeframe. Before its first emission, or during an abstention, this is −1. The timestamp can precede a closure. |
 | `coverage_known`, `eligible`, `roll` | In order, these indicate a mapped selection with available UTC-day coverage, known coverage with three valid windows, and the first second of a delivery change. |
 
-At a roll, the opening decision reads up to 3,600 preceding scheduled seconds from the incoming delivery's own reconciled partitions. This also recovers the most recent completed slow window before a scheduled closure. A missing preceding partition restarts warm-up. A missing selected partition stops publication until its absence can be classified. The date-level vendor conditions are retrospective research exclusions. Real-time outage detection and feed latency still require separate evidence.
+At a roll, the opening decision reads up to 3,600 preceding scheduled seconds from the incoming delivery's own reconciled partitions. This also recovers the most recent completed slow window before a scheduled closure. A missing preceding partition restarts warm-up. A missing selected partition stops publication until its absence can be classified. Retrospective date-level vendor conditions enter the coverage and window status fields and the front table's prior-coverage veto. Use `coverage_known`, `eligible` and window status to screen research rows and keep them outside model inputs. Real-time outage detection and feed latency still require separate evidence.
 
 ## Checking outcome eligibility
 

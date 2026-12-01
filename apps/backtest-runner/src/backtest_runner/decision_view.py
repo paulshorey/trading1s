@@ -177,7 +177,8 @@ def build_view(source: Path, destination: Path):
                 rolls=int(roll.sum()),
                 observed=int(observed.sum()),
             )
-        # A separate retrospective pass. No future information enters the decision files.
+        # Keep future targets separate from decision rows.
+        # Decision coverage exclusions already use retrospective vendor conditions.
         future = np.empty((0, 5), dtype=bool)
         valid_counts = np.zeros(len(HORIZONS), dtype=np.int64)
         for day in reversed(days):
