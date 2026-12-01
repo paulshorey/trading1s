@@ -32,8 +32,10 @@ Compute time before/after opens, closes and publicly scheduled releases using th
 ### Before expanding to the full archive
 
 1. Retain the GC annual roll, early-close, degraded-coverage and historical calendar regressions. The CL negative-price session, ZN fractional-tick/DST pair and RTY launch with silent listed deliveries now have native source and replay checks.
-2. Build each new product-period from dated reference evidence. The generic CLI supports session partitions, standalone decision/indicator/pivot views and a resumable per-delivery feature archive. Record abstentions and reset reasons. Complete listing, aliases, cutoff and holiday evidence for the remaining product-dates. Anchor local fixture ordinals before attaching more history.
+2. Build each new product-period from dated reference evidence. The generic CLI supports session partitions, standalone decision/indicator/pivot views and a resumable per-delivery feature archive. Use the [bar activity audit](contract-continuity.md#auditing-historical-session-boundaries-from-bars) to check candidate boundaries and investigate silent periods. Record abstentions and reset reasons. Complete listing, aliases, cutoff and holiday evidence for the remaining product-dates. Anchor local fixture ordinals before attaching more history.
 3. Keep a restart regression spanning a roll and a year boundary. Use the [measured source and feature costs](delivery-features.md#bounded-source-and-cost-measurements) when sizing batches. Admit complete, verified product-periods individually. Reserve the September 2026 holdout and freeze the evaluation splits before fitting.
+
+External market sessions and release calendars can be added independently of the price/RSI/volume baseline. For each market, identify the venue and session (for example, Shanghai cash equities versus Shanghai futures), historical local timezone, dated segments, breaks and holiday exceptions. For each announcement, retain the event identifier, original scheduled time, publication time of that schedule, subsequent schedule revisions and actual release time when available, with sources. Use only the version published by the decision instant for a countdown. An unscheduled communication can first affect decisions at its recorded availability time.
 
 ## 4. Outcomes and probability model
 
