@@ -42,7 +42,11 @@ class ClosePivots:
         self.latest = {side: np.array([UNKNOWN], dtype=RECORD) for side in ("high", "low")}
 
     def advance(self, values, observed, ranges, ordinals, ends):
-        scale = np.maximum(ranges, self.floor)
+        # Both detector series use an integer grid. Wilder seeding can put a
+        # mathematically integral range a few ULPs above an exact reversal.
+        nearest = np.rint(ranges)
+        integral = np.abs(ranges - nearest) <= PERIOD * np.spacing(ranges)
+        scale = np.maximum(np.where(integral, nearest, ranges), self.floor)
         frozen = np.r_[self.previous_scale, scale[:-1]]
         self.previous_scale = scale[-1]
         ready = np.isfinite(values) & np.isfinite(scale) & np.isfinite(frozen)

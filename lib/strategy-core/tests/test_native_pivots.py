@@ -1,4 +1,5 @@
 import numpy as np
+import pytest
 from strategy_core.native_pivots import ClosePivots, NativePivots, asof
 from strategy_core.timeframes import FAST, MIDDLE
 
@@ -59,14 +60,17 @@ def test_published_prefix_and_chunk_parity():
                 )
 
 
-def test_exact_fixed_point_thresholds_confirm_at_equality():
+@pytest.mark.parametrize("ticks", [1, 17, 161])
+def test_exact_fixed_point_thresholds_confirm_at_equality(ticks):
     tick = 100_000_000
-    rows = np.tile(np.array([1000 * tick, 1161 * tick, 1000 * tick, 1000 * tick, 1, 0]), (846, 1))
-    rows[840, 3] = 1161 * tick
+    rows = np.tile(
+        np.array([1000 * tick, (1000 + ticks) * tick, 1000 * tick, 1000 * tick, 1, 0]), (846, 1)
+    )
+    rows[840, 3] = (1000 + ticks) * tick
     t = np.arange(1, len(rows) + 1)
     high = NativePivots(FAST, tick).update(rows, t, 1)["price_high"]
     assert (high[0]["extreme_ns"], high[0]["confirmed_ns"]) == (841, 842)
-    assert high[0]["threshold"] == 161 * tick
+    assert high[0]["threshold"] == ticks * tick
     # The rounded 60-phase means 32.01 and 31.76 differ by exactly the RSI floor.
     series = NativePivots(FAST, tick).rsi
     x = np.array([30, 30, 32.01, 31.76])
