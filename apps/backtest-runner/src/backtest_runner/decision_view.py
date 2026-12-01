@@ -1,0 +1,232 @@
+"""Build the bounded 2021 GC decision view from verified v4 native partitions."""
+
+import json
+import tempfile
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+from strategy_core.decision_view import HORIZONS, HorizonFlag, horizon_flags, joined_windows
+from strategy_core.market import SECOND
+from strategy_core.native_windows import FRAMES, GAP, VALID
+
+from .bar_archive import jobs, open_job
+from .databento_common import DAY_NS, instrument_id
+from .session_pilot import digest, utc_day
+
+
+def session_clock(info):
+    ends = np.concatenate(
+        [
+            np.arange(lo + SECOND, hi + SECOND, SECOND, dtype=np.int64)
+            for lo, hi in info["intervals"]
+        ]
+    )
+    if len(ends) != info["scheduled_seconds"] or np.any(np.diff(ends) <= 0):
+        raise ValueError("Invalid source session clock")
+    return ends
+
+
+def native_seconds(folder, part, symbol, ends, conditions, mappings):
+    """Materialize only the required seconds; preserve unknown coverage and silence."""
+    dense = np.zeros((len(ends), 6), dtype=np.int64)
+    ids = np.full(len(ends), -1, dtype=np.int64)
+    for number in np.unique((ends - SECOND) // DAY_NS):
+        day = utc_day(number)
+        mask = (ends - SECOND) // DAY_NS == number
+        iid = instrument_id(mappings, symbol, day)
+        if iid is not None:
+            ids[mask] = iid
+        if iid is None or conditions.get(str(day)) != "available":
+            dense[mask, 5] = 1
+    path = folder / part["path"]
+    if digest(path) != part["sha256"]:
+        raise ValueError(f"Partition checksum mismatch: {path.name}")
+    records = np.load(path, allow_pickle=False)
+    times = records["ts_event"].astype(np.int64) + SECOND
+    keep = (times >= ends[0]) & (times <= ends[-1])
+    times, records = times[keep], records[keep]
+    idx = ends.searchsorted(times)
+    if not np.array_equal(ends[idx], times) or not np.array_equal(
+        ids[idx], records["instrument_id"]
+    ):
+        raise ValueError(f"Unexpected slot or dated mapping in {path.name}")
+    for col, key in enumerate(("open", "high", "low", "close", "volume")):
+        dense[idx, col] = records[key]
+    return dense, ids
+
+
+def build_view(source: Path, destination: Path):
+    manifest_path = source / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    front_path = source / "front-selection.json"
+    if (
+        manifest["version"] != 4
+        or manifest["month"] != "2021"
+        or digest(front_path) != manifest["front_selection_sha256"]
+    ):
+        raise ValueError("Expected verified GC 2021 v4 front selection")
+    table = json.loads(front_path.read_text())
+    sessions = manifest["sessions"]
+    days = sorted(sessions)
+    if table["product"] != "GC" or [r["trade_date"] for r in table["sessions"]] != days:
+        raise ValueError("Front table and session dates differ")
+    parts = {(p["trade_date"], p["symbol"]): p for p in manifest["partitions"]}
+    matches = [j for j in jobs() if j["job_id"] == manifest["job_id"] and j["product"] == "GC"]
+    if len(matches) != 1:
+        raise ValueError("Expected one GC source matching the partition manifest")
+    job = matches[0]
+    payload = Path(job["file"])
+    if manifest["source_files"][payload.name] != "sha256:" + digest(payload):
+        raise ValueError("Mapping source checksum mismatch")
+    mappings = open_job(job).mappings
+    destination.mkdir(parents=True, exist_ok=True)
+    final = destination / "GC-2021-decisions"
+    counts = Counter()
+    with tempfile.TemporaryDirectory(dir=destination) as tmp:
+        folder = Path(tmp) / "view"
+        folder.mkdir()
+        index = {}
+        last_delivery = None
+        last_ordinal = None
+        for i, (day, selection) in enumerate(zip(days, table["sessions"], strict=True)):
+            info = sessions[day]
+            ends = session_clock(info)
+            first = info["first_ordinal"]
+            if last_ordinal is not None and last_ordinal + 1 != first:
+                raise ValueError(f"Nonconsecutive session clock on {day}")
+            last_ordinal = first + len(ends) - 1
+            if selection["open_ns"] != int(ends[0]) - SECOND:
+                raise ValueError("Selection open disagrees with clock")
+            chosen = selection["selected"]
+            roll = np.zeros(len(ends), dtype=bool)
+            if chosen:
+                symbol = chosen["symbol"]
+                delivery = chosen["delivery"]
+                roll[0] = last_delivery is not None and delivery != last_delivery
+                last_delivery = delivery
+                part = parts.get((day, symbol))
+                if part is None:
+                    raise ValueError(f"Unclassified missing selected partition on {day}: {symbol}")
+                if part["delivery_month"] != delivery:
+                    raise ValueError("Selected delivery disagrees with partition")
+                dense, ids = native_seconds(
+                    source, part, symbol, ends, info["utc_conditions"], mappings
+                )
+                if ids[0] != chosen["instrument_id"]:
+                    raise ValueError("Opening instrument ID differs from front table")
+                # 3600 prior slots include the preceding slow emission at a session open.
+                histories = []
+                clocks = []
+                remaining = 3600
+                back = i - 1
+                while back >= 0 and remaining:
+                    old = days[back]
+                    prior = parts.get((old, symbol))
+                    if prior is None or prior["delivery_month"] != delivery:
+                        break
+                    old_ends = session_clock(sessions[old])[-remaining:]
+                    prefix, _ = native_seconds(
+                        source, prior, symbol, old_ends, sessions[old]["utc_conditions"], mappings
+                    )
+                    histories.append(prefix)
+                    clocks.append(old_ends)
+                    remaining -= len(prefix)
+                    back -= 1
+                h = 3600 - remaining
+                windows = joined_windows(
+                    np.concatenate([*reversed(histories), dense]),
+                    np.concatenate([*reversed(clocks), ends]),
+                    first - h,
+                    h,
+                    verify=True,
+                )
+            else:
+                dense = np.zeros((len(ends), 6), dtype=np.int64)
+                ids = np.full(len(ends), -1, dtype=np.int64)
+                windows = {}
+                for frame in FRAMES:
+                    values = np.zeros_like(dense)
+                    values[:, 5] = GAP
+                    windows[frame.name] = values
+                    windows[frame.name + "_end_ns"] = np.full_like(ends, -1)
+            known = (dense[:, 5] == 0) & bool(chosen)
+            eligible = known.copy()
+            for frame in FRAMES:
+                eligible &= windows[frame.name][:, 5] == VALID
+            observed = dense[:, 4] > 0
+            path = folder / f"{day}.npz"
+            np.savez_compressed(
+                path,
+                end_ns=ends,
+                slot_ordinal=np.arange(first, first + len(ends)),
+                instrument_id=ids,
+                observed=observed,
+                close=dense[:, 3],
+                coverage_known=known,
+                eligible=eligible,
+                roll=roll,
+                **windows,
+            )
+            index[day] = dict(
+                selected=chosen, reason=selection["reason"], rows=len(ends), sha256=digest(path)
+            )
+            counts.update(
+                rows=len(ends),
+                eligible=int(eligible.sum()),
+                rolls=int(roll.sum()),
+                observed=int(observed.sum()),
+            )
+        # Keep future targets separate from decision rows.
+        # Decision coverage exclusions already use retrospective vendor conditions.
+        future = np.empty((0, 5), dtype=bool)
+        valid_counts = np.zeros(len(HORIZONS), dtype=np.int64)
+        for day in reversed(days):
+            entry = index[day]
+            with np.load(folder / f"{day}.npz", allow_pickle=False) as data:
+                selected = np.full(entry["rows"], bool(entry["selected"]))
+                starts = np.zeros_like(selected)
+                starts[0] = True
+                current = np.column_stack(
+                    (
+                        selected,
+                        data["roll"],
+                        selected & ~data["coverage_known"],
+                        data["observed"],
+                        starts,
+                    )
+                )
+            joined = np.concatenate((current, future))
+            flags = horizon_flags(*joined.T, len(current))
+            valid_counts += (flags == 0).sum(axis=0)
+            path = folder / f"{day}.horizons.npy"
+            np.save(path, flags)
+            entry["horizon_sha256"] = digest(path)
+            future = joined[: max(HORIZONS)].copy()
+        meta = dict(
+            version=1,
+            source_manifest=digest(manifest_path),
+            front_sha256=digest(front_path),
+            latency_ns=0,
+            window_columns=["open", "high", "low", "close", "volume", "status"],
+            horizons=list(HORIZONS),
+            horizon_bits={b.name: int(b) for b in HorizonFlag},
+            same_session_observed_pairs=valid_counts.tolist(),
+            counts=dict(counts),
+            sessions=index,
+        )
+        index_path = folder / "manifest.json"
+        index_path.write_text(json.dumps(meta, sort_keys=True, indent=2) + "\n")
+        if final.exists():
+            if index_path.read_bytes() != (final / "manifest.json").read_bytes() or any(
+                digest(final / name) != entry[key]
+                for day, entry in index.items()
+                for name, key in (
+                    (f"{day}.npz", "sha256"),
+                    (f"{day}.horizons.npy", "horizon_sha256"),
+                )
+            ):
+                raise ValueError(f"Existing decision view differs: {final}")
+        else:
+            folder.rename(final)
+    return dict(path=str(final), **counts, same_session_observed_pairs=valid_counts.tolist())

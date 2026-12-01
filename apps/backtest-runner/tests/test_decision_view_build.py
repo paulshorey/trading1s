@@ -1,0 +1,152 @@
+import json
+from datetime import date
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from backtest_runner import decision_view as view
+from backtest_runner.databento_common import to_ns
+from strategy_core.decision_view import HorizonFlag
+from strategy_core.market import SECOND
+from strategy_core.native_windows import FRAMES, GAP, WARMUP
+
+
+@pytest.fixture
+def decision_source(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    payload = source / "payload"
+    payload.write_bytes(b"mapping fixture")
+    dates = ["2021-01-04", "2021-01-05", "2021-01-06", "2021-01-07", "2021-01-08", "2021-01-11"]
+    selection_reasons = (
+        (None, "no_prior_session"),
+        (0, "initialize"),
+        (1, "roll"),
+        (1, "retain"),
+        (None, "incomplete_prior_coverage"),
+        (1, "retain"),
+    )
+    symbols = ["GCG1", "GCJ1"]
+    deliveries = ["2021-02-01", "2021-04-01"]
+    mapping = {
+        s: [dict(start_date=date(2021, 1, 4), end_date=date(2021, 1, 12), symbol=str(i + 1))]
+        for i, s in enumerate(symbols)
+    }
+    monkeypatch.setattr(view, "jobs", lambda: [dict(job_id="id", product="GC", file=str(payload))])
+    monkeypatch.setattr(view, "open_job", lambda _: SimpleNamespace(mappings=mapping))
+    sessions, parts, selections = {}, [], []
+    dtype = [
+        (k, "i8") for k in ("ts_event", "open", "high", "low", "close", "volume", "instrument_id")
+    ]
+    first = 1
+    for i, (day, (delivery_index, reason)) in enumerate(zip(dates, selection_reasons, strict=True)):
+        start = to_ns(day)
+        seconds = 1800 if i == 1 else 3600
+        sessions[day] = dict(
+            first_ordinal=first,
+            scheduled_seconds=seconds,
+            intervals=[[start, start + seconds * SECOND]],
+            utc_conditions={day: "degraded" if i == 3 else "available"},
+        )
+        first += seconds
+        choice = None
+        if delivery_index is not None:
+            choice = dict(
+                symbol=symbols[delivery_index],
+                delivery=deliveries[delivery_index],
+                instrument_id=delivery_index + 1,
+            )
+        selections.append(dict(trade_date=day, open_ns=start, selected=choice, reason=reason))
+        for j, symbol in enumerate(symbols):
+            price = 100 * (j + 1) + i
+            records = np.array(
+                [
+                    (start + k * SECOND, price, price, price, price, 1, j + 1)
+                    for k in (0, seconds - 1)
+                ],
+                dtype=dtype,
+            )
+            path = source / f"{day}-{symbol}.npy"
+            np.save(path, records)
+            parts.append(
+                dict(
+                    trade_date=day,
+                    symbol=symbol,
+                    delivery_month=deliveries[j],
+                    path=path.name,
+                    sha256=view.digest(path),
+                )
+            )
+    front = source / "front-selection.json"
+    front.write_text(json.dumps(dict(product="GC", sessions=selections)))
+    manifest = dict(
+        version=4,
+        month="2021",
+        front_selection_sha256=view.digest(front),
+        sessions=sessions,
+        partitions=parts,
+        source_files={"payload": "sha256:" + view.digest(payload)},
+        job_id="id",
+    )
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    return source, dates, manifest
+
+
+def test_build_warms_incoming_delivery_and_separates_horizons(tmp_path, decision_source):
+    source, dates, _ = decision_source
+    output = tmp_path / "out"
+    result = view.build_view(source, output)
+    assert result["rows"] == 19_800 and result["rolls"] == 1
+    assert view.build_view(source, output) == result
+    folder = output / "GC-2021-decisions"
+    with np.load(folder / f"{dates[2]}.npz") as rolled:
+        assert rolled["eligible"][0] and rolled["roll"][0]
+        assert rolled["1h@1m"][0].tolist() == [200, 201, 200, 201, 3, 0]
+        assert rolled["1h@1m_end_ns"][0] == to_ns(dates[1]) + 1800 * SECOND
+        assert rolled["1m@1s"][0, 3] == 202
+        assert not rolled["observed"][1] and rolled["coverage_known"][1]
+    for day in (dates[0], dates[4]):
+        with np.load(folder / f"{day}.npz") as abstained:
+            assert not abstained["eligible"].any() and (abstained["instrument_id"] == -1).all()
+    with np.load(folder / f"{dates[3]}.npz") as degraded:
+        assert degraded["observed"][0]
+        assert not degraded["coverage_known"].any() and not degraded["eligible"].any()
+        assert all(degraded[frame.name][59, 5] == GAP for frame in FRAMES)
+    with np.load(folder / f"{dates[5]}.npz") as resumed:
+        assert resumed["eligible"][0] and not resumed["roll"].any()
+        assert resumed["1h@1m"][0].tolist() == [204, 204, 204, 204, 2, 0]
+        assert resumed["1h@1m_end_ns"][0] == to_ns(dates[4]) + 3600 * SECOND
+    masks = np.load(folder / f"{dates[1]}.horizons.npy")
+    assert masks[-1, 0] & HorizonFlag.ROLL
+    assert masks[-1, 0] & HorizonFlag.SESSION_CHANGE
+    degraded_masks = np.load(folder / f"{dates[3]}.horizons.npy")
+    assert degraded_masks[0, 0] & HorizonFlag.GAP
+    last_masks = np.load(folder / f"{dates[-1]}.horizons.npy")
+    assert (last_masks[-1] == HorizonFlag.END_OF_DATA).all()
+    (folder / f"{dates[1]}.horizons.npy").write_bytes(b"damage")
+    with pytest.raises(ValueError, match="Existing decision view differs"):
+        view.build_view(source, output)
+
+
+def test_build_distinguishes_missing_history_from_missing_selection(tmp_path, decision_source):
+    source, dates, manifest = decision_source
+    manifest_path = source / "manifest.json"
+    manifest["partitions"] = [
+        p for p in manifest["partitions"] if (p["trade_date"], p["symbol"]) != (dates[4], "GCJ1")
+    ]
+    manifest_path.write_text(json.dumps(manifest))
+    output = tmp_path / "out"
+    view.build_view(source, output)
+    with np.load(output / "GC-2021-decisions" / f"{dates[5]}.npz") as resumed:
+        assert not resumed["eligible"][0] and not resumed["roll"].any()
+        assert resumed["1h@1m_end_ns"][0] == -1
+        assert resumed["1h@1m"][59, 5] == WARMUP
+
+    manifest["partitions"] = [
+        p for p in manifest["partitions"] if (p["trade_date"], p["symbol"]) != (dates[5], "GCJ1")
+    ]
+    manifest_path.write_text(json.dumps(manifest))
+    output = tmp_path / "failed"
+    with pytest.raises(ValueError, match="Unclassified missing selected partition"):
+        view.build_view(source, output)
+    assert not (output / "GC-2021-decisions").exists()
