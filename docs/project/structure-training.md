@@ -16,7 +16,7 @@ The prefixes `fast`, `middle` and `slow` denote 1m@1s, 10m@10s and 1h@1m. The un
 | `support_distance_atr` | In an uptrend, observed close minus the confirmed low. In a downtrend, confirmed high minus observed close. Divide by the latest completed frame ATR floored at one verified tick. A negative value means the close breached the supporting level. |
 | `rsi_change_points` | Current Wilder RSI minus the RSI emitted 60 scheduled frame steps earlier on this same delivery. Units are signed RSI points. Both observations must exist. Between frame emissions the last completed change is held. |
 
-All 33 columns are missing on an ineligible decision. Files use NaN and PostgreSQL uses NULL. The view also carries observed-print and coverage flags, the scheduled ordinal, UTC nanosecond end time, dated instrument ID and the selected delivery. The nine agreement columns are deterministic combinations of six trend columns. Training experiments should record the exact column subset and common eligibility mask. Keep labels in a separate dataset.
+All 33 columns are missing on an ineligible decision. Files use NaN and PostgreSQL uses NULL. The view also carries observed-print and coverage flags, the scheduled ordinal, UTC nanosecond end time, dated instrument ID and the selected delivery. The nine agreement columns are deterministic combinations of six trend columns. Training experiments should record the exact column subset and common eligibility mask. Keep labels in a separate dataset. When attaching event clocks, match the product and decision timestamp, retain the calendar edition and require that the notice was available at the decision. Compare event and event-free variants on the same eligible rows.
 
 A future fourth timeframe needs a new dataset edition with an explicit window and step, ordinal/phase and warm-up tests, separate feature names and a new numbered migration. Compare its incremental effect on matching decisions while retaining the original three-frame control.
 
@@ -39,7 +39,8 @@ SELECT end_ns, symbol, middle_price_trend, middle_agree_rsi_fast,
        middle_opposing_breach, middle_trend_invalidated,
        middle_support_distance_atr, middle_rsi_change_points
 FROM research.structure_training
-WHERE dataset = $1 AND trade_date = DATE '2021-11-24' AND eligible
+WHERE dataset = '61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a'
+  AND trade_date = DATE '2021-11-24' AND eligible
 ORDER BY end_ns;
 ```
 
