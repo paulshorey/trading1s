@@ -1,6 +1,7 @@
 """Frozen two-factor GC policy and continuous signal-strength comparison."""
 
 from dataclasses import dataclass
+from datetime import date
 from itertools import product
 
 import numpy as np
@@ -10,6 +11,7 @@ from . import bar_simulator
 from .decision_structure import FEATURE_INDEX, StructureFrame
 from .delivery_features import DeliveryFrame
 from .features import Unit
+from .market import SECOND
 from .native_windows import FRAMES
 
 HORIZON = 300
@@ -88,13 +90,20 @@ def diagnostics(rows, forward, settings):
     return result
 
 
-def contrasts(year_days, settings):
+def contrasts(year_days, settings, *, weekly=False):
     """Paired net dollars per common minute, with date resampling stratified by year."""
     rng = np.random.default_rng(SEED)
     years = sorted(year_days)
     weights = {}
+    groups = {}
     for year in years:
-        n = len(year_days[year])
+        days = year_days[year]
+        if weekly:
+            weeks = [date.fromisoformat(day["day"]).isocalendar()[:2] for day in days]
+            _, groups[year] = np.unique(weeks, axis=0, return_inverse=True)
+        else:
+            groups[year] = np.arange(len(days))
+        n = int(groups[year].max()) + 1
         weights[year] = rng.multinomial(n, np.full(n, 1 / n), size=BOOTSTRAP_DRAWS)
     output = {}
     names = {setting.name for setting in settings}
@@ -116,8 +125,9 @@ def contrasts(year_days, settings):
                 days = year_days[year]
                 n = np.array([day["common_minutes"] for day in days])
                 gain = np.array([(day[cost][enabled] - day[cost][disabled]) / 100 for day in days])
-                boot_n = weights[year] @ n
-                boot_gain = weights[year] @ gain
+                block = groups[year]
+                boot_n = weights[year] @ np.bincount(block, weights=n)
+                boot_gain = weights[year] @ np.bincount(block, weights=gain)
                 pair[str(year)] = interval(n.sum(), gain.sum(), boot_n, boot_gain)
                 total_n += n.sum()
                 total_gain += gain.sum()
@@ -236,6 +246,10 @@ def performance(trades, common):
     return dict(
         **stats,
         sides=sides,
+        cross_date_trades=sum(t["day"] != t["exit_day"] for t in trades),
+        entry_to_exit_bar_seconds=sum(
+            (t["exit_bar_start_ns"] - t["entry_bar_start_ns"]) // SECOND for t in trades
+        ),
         net_dollars_per_common_minute=stats["net_cents"] / (100 * common) if common else None,
         net_dollars_per_trade=stats["net_cents"] / (100 * len(trades)) if trades else None,
     )

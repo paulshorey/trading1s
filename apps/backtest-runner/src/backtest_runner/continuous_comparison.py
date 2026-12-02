@@ -233,6 +233,7 @@ def compare(root, output, years, distance="both", rsi_change="both", *, every_se
             diagnostics=diagnostics,
             portfolios=portfolios,
             contrasts=paired,
+            weekly_sensitivity=policy.contrasts(all_days, settings, weekly=True),
             replication=policy.replicated_comparisons(paired, years),
             hashes={p.name: digest(p) for p in stage.iterdir()},
         )

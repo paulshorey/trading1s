@@ -26,3 +26,28 @@ uv run research compare-gc-continuous "$root" "$root/runs" --years 2020 2022
 Both switches accept `on`, `off` and `both`. The default is `--distance both --rsi-change both`. For example, `--distance off --rsi-change on` runs RSI change alone. Passing `--every-second` replays the same portfolio at every scheduled second. Running it into an existing output verifies the publication byte for byte. A complete GC development year must be within 2011–2022, have one verified tick regime, dated mappings and evidence for the seven standard candidate deliveries. Future confirmation or holdout periods require a separate approved protocol.
 
 Pin the printed run directory. Its `summary.json` records calendar, source, decision view, code and dependency hashes, switch settings, execution costs, portfolio metrics and paired intervals. `decisions-YEAR.npy` contains one common row per eligible minute with timestamp, instrument, both return inputs, price direction and the two raw continuous features. `labels-YEAR.npy` contains aligned five-minute price changes in ticks with NaN for exclusions. These are separate outcome files. The chronological `daily.json` gives the delivery and common-row count for each trade date, signal counts and realized net cents by cost and setting. The ledger retains the modeled order, entry and exit. Only the input file hash should be compared to verify identical decision rows across standalone switch runs; changing the calendar, input, fees or rule creates a new experiment identity.
+
+## GC development results
+
+The year builds reconciled 10,592,162 native outright rows in 2020 and 7,723,034 in 2022. Each year had five forward rolls. Eight of 253 trade dates in 2020 and three of 251 in 2022 abstained at selection. Both years abstained on their first date; the other abstentions followed incomplete prior-session coverage. The four settings received exactly 91,666 eligible observed minute closes in 2020 and 68,151 in 2022.
+
+| Year | Switches | Base trades | Gross USD | Net USD | Net USD per trade | Doubled-cost net USD |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 2020 | Off | 18,517 | −29,620 | −492,545 | −26.60 | −964,120 |
+| 2020 | Distance | 15,515 | −30,570 | −418,445 | −26.97 | −815,410 |
+| 2020 | RSI change | 13,557 | −23,990 | −362,915 | −26.77 | −701,780 |
+| 2020 | Both | 12,217 | −25,620 | −331,045 | −27.10 | −637,920 |
+| 2022 | Off | 14,027 | −28,690 | −379,365 | −27.05 | −738,780 |
+| 2022 | Distance | 11,897 | −33,740 | −331,165 | −27.84 | −635,900 |
+| 2022 | RSI change | 10,351 | −30,800 | −289,575 | −27.98 | −558,380 |
+| 2022 | Both | 9,438 | −35,600 | −271,550 | −28.77 | −514,870 |
+
+All five comparisons met the relative improvement criterion. With both switches on, pooled net improved by $1.69 per common minute (paired 95% date-bootstrap interval $1.55–$1.83). Adding distance with RSI already enabled improved net by $0.31 per common minute ($0.24–$0.38); adding RSI with distance already enabled improved net by $0.92 ($0.81–$1.03). The pooled control lost $26.79 per trade and both switches lost $27.83. Every setting lost gross and after costs in both years. The pooled long and short base net results were −$446,820 and −$425,090 for the control, and −$308,205 and −$294,390 for both switches. Closed-trade drawdown fell from $872,000 to $602,755 as the trade count fell. All portfolios finished flat. In 2022 each base variant had one ambiguous bracket exit (target-first adds $300) and one position interrupted by unknown coverage.
+
+| Five-minute signed movement | Labeled baseline signals | Control score ρ | Add distance ρ | Add RSI change ρ | Add both ρ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2020 | 17,077 | 0.0063 | −0.0009 | 0.0210 | 0.0151 |
+| 2022 | 10,134 | 0.0068 | −0.0008 | 0.0068 | 0.0024 |
+| Pooled | 27,211 | 0.0066 | −0.0007 | 0.0158 | 0.0105 |
+
+For RSI alone added to the baseline score, pooled ρ was 0.0314 on longs and 0.0010 on shorts. Raw pivot clearance had slightly negative correlation in both years (−0.0162 and −0.0105). The RSI score improved ranking in 2020 and was essentially unchanged in 2022. Treat both switches as research settings. The study supports reduced turnover; it supplies little evidence of improved direction ranking and no profitable configuration.

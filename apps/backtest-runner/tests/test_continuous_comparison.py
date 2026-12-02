@@ -121,3 +121,15 @@ def test_warmed_delivery_features_match_chunked_input_and_price_size_scaling():
     assert np.isfinite(bulk[3]).any() and np.isfinite(bulk[4]).any()
     np.testing.assert_allclose(bulk, sample(1, 197), rtol=0, atol=0)
     np.testing.assert_allclose(bulk, sample(2, 197), rtol=1e-12, atol=1e-12)
+
+
+def test_week_blocks_keep_adjacent_dates_together():
+    settings = p.variants("both", "off")
+    days = []
+    for day, gain in (("2020-12-28", 100), ("2020-12-29", -100), ("2020-12-21", 0)):
+        net = {"control": 0, "distance": gain}
+        days.append(dict(day=day, common_minutes=1, base=net, stress=net))
+    assert p.contrasts({2020: days}, settings, weekly=True)["base.distance-control"]["2020"][
+        "ci95"
+    ] == [0, 0]
+    assert p.contrasts({2020: days}, settings)["base.distance-control"]["2020"]["ci95"][1] > 0
