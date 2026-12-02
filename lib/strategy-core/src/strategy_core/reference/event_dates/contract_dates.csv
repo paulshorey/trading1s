@@ -2735,7 +2735,7 @@ first_notice_gc,2027-05-28,00:00,America/Chicago,scheduled,approx,contract-rules
 first_notice_pl,2027-05-28,00:00,America/Chicago,scheduled,approx,contract-rules,"PLM7 2027-06: first notice day (date-level event, marked at midnight)"
 first_notice_si,2027-05-28,00:00,America/Chicago,scheduled,approx,contract-rules,"SIM7 2027-06: first notice day (date-level event, marked at midnight)"
 first_notice_zn,2027-05-28,00:00,America/Chicago,scheduled,approx,contract-rules,"ZNM7 2027-06: first notice day (date-level event, marked at midnight)"
-last_trade_6l,2027-05-31,09:15,America/Chicago,scheduled,exact,contract-rules,6LM7 2027-06
+last_trade_6l,2027-05-28,09:15,America/Chicago,scheduled,exact,cme-brl-calendar,6LM7 2027-06
 last_trade_6b,2027-06-14,09:16,America/Chicago,scheduled,exact,contract-rules,6BM7 2027-06
 last_trade_6e,2027-06-14,09:16,America/Chicago,scheduled,exact,contract-rules,6EM7 2027-06
 last_trade_6j,2027-06-14,09:16,America/Chicago,scheduled,exact,contract-rules,6JM7 2027-06
@@ -2836,10 +2836,10 @@ last_trade_gc,2027-12-29,12:30,America/Chicago,scheduled,exact,contract-rules,GC
 last_trade_ng,2027-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGF28 2028-01
 last_trade_pl,2027-12-29,12:05,America/Chicago,scheduled,exact,contract-rules,PLZ7 2027-12
 last_trade_si,2027-12-29,12:25,America/Chicago,scheduled,exact,contract-rules,SIZ7 2027-12
-last_trade_6l,2027-12-30,09:15,America/Chicago,scheduled,exact,contract-rules,6LF8 2028-01
 first_notice_gc,2027-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"GCF8 2028-01: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2027-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"PLF8 2028-01: first notice day (date-level event, marked at midnight)"
 first_notice_si,2027-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"SIF8 2028-01: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2027-12-31,09:15,America/Chicago,scheduled,exact,cme-brl-calendar,6LF8 2028-01
 last_trade_cl,2028-01-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLG8 2028-02
 last_trade_gc,2028-01-27,12:30,America/Chicago,scheduled,exact,contract-rules,GCF8 2028-01
 last_trade_ng,2028-01-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGG28 2028-02

@@ -46,16 +46,119 @@ How the pieces combine:
 
 `rc.edition()` is a digest of every file, the resolver and the calendar packages. A change to any of them is a new edition.
 
-## Commands
+## Using the calendar
+
+Read times through the resolver or the database copy. Do not parse the CSV files directly: rules, dated overrides, gates and zone conversion are applied by the resolver.
+
+### From Python
+
+`strategy_core.reference_calendar` needs no database or network. Instants are UTC. Each record also carries the local wall time and its zone.
+
+```python
+from datetime import UTC, date, datetime
+
+import numpy as np
+from strategy_core import reference_calendar as rc
+
+# Scheduled segments of a product, by trade date.
+for s in rc.segments("ES", date(2021, 11, 24), date(2021, 11, 29)):
+    print(s.trade_date, s.open_local, s.close_local, s.zone, s.open, s.close, s.kind)
+
+# Which events apply to a product, and one event's occurrences by local date.
+names = [e for e in rc.event_types() if rc.applies(e, "ZN")]
+for o in rc.occurrences("fomc_statement", date(2021, 11, 1), date(2021, 12, 31)):
+    print(o.local, o.zone, o.at, o.status, o.precision)
+
+# Model inputs for decision times given as UTC nanoseconds.
+ends = np.array([int(datetime(2021, 11, 3, 13, tzinfo=UTC).timestamp()) * rc.NS])
+since, until = rc.distances(ends, "fomc_statement")  # 3,610,800 s and 18,000 s
+since, until = rc.category_distances(ends, "macro_release", "ZN")  # 2,700 s and 3,600 s
+clocks = rc.session_distances("ZN", ends)  # open_since, open_until, close_since, close_until
+```
+
+`rc.event_types()` lists every event with its category, zone and scope. `rc.coverage(event)` gives the local-date range inside which its distances are defined. `rc.contracts()` returns the delivery months. `rc.edition()` identifies the files in use: record it with any dataset built through the resolver. A dataset read from PostgreSQL records the database edition instead (below).
+
+### From the command line
 
 ```sh
 uv run research calendar check                                   # validate every file, print counts
 uv run research calendar sessions --product ES --start 2021-11-24 --end 2021-11-29
 uv run research calendar events --product ZN --start 2021-11-03 --end 2021-11-03
+uv run research calendar events --event fomc_statement --start 2020-01-01 --end 2020-12-31
 uv run research calendar load                                    # store this edition in PostgreSQL
 ```
 
-`load` applies migration 0019 and writes one immutable edition to `market.calendar_edition`, `calendar_session`, `calendar_event`, `calendar_occurrence`, `calendar_contract`, `calendar_product`, `calendar_product_term` and `calendar_source`. `check` exits with an error when it finds a problem. Without `--start` and `--end`, `check` and `load` cover every trade date in the files (June 7, 2010 to December 31, 2027). The range limits the stored sessions. Event occurrences are stored over each event's whole covered range, so a decision near either end still finds its neighbours. Loading the same edition again changes nothing; loading it for a different range is refused, so load the full range. The files stay the source of truth. The tables are for queries and the UI.
+`sessions` and `events` print JSON Lines. `check` exits with an error when it finds a problem. Without `--start` and `--end`, `check` and `load` cover every trade date in the files (June 7, 2010 to December 31, 2027). Always load the full range into the shared database: an edition is stored once, and loading it again for a different range is refused. A range limits the stored sessions only; occurrences cover each event's whole range.
+
+### From PostgreSQL
+
+`load` applies any pending migrations (0019 creates the calendar tables) and writes one immutable edition to the `trading1s` database. The first edition was loaded on December 2, 2026. The files stay the source of truth: the tables are a copy for queries and the UI, and are never edited by hand.
+
+| Table | One row is | Columns to know |
+| --- | --- | --- |
+| `market.calendar_edition` | A loaded edition | `edition`, `loaded_at`, `first_date`, `last_date`, package versions |
+| `market.calendar_product` | A product | `product`, `session_group`, `sessions_from` |
+| `market.calendar_product_term` | A tick and multiplier regime | `valid_from`, `valid_through`, `tick_size`, `multiplier` |
+| `market.calendar_session` | A scheduled segment | `trade_date`, `segment`, `opens_at`, `closes_at`, `open_local`, `close_local`, `zone`, `kind`, `evidence` |
+| `market.calendar_event` | An event type | `event`, `category`, `zone`, `scope`, `scheduled`, `covered_from`, `covered_through` |
+| `market.calendar_occurrence` | A resolved occurrence | `event`, `occurs_at`, `local_at`, `zone`, `status`, `time_precision`, `source` |
+| `market.calendar_contract` | A delivery month | `delivery_month`, `symbol`, `last_trade_at`, `last_trade_local`, `first_notice`, `basis` |
+| `market.calendar_source` | A document | `source`, `url`, `retrieved`, `sha256` |
+
+Every table is keyed by `edition`. `opens_at`, `closes_at`, `occurs_at` and `last_trade_at` are instants (`timestamptz`). The `_local` columns are wall times in the row's `zone`. Pick one edition in every query, normally the latest. For a dataset, read the edition once, use that value in every query and record it: a corrected edition reaches the database only when it is loaded after its merge, so `rc.edition()` from a checkout can differ from the latest stored one.
+
+```sql
+-- Scheduled segments around Thanksgiving 2021.
+SELECT trade_date, segment, open_local, close_local, zone, kind, evidence
+FROM market.calendar_session
+WHERE edition = (SELECT edition FROM market.calendar_edition ORDER BY loaded_at DESC LIMIT 1)
+  AND product = 'GC' AND trade_date BETWEEN '2021-11-24' AND '2021-11-29'
+ORDER BY opens_at;
+
+-- Every event that applies to ZN on one UTC day. An event applies when its scope names
+-- the product, its session group, or "all".
+SELECT o.occurs_at, o.event, e.category, o.local_at, o.zone, o.status
+FROM market.calendar_occurrence o
+JOIN market.calendar_event e USING (edition, event)
+JOIN market.calendar_product p ON p.edition = o.edition AND p.product = 'ZN'
+WHERE o.edition = (SELECT edition FROM market.calendar_edition ORDER BY loaded_at DESC LIMIT 1)
+  AND e.scope && ARRAY['all', p.product, p.session_group]
+  AND o.occurs_at >= '2021-11-03 00:00+00' AND o.occurs_at < '2021-11-04 00:00+00'
+ORDER BY o.occurs_at, o.event;
+
+-- The occurrences behind the two model inputs for one event at one decision time: the
+-- previous occurrence of any status and the next scheduled one.
+SELECT (SELECT max(occurs_at) FROM market.calendar_occurrence
+        WHERE edition = c.edition AND event = 'fomc_statement' AND occurs_at <= c.at) AS previous,
+       (SELECT min(occurs_at) FROM market.calendar_occurrence
+        WHERE edition = c.edition AND event = 'fomc_statement' AND status = 'scheduled'
+          AND occurs_at >= c.at) AS next_scheduled
+FROM (SELECT edition, timestamptz '2020-03-15 21:30+00' AS at
+      FROM market.calendar_edition ORDER BY loaded_at DESC LIMIT 1) c;
+
+-- The next crude oil expiries.
+SELECT delivery_month, symbol, last_trade_local, zone, basis
+FROM market.calendar_contract
+WHERE edition = (SELECT edition FROM market.calendar_edition ORDER BY loaded_at DESC LIMIT 1)
+  AND product = 'CL' AND last_trade_at > now()
+ORDER BY last_trade_at LIMIT 3;
+```
+
+The third query returns the unscheduled March 15, 2020 action as the previous statement and April 29 as the next scheduled one. The query does not apply coverage: when the decision's local date in the event's zone falls outside `covered_from` to `covered_through`, both inputs are missing (as `rc.distances` returns them), even though the query still finds a neighbour.
+
+### What to keep in mind
+
+- **Trade dates are clearing dates.** A session on a bank holiday belongs to the next clearing date, and a trade date can hold several segments. To place a bar, match it to a segment of the same edition and product whose interval holds its start (`s.product = b.product AND s.opens_at <= b.bar_start AND b.bar_start < s.closes_at`) and take that segment's `trade_date`, never the calendar date of the bar. Joining on `trade_date` alone matches every segment of the day.
+- **Scheduled is not observed.** A scheduled segment can have no bars (the nine holiday half-sessions of 2012 to 2014), and bars can be missing inside one on days the vendor marks degraded.
+- **Use `status` and `time_precision`.** Only `scheduled` rows may feed a countdown. `approx` marks a rule-based date, a nominal time or a date-level event such as an OPEC meeting.
+- **Check `evidence`.** Session rows say `document`, `observed`, or both. Recurring rules say `document`, `library` or `partial` in `event_rules.csv`.
+- **Convert through the zone.** To show an instant in another market's time, convert the instant. Never add a fixed offset: zones change clocks on different dates.
+
+### Changing the data
+
+1. Edit `products.csv` and `session_templates.csv` by hand. Every other file is written by the scripts in `scripts/calendar/`: `assemble.py` writes `sources.csv`, `contracts.csv`, `product_terms.csv`, `session_exceptions.csv` and `event_dates/`, and runs `build_events.py`, which writes `event_rules.csv` and `event_types.csv` before `assemble.py` finishes the latter. Change the script or its input rather than its output, so the next rebuild keeps the change; rerun it and every script after it through `assemble.py`, and check that every packaged file the change touches moved (an expiry is both a `contracts.csv` row and a `last_trade_*` occurrence). A new document gets a row in the `sources` list in `assemble.py`. `contract_terms.py` reads the packaged sessions to shorten an expiry on an early-close day, so a session change that can move an expiry needs three passes: `assemble.py`, then `contract_terms.py`, then `assemble.py` again.
+2. Run `uv run research calendar check` and the tests in `lib/strategy-core/tests/test_reference_calendar.py`.
+3. Open a PR. After it merges, run `uv run research calendar load` from the primary checkout. It stores a new edition beside the earlier ones, which stay for datasets that recorded them.
 
 ## What is stored and how it was checked
 
@@ -88,7 +191,7 @@ Special settlement times on shortened days come from CME's holiday settlement no
 
 ### Contracts and ticks
 
-Last-trade dates and times are computed from each product's rule and business days. The files hold 2,252 delivery months: every month each product listed with a last trade from June 7, 2010 through December 31, 2027, plus later contracts that already trade. The month cycles were checked against every outright in the archive's symbol mappings. 2,185 of the months have bars. Where a last-trade day closed early, the time is the early close (NG on November 26, 2021). No contract has a bar after its computed last-trade time. For 1,585 the last bar falls on the last-trade day, and for crude oil and natural gas that holds for all 195 expired months each. Two business-day rules come from the bars: the Friday after Thanksgiving through 2012 and December 31, 2010 were not business days for NYMEX energy (CME Clearing Advisory 10-475 confirms the first), and the currency contracts skip Columbus Day. The expiry and first-notice series are complete through 2027. Later rows lie outside their covered range. The first observed bar is not a listing date: listing dates remain open.
+Last-trade dates and times are computed from each product's rule and business days. The files hold 2,252 delivery months: every month each product listed with a last trade from June 7, 2010 through December 31, 2027, plus later contracts that already trade. The month cycles were checked against every outright in the archive's symbol mappings. 2,185 of the months have bars. Where a last-trade day closed early, the time is the early close (NG on November 26, 2021). No contract has a bar after its computed last-trade time. For 1,585 the last bar falls on the last-trade day, and for crude oil and natural gas that holds for all 195 expired months each. Two business-day rules come from the bars: the Friday after Thanksgiving through 2012 and December 31, 2010 were not business days for NYMEX energy (CME Clearing Advisory 10-475 confirms the first), and the currency contracts skip Columbus Day. Two Brazilian real dates follow CME's contract calendar where it differs from the month-end rule: June 2027 ends on May 28, the Friday before US Memorial Day, and January 2028 on December 31, 2027. The expiry and first-notice series are complete through 2027. Later rows lie outside their covered range. The first observed bar is not a listing date: listing dates remain open.
 
 Outright tick sizes were confirmed month by month from the share of traded volume on each price grid. The yen tick halved in June 2015, the euro in January 2016 and the franc in May 2022, as the filings say. No other product changed. Spread legs print on finer grids, so a price's own grid is not the outright tick.
 
@@ -125,4 +228,4 @@ About 19,000 dated rows are stored. Of the scheduled ones, 89% have a documented
 
 ## Rebuilding
 
-The collection and derivation scripts are in [`scripts/calendar/`](../../scripts/calendar). They read saved documents, collected CSVs and bar-scan outputs under `~/tmp_trading/calendar-build/` and write the reference files with `assemble.py`. That working folder is outside git, so a full rebuild needs it or a fresh collection. Edit a CSV by hand for a correction and name its source. Run `uv run research calendar check` before committing.
+The collection and derivation scripts are in [`scripts/calendar/`](../../scripts/calendar). They read collected CSVs and bar-scan outputs under `~/tmp_trading/calendar-build/` and archived documents under `~/tmp_trading/cme-research/dl/`, and write the reference files with `assemble.py`, which hashes each archived document into `sources.csv` and writes an empty hash when the document is missing. Both folders are outside git, so a full rebuild needs them or a fresh collection; without the second, recorded hashes are lost. Make corrections as described in [Changing the data](#changing-the-data).

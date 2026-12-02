@@ -176,6 +176,14 @@ sources = [
         "Swiss franc futures minimum tick halved from 2022-05-02",
     ],
     [
+        "cme-brl-calendar",
+        "https://www.cmegroup.com/markets/fx/emerging-market/brazilian-real/calendar",
+        "",
+        "2026-12-02",
+        "86d31b962ab7c1d51e4c57723193cb37d1a18c843d35618511cf719e0ae4d981",
+        "CME Brazilian real futures calendar: first and last trade date of each listed month (hash of the page text as retrieved)",
+    ],
+    [
         "contract-rules",
         "https://www.cmegroup.com/rulebook/",
         "",
@@ -319,6 +327,12 @@ for r in read(BASE / "contract-compare.csv"):  # written by contract_terms.py
     basis = "rule+observed" if r["class"] in ("match", "same_day") else "rule"
     last_obs = r["last_bar_utc"][:10] if r["class"] in ("match", "same_day", "early") else ""
     source = "cl-rule-2018" if root == "CL" else "contract-rules"
+    note = NOTES[r["class"]]
+    if (root, y, m) in terms.CME_LISTED:
+        if r["rule_last_trade"] != terms.CME_LISTED[(root, y, m)].isoformat():
+            sys.exit(f"{root} {r['delivery']}: rerun contract_terms.py, its output is stale")
+        basis, source = "document", "cme-brl-calendar"
+        note = "Date listed on CME's contract calendar, which differs from the month-end rule"
     rows.append(
         [
             root,
@@ -332,7 +346,7 @@ for r in read(BASE / "contract-compare.csv"):  # written by contract_terms.py
             fn.isoformat() if fn else "",
             basis,
             source,
-            NOTES[r["class"]],
+            note,
         ]
     )
     expiry.append(

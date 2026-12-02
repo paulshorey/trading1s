@@ -266,6 +266,9 @@ def test_every_contract_stopped_trading_by_its_computed_last_trade():
     assert by[("CL", "2016-12")] == "2016-11-21"  # a business day again by then
     assert by[("6E", "2019-10")] == by[("6J", "2019-10")] == "2019-10-11"
     assert by[("GC", "2010-12")] == "2010-12-29"  # COMEX kept the plain calendar
+    # Two Brazilian real months follow CME's contract calendar, not the month-end rule.
+    assert by[("6L", "2027-06")] == "2027-05-28" and by[("6L", "2028-01")] == "2027-12-31"
+    assert by[("6L", "2027-07")] == "2027-06-30"
     for product in ("CL", "NG"):  # every expired month ends on its last traded day
         expired = [r for r in rows if r["product"] == product and r["last_observed"]]
         assert len(expired) == 195
