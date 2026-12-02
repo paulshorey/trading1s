@@ -1,0 +1,37 @@
+event,category,venue,zone,scope,scheduled,description
+eia_petroleum,energy_report,EIA,America/New_York,energy,1,EIA Weekly Petroleum Status Report
+eia_natgas_storage,energy_report,EIA,America/New_York,NG,1,EIA Weekly Natural Gas Storage Report
+api_petroleum,energy_report,API,America/New_York,CL,1,API Weekly Statistical Bulletin
+baker_hughes_rigs,energy_report,Baker Hughes,America/Chicago,energy,1,Baker Hughes North America rig count
+eia_steo,energy_report,EIA,America/New_York,energy,1,EIA Short-Term Energy Outlook
+opec_momr,energy_report,OPEC,Europe/Vienna,CL,1,OPEC Monthly Oil Market Report (publication time is a placeholder)
+iea_omr,energy_report,IEA,Europe/Paris,CL,1,IEA Oil Market Report (2019 onward)
+opec_meeting,producer_meeting,OPEC,Europe/Vienna,CL,1,OPEC Conference or OPEC and non-OPEC Ministerial Meeting (date-level; no fixed announcement time)
+opec_jmmc,producer_meeting,OPEC,Europe/Vienna,CL,1,Joint Ministerial Monitoring Committee meeting (date-level)
+opec_voluntary_cuts,producer_meeting,OPEC,Europe/Vienna,CL,1,Meetings and announcements of the eight countries making voluntary cuts (date-level)
+ecb_decision,central_bank,ECB,Europe/Berlin,all,1,ECB monetary policy decision
+ecb_press,central_bank,ECB,Europe/Berlin,all,1,ECB press conference start
+boe_decision,central_bank,Bank of England,Europe/London,6B 6E equity rates,1,Bank of England MPC announcement
+boe_minutes,central_bank,Bank of England,Europe/London,6B,1,MPC minutes published separately (until July 2015)
+boj_decision,central_bank,Bank of Japan,Asia/Tokyo,6J equity rates metals,1,Bank of Japan Monetary Policy Meeting statement
+boj_press,central_bank,Bank of Japan,Asia/Tokyo,6J,1,Bank of Japan Governor's press conference start
+snb_decision,central_bank,Swiss National Bank,Europe/Zurich,6S 6E,1,SNB monetary policy assessment and unscheduled actions
+copom_decision,central_bank,Banco Central do Brasil,America/Sao_Paulo,6L,1,Copom rate decision
+copom_minutes,central_bank,Banco Central do Brasil,America/Sao_Paulo,6L,1,Copom minutes
+us_gdp,macro_release,BEA,America/New_York,all,1,Gross Domestic Product (advance and later estimates)
+us_pce,macro_release,BEA,America/New_York,all,1,Personal Income and Outlays
+us_retail_sales,macro_release,Census,America/New_York,all,1,Advance Monthly Retail Sales
+us_durable_goods,macro_release,Census,America/New_York,all,1,Advance Report on Durable Goods
+us_factory_orders,macro_release,Census,America/New_York,all,1,Full Report on Manufacturers' Shipments Inventories and Orders
+us_housing_starts,macro_release,Census,America/New_York,all,1,New Residential Construction
+us_new_home_sales,macro_release,Census,America/New_York,all,1,New Residential Sales
+us_trade_balance,macro_release,Census and BEA,America/New_York,all,1,US International Trade in Goods and Services
+us_construction_spending,macro_release,Census,America/New_York,all,1,Construction Spending
+us_industrial_production,macro_release,Federal Reserve,America/New_York,all,1,G.17 Industrial Production and Capacity Utilization
+us_jobless_claims,macro_release,Department of Labor,America/New_York,all,1,Unemployment Insurance Weekly Claims
+us_ism_manufacturing,macro_release,ISM,America/New_York,all,1,ISM Manufacturing PMI
+us_ism_services,macro_release,ISM,America/New_York,all,1,ISM Services PMI
+us_consumer_sentiment_prelim,macro_release,University of Michigan,America/New_York,all,1,Surveys of Consumers preliminary reading (public release time)
+us_consumer_sentiment_final,macro_release,University of Michigan,America/New_York,all,1,Surveys of Consumers final reading (public release time)
+us_consumer_confidence,macro_release,Conference Board,America/New_York,all,1,Consumer Confidence Index
+us_adp_employment,macro_release,ADP,America/New_York,all,1,ADP National Employment Report

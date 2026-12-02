@@ -1,0 +1,15 @@
+scope,valid_from,valid_through,weekdays,segment,open_offset,open_time,close_offset,close_time,zone,source,note
+fx,2010-06-07,2027-12-31,12345,0,-1,17:00,0,16:00,America/Chicago,cme-specs-201007,Unchanged by the 2015 close alignment
+rates,2010-06-07,2011-09-30,12345,0,-1,17:30,0,16:00,America/Chicago,cme-specs-201007,
+rates,2011-10-03,2027-12-31,12345,0,-1,17:00,0,16:00,America/Chicago,cme-globex-20110919,
+energy,2010-06-07,2015-09-18,12345,0,-1,17:00,0,16:15,America/Chicago,cme-specs-201007,Published as 18:00-17:15 New York
+energy,2015-09-21,2027-12-31,12345,0,-1,17:00,0,16:00,America/Chicago,cme-globex-20150914,
+metals,2010-06-07,2015-09-18,12345,0,-1,17:00,0,16:15,America/Chicago,cme-specs-201007,Published as 18:00-17:15 New York
+metals,2015-09-21,2027-12-31,12345,0,-1,17:00,0,16:00,America/Chicago,comex-15-387,
+equity,2010-06-07,2012-11-16,2345,0,-1,15:30,-1,16:30,America/Chicago,cme-specs-201007,Afternoon session of the previous day. Its trade date is inferred from the 15:15 end of day
+equity,2010-06-07,2012-11-16,12345,1,-1,17:00,0,15:15,America/Chicago,cme-specs-201007,
+equity,2012-11-19,2015-09-18,12345,0,-1,17:00,0,15:15,America/Chicago,cme-chadv12-423,
+equity,2012-11-19,2015-09-18,12345,1,0,15:30,0,16:15,America/Chicago,cme-chadv12-423,
+equity,2015-09-21,2021-06-25,12345,0,-1,17:00,0,15:15,America/Chicago,cme-globex-20150914,
+equity,2015-09-21,2021-06-25,12345,1,0,15:30,0,16:00,America/Chicago,cme-globex-20150914,
+equity,2021-06-28,2027-12-31,12345,0,-1,17:00,0,16:00,America/Chicago,cftc-21-244,15:15-15:30 halt removed

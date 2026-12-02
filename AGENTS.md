@@ -14,6 +14,8 @@ Compute bars at 1m@1s, 10m@10s and 1h@1m. A window covers 60 scheduled step rows
 
 Declare normalized model inputs with strategy_core.features.Unit. Test invariance to price and size scaling. Track tick-size floors and denominator behavior explicitly. Keep raw prices in data and execution. Measure RSI structure in its own units. Confirm pivots causally and keep confirmation time distinct from extreme time.
 
+Session hours, event times and contract dates live in the [reference calendar](docs/project/reference-calendar.md) as local times with IANA zones. Each event type reaches the model as the time since its previous occurrence and the time until its next scheduled one, with no tracking of when a schedule became public. An unscheduled event never supplies a countdown.
+
 ## Research and storage
 
 Follow the [evaluation rules](docs/project/roadmap.md#how-results-are-judged). The September 2026 holdout is reserved. Keep dated splits, purging, feature availability and provenance enforceable in code. Historical MBP results belong to the source project. Archived modules and migrations are references for conversion, and the active bar CLI exposes supported operations.

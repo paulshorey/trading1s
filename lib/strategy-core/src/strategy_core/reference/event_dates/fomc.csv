@@ -1,0 +1,383 @@
+event,local_date,local_time,zone,status,precision,source,note
+fomc_statement,2010-01-27,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"January 26-27 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-02-17,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of January 26-27 Meeting - 2010
+fomc_statement,2010-03-16,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"March 16 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-04-06,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of March 16 Meeting - 2010
+fomc_statement,2010-04-28,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"April 27-28 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-05-19,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of April 27-28 Meeting - 2010
+fomc_statement,2010-06-23,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"June 22-23 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-07-14,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of June 22-23 Meeting - 2010
+fomc_statement,2010-08-10,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"August 10 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-08-31,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of August 10 Meeting - 2010
+fomc_statement,2010-09-21,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"September 21 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-10-12,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of September 21 Meeting - 2010
+fomc_statement,2010-11-03,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"November 2-3 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2010-11-23,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of November 2-3 Meeting - 2010
+fomc_statement,2010-12-14,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,"December 14 Meeting - 2010. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2011-01-04,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2010.htm,Minutes of December 14 Meeting - 2010
+fomc_statement,2011-01-26,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,"January 25-26 Meeting - 2011. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2011-02-16,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of January 25-26 Meeting - 2011
+fomc_statement,2011-03-15,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,"March 15 Meeting - 2011. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2011-04-05,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of March 15 Meeting - 2011
+fomc_press,2011-04-27,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,April 26-27 Meeting - 2011
+fomc_statement,2011-04-27,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,April 26-27 Meeting - 2011
+fomc_minutes,2011-05-18,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of April 26-27 Meeting - 2011
+fomc_press,2011-06-22,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,June 21-22 Meeting - 2011
+fomc_statement,2011-06-22,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,June 21-22 Meeting - 2011
+fomc_minutes,2011-07-12,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of June 21-22 Meeting - 2011
+fomc_statement,2011-08-09,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,"August 9 Meeting - 2011. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2011-08-30,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of August 9 Meeting - 2011
+fomc_statement,2011-09-21,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,"September 20-21 Meeting - 2011. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2011-10-12,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of September 20-21 Meeting - 2011
+fomc_press,2011-11-02,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,November 1-2 Meeting - 2011
+fomc_statement,2011-11-02,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,November 1-2 Meeting - 2011
+fomc_minutes,2011-11-22,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of November 1-2 Meeting - 2011
+fomc_statement,2011-12-13,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,"December 13 Meeting - 2011. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2012-01-03,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2011.htm,Minutes of December 13 Meeting - 2011
+fomc_press,2012-01-25,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,January 24-25 Meeting - 2012
+fomc_statement,2012-01-25,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,January 24-25 Meeting - 2012
+fomc_minutes,2012-02-15,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of January 24-25 Meeting - 2012
+fomc_statement,2012-03-13,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,"March 13 Meeting - 2012. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2012-04-03,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of March 13 Meeting - 2012
+fomc_press,2012-04-25,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,April 24-25 Meeting - 2012
+fomc_statement,2012-04-25,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,April 24-25 Meeting - 2012
+fomc_minutes,2012-05-16,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of April 24-25 Meeting - 2012
+fomc_press,2012-06-20,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,June 19-20 Meeting - 2012
+fomc_statement,2012-06-20,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,June 19-20 Meeting - 2012
+fomc_minutes,2012-07-11,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of June 19-20 Meeting - 2012
+fomc_statement,2012-08-01,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,"July 31-August 1 Meeting - 2012. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2012-08-22,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of July 31-August 1 Meeting - 2012
+fomc_press,2012-09-13,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,September 12-13 Meeting - 2012
+fomc_statement,2012-09-13,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,September 12-13 Meeting - 2012
+fomc_minutes,2012-10-04,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of September 12-13 Meeting - 2012
+fomc_statement,2012-10-24,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,"October 23-24 Meeting - 2012. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2012-11-14,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of October 23-24 Meeting - 2012
+fomc_press,2012-12-12,14:15,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,December 11-12 Meeting - 2012
+fomc_statement,2012-12-12,12:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20110324a.htm,December 11-12 Meeting - 2012
+fomc_minutes,2013-01-03,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2012.htm,Minutes of December 11-12 Meeting - 2012
+fomc_statement,2013-01-30,14:15,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,"January 29-30 Meeting - 2013. Time is the customary 14:15 of that period, not stated on the page"
+fomc_minutes,2013-02-20,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of January 29-30 Meeting - 2013
+fomc_press,2013-03-20,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20 Meeting - 2013
+fomc_statement,2013-03-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20 Meeting - 2013
+fomc_minutes,2013-04-10,09:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130410a.htm,Minutes of March 19-20 Meeting - 2013. Released at 09:00 instead of the scheduled 14:00 after an early distribution
+fomc_statement,2013-05-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April/May 30-1 Meeting - 2013
+fomc_minutes,2013-05-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of April/May 30-1 Meeting - 2013
+fomc_press,2013-06-19,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 18-19 Meeting - 2013
+fomc_statement,2013-06-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 18-19 Meeting - 2013
+fomc_minutes,2013-07-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of June 18-19 Meeting - 2013
+fomc_statement,2013-07-31,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 30-31 Meeting - 2013
+fomc_minutes,2013-08-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of July 30-31 Meeting - 2013
+fomc_press,2013-09-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 17-18 Meeting - 2013
+fomc_statement,2013-09-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 17-18 Meeting - 2013
+fomc_minutes,2013-10-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of September 17-18 Meeting - 2013
+fomc_statement,2013-10-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 29-30 Meeting - 2013
+fomc_minutes,2013-11-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of October 29-30 Meeting - 2013
+fomc_press,2013-12-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 17-18 Meeting - 2013
+fomc_statement,2013-12-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 17-18 Meeting - 2013
+fomc_minutes,2014-01-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of December 17-18 Meeting - 2013
+fomc_statement,2014-01-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 28-29 Meeting - 2014
+fomc_minutes,2014-02-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of January 28-29 Meeting - 2014
+fomc_press,2014-03-19,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 18-19 Meeting - 2014
+fomc_statement,2014-03-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 18-19 Meeting - 2014
+fomc_minutes,2014-04-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of March 18-19 Meeting - 2014
+fomc_statement,2014-04-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 29-30 Meeting - 2014
+fomc_minutes,2014-05-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of April 29-30 Meeting - 2014
+fomc_press,2014-06-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 17-18 Meeting - 2014
+fomc_statement,2014-06-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 17-18 Meeting - 2014
+fomc_minutes,2014-07-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of June 17-18 Meeting - 2014
+fomc_statement,2014-07-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 29-30 Meeting - 2014
+fomc_minutes,2014-08-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of July 29-30 Meeting - 2014
+fomc_press,2014-09-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 16-17 Meeting - 2014
+fomc_statement,2014-09-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 16-17 Meeting - 2014
+fomc_minutes,2014-10-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of September 16-17 Meeting - 2014
+fomc_statement,2014-10-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 28-29 Meeting - 2014
+fomc_minutes,2014-11-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of October 28-29 Meeting - 2014
+fomc_press,2014-12-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 16-17 Meeting - 2014
+fomc_statement,2014-12-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 16-17 Meeting - 2014
+fomc_minutes,2015-01-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2014.htm,Minutes of December 16-17 Meeting - 2014
+fomc_statement,2015-01-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 27-28 Meeting - 2015
+fomc_minutes,2015-02-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of January 27-28 Meeting - 2015
+fomc_press,2015-03-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 17-18 Meeting - 2015
+fomc_statement,2015-03-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 17-18 Meeting - 2015
+fomc_minutes,2015-04-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of March 17-18 Meeting - 2015
+fomc_statement,2015-04-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 28-29 Meeting - 2015
+fomc_minutes,2015-05-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of April 28-29 Meeting - 2015
+fomc_press,2015-06-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 16-17 Meeting - 2015
+fomc_statement,2015-06-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 16-17 Meeting - 2015
+fomc_minutes,2015-07-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of June 16-17 Meeting - 2015
+fomc_statement,2015-07-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 28-29 Meeting - 2015
+fomc_minutes,2015-08-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of July 28-29 Meeting - 2015
+fomc_press,2015-09-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 16-17 Meeting - 2015
+fomc_statement,2015-09-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 16-17 Meeting - 2015
+fomc_minutes,2015-10-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of September 16-17 Meeting - 2015
+fomc_statement,2015-10-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 27-28 Meeting - 2015
+fomc_minutes,2015-11-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of October 27-28 Meeting - 2015
+fomc_press,2015-12-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 15-16 Meeting - 2015
+fomc_statement,2015-12-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 15-16 Meeting - 2015
+fomc_minutes,2016-01-06,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2015.htm,Minutes of December 15-16 Meeting - 2015
+fomc_statement,2016-01-27,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 26-27 Meeting - 2016
+fomc_minutes,2016-02-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of January 26-27 Meeting - 2016
+fomc_press,2016-03-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 15-16 Meeting - 2016
+fomc_statement,2016-03-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 15-16 Meeting - 2016
+fomc_minutes,2016-04-06,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of March 15-16 Meeting - 2016
+fomc_statement,2016-04-27,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 26-27 Meeting - 2016
+fomc_minutes,2016-05-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of April 26-27 Meeting - 2016
+fomc_press,2016-06-15,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 14-15 Meeting - 2016
+fomc_statement,2016-06-15,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 14-15 Meeting - 2016
+fomc_minutes,2016-07-06,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of June 14-15 Meeting - 2016
+fomc_statement,2016-07-27,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 26-27 Meeting - 2016
+fomc_minutes,2016-08-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of July 26-27 Meeting - 2016
+fomc_press,2016-09-21,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 20-21 Meeting - 2016
+fomc_statement,2016-09-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 20-21 Meeting - 2016
+fomc_minutes,2016-10-12,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of September 20-21 Meeting - 2016
+fomc_statement,2016-11-02,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 1-2 Meeting - 2016
+fomc_minutes,2016-11-23,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of November 1-2 Meeting - 2016
+fomc_press,2016-12-14,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 13-14 Meeting - 2016
+fomc_statement,2016-12-14,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 13-14 Meeting - 2016
+fomc_minutes,2017-01-04,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2016.htm,Minutes of December 13-14 Meeting - 2016
+fomc_statement,2017-02-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Jan/Feb 31-1 Meeting - 2017
+fomc_minutes,2017-02-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of Jan/Feb 31-1 Meeting - 2017
+fomc_press,2017-03-15,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 14-15 Meeting - 2017
+fomc_statement,2017-03-15,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 14-15 Meeting - 2017
+fomc_minutes,2017-04-05,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of March 14-15 Meeting - 2017
+fomc_statement,2017-05-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 2-3 Meeting - 2017
+fomc_minutes,2017-05-24,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of May 2-3 Meeting - 2017
+fomc_press,2017-06-14,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 13-14 Meeting - 2017
+fomc_statement,2017-06-14,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 13-14 Meeting - 2017
+fomc_minutes,2017-07-05,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of June 13-14 Meeting - 2017
+fomc_statement,2017-07-26,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 25-26 Meeting - 2017
+fomc_minutes,2017-08-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of July 25-26 Meeting - 2017
+fomc_press,2017-09-20,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 19-20 Meeting - 2017
+fomc_statement,2017-09-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 19-20 Meeting - 2017
+fomc_minutes,2017-10-11,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of September 19-20 Meeting - 2017
+fomc_statement,2017-11-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Oct/Nov 31-1 Meeting - 2017
+fomc_minutes,2017-11-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of Oct/Nov 31-1 Meeting - 2017
+fomc_press,2017-12-13,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 12-13 Meeting - 2017
+fomc_statement,2017-12-13,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 12-13 Meeting - 2017
+fomc_minutes,2018-01-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2017.htm,Minutes of December 12-13 Meeting - 2017
+fomc_statement,2018-01-31,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 30-31 Meeting - 2018
+fomc_minutes,2018-02-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of January 30-31 Meeting - 2018
+fomc_press,2018-03-21,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 20-21 Meeting - 2018
+fomc_statement,2018-03-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 20-21 Meeting - 2018
+fomc_minutes,2018-04-11,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of March 20-21 Meeting - 2018
+fomc_statement,2018-05-02,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 1-2 Meeting - 2018
+fomc_minutes,2018-05-23,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of May 1-2 Meeting - 2018
+fomc_press,2018-06-13,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 12-13 Meeting - 2018
+fomc_statement,2018-06-13,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 12-13 Meeting - 2018
+fomc_minutes,2018-07-05,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of June 12-13 Meeting - 2018
+fomc_statement,2018-08-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Jul/Aug 31-1 Meeting - 2018
+fomc_minutes,2018-08-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of Jul/Aug 31-1 Meeting - 2018
+fomc_press,2018-09-26,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 25-26 Meeting - 2018
+fomc_statement,2018-09-26,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 25-26 Meeting - 2018
+fomc_minutes,2018-10-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of September 25-26 Meeting - 2018
+fomc_statement,2018-11-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 7-8 Meeting - 2018
+fomc_minutes,2018-11-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of November 7-8 Meeting - 2018
+fomc_press,2018-12-19,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 18-19 Meeting - 2018
+fomc_statement,2018-12-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 18-19 Meeting - 2018
+fomc_minutes,2019-01-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2018.htm,Minutes of December 18-19 Meeting - 2018
+fomc_press,2019-01-30,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 29-30 Meeting - 2019
+fomc_statement,2019-01-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 29-30 Meeting - 2019
+fomc_minutes,2019-02-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of January 29-30 Meeting - 2019
+fomc_press,2019-03-20,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20 Meeting - 2019
+fomc_statement,2019-03-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20 Meeting - 2019
+fomc_minutes,2019-04-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of March 19-20 Meeting - 2019
+fomc_press,2019-05-01,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April/May 30-1 Meeting - 2019
+fomc_statement,2019-05-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April/May 30-1 Meeting - 2019
+fomc_minutes,2019-05-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of April/May 30-1 Meeting - 2019
+fomc_press,2019-06-19,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 18-19 Meeting - 2019
+fomc_statement,2019-06-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 18-19 Meeting - 2019
+fomc_minutes,2019-07-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of June 18-19 Meeting - 2019
+fomc_press,2019-07-31,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 30-31 Meeting - 2019
+fomc_statement,2019-07-31,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 30-31 Meeting - 2019
+fomc_minutes,2019-08-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of July 30-31 Meeting - 2019
+fomc_press,2019-09-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 17-18 Meeting - 2019
+fomc_statement,2019-09-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 17-18 Meeting - 2019
+fomc_minutes,2019-10-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of September 17-18 Meeting - 2019
+fomc_press,2019-10-30,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 29-30 Meeting - 2019
+fomc_statement,2019-10-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 29-30 Meeting - 2019
+fomc_minutes,2019-11-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of October 29-30 Meeting - 2019
+fomc_press,2019-12-11,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 10-11 Meeting - 2019
+fomc_statement,2019-12-11,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 10-11 Meeting - 2019
+fomc_minutes,2020-01-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2019.htm,Minutes of December 10-11 Meeting - 2019
+fomc_press,2020-01-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 28-29 Meeting - 2020
+fomc_statement,2020-01-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 28-29 Meeting - 2020
+fomc_minutes,2020-02-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of January 28-29 Meeting - 2020
+fomc_statement,2020-03-03,10:00,America/New_York,unscheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Unscheduled action: March 2 (unscheduled) Meeting - 2020
+fomc_statement,2020-03-15,17:00,America/New_York,unscheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Unscheduled action: March 15 (unscheduled) Meeting - 2020
+fomc_statement,2020-03-23,08:00,America/New_York,unscheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Unscheduled action: March 23 (notation vote) - 2020
+fomc_minutes,2020-04-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of March 15 (unscheduled) Meeting - 2020
+fomc_press,2020-04-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 28-29 Meeting - 2020
+fomc_statement,2020-04-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 28-29 Meeting - 2020
+fomc_minutes,2020-05-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of April 28-29 Meeting - 2020
+fomc_press,2020-06-10,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 9-10 Meeting - 2020
+fomc_statement,2020-06-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 9-10 Meeting - 2020
+fomc_minutes,2020-07-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of June 9-10 Meeting - 2020
+fomc_press,2020-07-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 28-29 Meeting - 2020
+fomc_statement,2020-07-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 28-29 Meeting - 2020
+fomc_minutes,2020-08-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of July 28-29 Meeting - 2020
+fomc_press,2020-09-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 15-16 Meeting - 2020
+fomc_statement,2020-09-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 15-16 Meeting - 2020
+fomc_minutes,2020-10-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of September 15-16 Meeting - 2020
+fomc_press,2020-11-05,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 4-5 Meeting - 2020
+fomc_statement,2020-11-05,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 4-5 Meeting - 2020
+fomc_minutes,2020-11-25,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of November 4-5 Meeting - 2020
+fomc_press,2020-12-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 15-16 Meeting - 2020
+fomc_statement,2020-12-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 15-16 Meeting - 2020
+fomc_minutes,2021-01-06,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2020.htm,Minutes of December 15-16 Meeting - 2020
+fomc_press,2021-01-27,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 26-27 2021
+fomc_statement,2021-01-27,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 26-27 2021
+fomc_minutes,2021-02-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of January 26-27 2021
+fomc_press,2021-03-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 16-17* 2021
+fomc_statement,2021-03-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 16-17* 2021
+fomc_minutes,2021-04-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of March 16-17* 2021
+fomc_press,2021-04-28,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 27-28 2021
+fomc_statement,2021-04-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 27-28 2021
+fomc_minutes,2021-05-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of April 27-28 2021
+fomc_press,2021-06-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 15-16* 2021
+fomc_statement,2021-06-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 15-16* 2021
+fomc_minutes,2021-07-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of June 15-16* 2021
+fomc_press,2021-07-28,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 27-28 2021
+fomc_statement,2021-07-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 27-28 2021
+fomc_minutes,2021-08-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of July 27-28 2021
+fomc_press,2021-09-22,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 21-22* 2021
+fomc_statement,2021-09-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 21-22* 2021
+fomc_minutes,2021-10-13,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of September 21-22* 2021
+fomc_press,2021-11-03,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 2-3 2021
+fomc_statement,2021-11-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 2-3 2021
+fomc_minutes,2021-11-24,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of November 2-3 2021
+fomc_press,2021-12-15,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 14-15* 2021
+fomc_statement,2021-12-15,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 14-15* 2021
+fomc_minutes,2022-01-05,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of December 14-15* 2021
+fomc_press,2022-01-26,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 25-26 2022
+fomc_statement,2022-01-26,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 25-26 2022
+fomc_minutes,2022-02-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of January 25-26 2022
+fomc_press,2022-03-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 15-16* 2022
+fomc_statement,2022-03-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 15-16* 2022
+fomc_minutes,2022-04-06,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of March 15-16* 2022
+fomc_press,2022-05-04,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 3-4 2022
+fomc_statement,2022-05-04,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 3-4 2022
+fomc_minutes,2022-05-25,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of May 3-4 2022
+fomc_press,2022-06-15,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 14-15* 2022
+fomc_statement,2022-06-15,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 14-15* 2022
+fomc_minutes,2022-07-06,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of June 14-15* 2022
+fomc_press,2022-07-27,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 26-27 2022
+fomc_statement,2022-07-27,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 26-27 2022
+fomc_minutes,2022-08-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of July 26-27 2022
+fomc_press,2022-09-21,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 20-21* 2022
+fomc_statement,2022-09-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 20-21* 2022
+fomc_minutes,2022-10-12,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of September 20-21* 2022
+fomc_press,2022-11-02,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 1-2 2022
+fomc_statement,2022-11-02,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 1-2 2022
+fomc_minutes,2022-11-23,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of November 1-2 2022
+fomc_press,2022-12-14,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 13-14* 2022
+fomc_statement,2022-12-14,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 13-14* 2022
+fomc_minutes,2023-01-04,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of December 13-14* 2022
+fomc_press,2023-02-01,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Jan/Feb 31-1 2023
+fomc_statement,2023-02-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Jan/Feb 31-1 2023
+fomc_minutes,2023-02-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of Jan/Feb 31-1 2023
+fomc_press,2023-03-22,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 21-22* 2023
+fomc_statement,2023-03-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 21-22* 2023
+fomc_minutes,2023-04-12,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of March 21-22* 2023
+fomc_press,2023-05-03,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 2-3 2023
+fomc_statement,2023-05-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 2-3 2023
+fomc_minutes,2023-05-24,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of May 2-3 2023
+fomc_press,2023-06-14,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 13-14* 2023
+fomc_statement,2023-06-14,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 13-14* 2023
+fomc_minutes,2023-07-05,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of June 13-14* 2023
+fomc_press,2023-07-26,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 25-26 2023
+fomc_statement,2023-07-26,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 25-26 2023
+fomc_minutes,2023-08-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of July 25-26 2023
+fomc_press,2023-09-20,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 19-20* 2023
+fomc_statement,2023-09-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 19-20* 2023
+fomc_minutes,2023-10-11,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of September 19-20* 2023
+fomc_press,2023-11-01,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Oct/Nov 31-1 2023
+fomc_statement,2023-11-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Oct/Nov 31-1 2023
+fomc_minutes,2023-11-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of Oct/Nov 31-1 2023
+fomc_press,2023-12-13,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 12-13* 2023
+fomc_statement,2023-12-13,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 12-13* 2023
+fomc_minutes,2024-01-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of December 12-13* 2023
+fomc_press,2024-01-31,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 30-31 2024
+fomc_statement,2024-01-31,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 30-31 2024
+fomc_minutes,2024-02-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of January 30-31 2024
+fomc_press,2024-03-20,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20* 2024
+fomc_statement,2024-03-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20* 2024
+fomc_minutes,2024-04-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of March 19-20* 2024
+fomc_press,2024-05-01,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Apr/May 30-1 2024
+fomc_statement,2024-05-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,Apr/May 30-1 2024
+fomc_minutes,2024-05-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of Apr/May 30-1 2024
+fomc_press,2024-06-12,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 11-12* 2024
+fomc_statement,2024-06-12,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 11-12* 2024
+fomc_minutes,2024-07-03,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of June 11-12* 2024
+fomc_press,2024-07-31,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 30-31 2024
+fomc_statement,2024-07-31,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 30-31 2024
+fomc_minutes,2024-08-21,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of July 30-31 2024
+fomc_press,2024-09-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 17-18* 2024
+fomc_statement,2024-09-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 17-18* 2024
+fomc_minutes,2024-10-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of September 17-18* 2024
+fomc_press,2024-11-07,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 6-7 2024
+fomc_statement,2024-11-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 6-7 2024
+fomc_minutes,2024-11-26,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of November 6-7 2024
+fomc_press,2024-12-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 17-18* 2024
+fomc_statement,2024-12-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 17-18* 2024
+fomc_minutes,2025-01-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of December 17-18* 2024
+fomc_press,2025-01-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 28-29 2025
+fomc_statement,2025-01-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 28-29 2025
+fomc_minutes,2025-02-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of January 28-29 2025
+fomc_press,2025-03-19,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 18-19* 2025
+fomc_statement,2025-03-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 18-19* 2025
+fomc_minutes,2025-04-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of March 18-19* 2025
+fomc_press,2025-05-07,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 6-7 2025
+fomc_statement,2025-05-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,May 6-7 2025
+fomc_minutes,2025-05-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of May 6-7 2025
+fomc_press,2025-06-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 17-18* 2025
+fomc_statement,2025-06-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 17-18* 2025
+fomc_minutes,2025-07-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of June 17-18* 2025
+fomc_press,2025-07-30,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 29-30 2025
+fomc_statement,2025-07-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 29-30 2025
+fomc_minutes,2025-08-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of July 29-30 2025
+fomc_press,2025-09-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 16-17* 2025
+fomc_statement,2025-09-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 16-17* 2025
+fomc_minutes,2025-10-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of September 16-17* 2025
+fomc_press,2025-10-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 28-29 2025
+fomc_statement,2025-10-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 28-29 2025
+fomc_minutes,2025-11-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of October 28-29 2025
+fomc_press,2025-12-10,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 9-10* 2025
+fomc_statement,2025-12-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 9-10* 2025
+fomc_minutes,2025-12-30,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of December 9-10* 2025
+fomc_press,2026-01-28,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 27-28 2026
+fomc_statement,2026-01-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 27-28 2026
+fomc_minutes,2026-02-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of January 27-28 2026
+fomc_press,2026-03-18,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 17-18* 2026
+fomc_statement,2026-03-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 17-18* 2026
+fomc_minutes,2026-04-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of March 17-18* 2026
+fomc_press,2026-04-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 28-29 2026
+fomc_statement,2026-04-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 28-29 2026
+fomc_minutes,2026-05-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of April 28-29 2026
+fomc_press,2026-06-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 16-17* 2026
+fomc_statement,2026-06-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 16-17* 2026
+fomc_minutes,2026-07-08,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of June 16-17* 2026
+fomc_press,2026-07-29,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 28-29 2026
+fomc_statement,2026-07-29,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 28-29 2026
+fomc_minutes,2026-08-19,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of July 28-29 2026
+fomc_press,2026-09-16,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 15-16* 2026
+fomc_statement,2026-09-16,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 15-16* 2026
+fomc_minutes,2026-10-07,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of September 15-16* 2026
+fomc_press,2026-10-28,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 27-28 2026
+fomc_statement,2026-10-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,October 27-28 2026
+fomc_minutes,2026-11-18,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm,Minutes of October 27-28 2026
+fomc_press,2026-12-09,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 8-9* 2026
+fomc_statement,2026-12-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,December 8-9* 2026
+fomc_press,2027-01-27,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 26-27 2027
+fomc_statement,2027-01-27,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,January 26-27 2027
+fomc_press,2027-03-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 16-17 2027
+fomc_statement,2027-03-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 16-17 2027
+fomc_press,2027-04-28,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 27-28 2027
+fomc_statement,2027-04-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April 27-28 2027
+fomc_press,2027-06-09,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 8-9 2027
+fomc_statement,2027-06-09,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 8-9 2027
+fomc_press,2027-07-28,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 27-28 2027
+fomc_statement,2027-07-28,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,July 27-28 2027
+fomc_press,2027-09-15,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 14-15 2027
+fomc_statement,2027-09-15,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,September 14-15 2027
+fomc_press,2027-11-17,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 16-17 2027
+fomc_statement,2027-11-17,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,November 16-17 2027

@@ -88,3 +88,30 @@ def test_clock_archive_preserves_rules_and_dated_instants_on_retry(database):
             FROM market.clock_occurrence o JOIN market.clock_rule r USING (revision,event)
             WHERE o.event='lbma_gold_pm'""").fetchall()
         assert found == [("SI", "Europe/London", "15:00:00", "2026-03-16 15:00:00")]
+
+
+def test_reference_calendar_edition_loads_once(database):
+    from backtest_runner.calendar_store import load
+
+    start, end = date(2021, 11, 22), date(2021, 11, 30)
+    with db.connect(database) as conn:
+        db.migrate(conn)
+        first = load(conn, start, end)
+        assert load(conn, start, end) == first
+        assert first["stored"]["product"] == 15 and first["stored"]["session"] > 100
+        found = conn.execute("""
+            SELECT trade_date::text, to_char(open_local, 'MM-DD HH24:MI'),
+                   (closes_at AT TIME ZONE 'UTC')::text
+            FROM market.calendar_session WHERE product='GC' AND trade_date='2021-11-26'
+            ORDER BY opens_at""").fetchall()
+        assert found == [
+            ("2021-11-26", "11-24 17:00", "2021-11-25 18:00:00"),
+            ("2021-11-26", "11-25 17:00", "2021-11-26 18:45:00"),
+        ]
+        # Events are stored over their whole covered range, not only the session range.
+        found = conn.execute("""
+            SELECT count(*) FROM market.calendar_occurrence
+            WHERE event='us_employment' AND local_at = '2010-06-04 08:30'""").fetchone()
+        assert found == (1,)
+        with pytest.raises(ValueError, match="different date range"):
+            load(conn, start, date(2021, 12, 1))
