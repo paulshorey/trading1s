@@ -11,3 +11,18 @@ The primary policy endpoint is the change in net US dollars per common eligible 
 Separately evaluate the continuous values on baseline signals whose native closes at the origin and exactly 300 scheduled seconds later are observed, with known intervening coverage, the same trade date and instrument. Measure Spearman correlation of each raw directional feature with direction times the close change in ticks, by year and side. Both correlations use identical labeled rows. Record the decision timestamps independently of the label mask. This diagnostic has no assumed fills. No forecast fitting, confirmation years or September 2026 holdout enter this comparison.
 
 For a continuous ablation on those labeled baseline signals, rank the expected strength of a move using the weaker of the two absolute baseline ATR returns. Compress each contribution with `x / (scale + abs(x))`. The baseline and signed pivot clearance use a scale of one ATR; signed RSI change uses ten RSI points. Add only the enabled contributions to the baseline score. Report each of the four scores' Spearman correlations against signed five-minute movement on the very same labeled signals, including ties. These unfit scores express strength, not probabilities. Retain the raw feature diagnostics and use policy net as the primary endpoint.
+
+## Running another comparison
+
+From a checkout with the local GC parent archive, prepare both years and then run the switch grid. The preparation verifies the native source, partitions, calendar ordinals, front choices, windows and outcome masks. Each year is independent. Reuse the existing prepared source and decisions directories for subsequent comparisons.
+
+```sh
+root=data/research/gc-continuous
+uv run research prepare-gc-year 2020 "$root"
+uv run research prepare-gc-year 2022 "$root"
+uv run research compare-gc-continuous "$root" "$root/runs" --years 2020 2022
+```
+
+Both switches accept `on`, `off` and `both`. The default is `--distance both --rsi-change both`. For example, `--distance off --rsi-change on` runs RSI change alone. Passing `--every-second` replays the same portfolio at every scheduled second. Running it into an existing output verifies the publication byte for byte. A complete GC development year must be within 2011–2022, have one verified tick regime, dated mappings and evidence for the seven standard candidate deliveries. Future confirmation or holdout periods require a separate approved protocol.
+
+Pin the printed run directory. Its `summary.json` records calendar, source, decision view, code and dependency hashes, switch settings, execution costs, portfolio metrics and paired intervals. `decisions-YEAR.npy` contains one common row per eligible minute with timestamp, instrument, both return inputs, price direction and the two raw continuous features. `labels-YEAR.npy` contains aligned five-minute price changes in ticks with NaN for exclusions. These are separate outcome files. The chronological `daily.json` gives the delivery and common-row count for each trade date, signal counts and realized net cents by cost and setting. The ledger retains the modeled order, entry and exit. Only the input file hash should be compared to verify identical decision rows across standalone switch runs; changing the calendar, input, fees or rule creates a new experiment identity.

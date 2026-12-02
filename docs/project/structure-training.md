@@ -129,3 +129,5 @@ The diagnostic used decision manifest SHA-256 `7edd1778fdb6acb61d70bff6f56f7db1c
 | All three price and RSI trends | 163 | 96 / 67 | 71 / 0 / 92 | −1.58 | −12.51 to +5.95 |
 
 The comparison resampled the same 252 whole trade dates with replacement for all policies, 20,000 times with NumPy seed 2021. Each sampled mean divides total signed ticks by the number of usable signals. The prespecified improvement criterion required the lower 95% percentile bounds for both mean movement and improvement over the price control to exceed zero. Neither confirmation rule met it. The intervals for mean movement were +0.17 to +2.69 ticks for price, −2.96 to +10.60 for all RSI and −11.48 to +7.70 for all price and RSI. Requiring a print exactly at the horizon selects a more actively traded sample. Keep these retrospective labels separate from decision-time features.
+
+The [continuous-feature comparison](continuous-comparison.md) tests the two middle-frame derivatives across earlier and later development years on a shared decision sample, with independent policy switches and continuous-score ablations.
