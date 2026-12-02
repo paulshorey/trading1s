@@ -200,9 +200,11 @@ def _copy(cur, edition, start, end):
     )
 
     def occurrences():
+        # Every occurrence in each event's covered range, whatever the session range, so a
+        # decision near either end still finds its previous and next occurrence.
         for event, span in spans.items():
             seen = set()
-            for item in rc.occurrences(event, max(span[0], start), min(span[1], end)):
+            for item in rc.occurrences(event, *span):
                 if item.at not in seen:  # two auctions can close at the same instant
                     seen.add(item.at)
                     yield (

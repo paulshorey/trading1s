@@ -46,7 +46,7 @@ hongkong_close,2010-06-07,2027-12-31,12345,close,Asia/Hong_Kong,mcal:HKEX,librar
 bond_market_close,2010-06-07,2027-12-31,12345,close,America/New_York,mcal:SIFMA_US,library,https://www.sifma.org/resources/general/us-holiday-archive/,
 shfe_day_open,2010-06-07,2027-12-31,12345,09:00,Asia/Shanghai,mcal:SSE,partial,https://www.shfe.com.cn/eng/reports/CalendarHolidays/TradingHours/,Open days taken from the Shanghai equity calendar
 shfe_close,2010-06-07,2027-12-31,12345,15:00,Asia/Shanghai,mcal:SSE,partial,https://www.shfe.com.cn/eng/reports/CalendarHolidays/TradingHours/,Open days taken from the Shanghai equity calendar
-shfe_night_open,2013-07-05,2027-12-31,12345,21:00,Asia/Shanghai,mcal:SSE,partial,https://www.shfe.com.cn/eng/reports/CalendarHolidays/TradingHours/,No night session is held before a holiday; those evenings are not removed here
+shfe_night_open,2013-07-05,2027-12-31,12345,night,Asia/Shanghai,mcal:SHFE_AU,partial,https://www.shfe.com.cn/eng/reports/CalendarHolidays/TradingHours/,Evenings with a night session from the library's SHFE gold calendar (no session before a holiday or during the 2020 suspension)
 wmr_fix,2010-06-07,2027-12-31,12345,16:00,Europe/London,globex:fx,document,wmr-2015,
 ecb_reference_rate,2010-06-07,2027-12-31,12345,14:15,Europe/Berlin,weekdays,document,https://www.ecb.europa.eu/press/pr/date/2015/html/pr151207.ga.html,
 lbma_gold_am,2010-06-07,2015-03-19,12345,10:30,Europe/London,mcal:LSE,partial,https://www.lbma.org.uk/prices-and-data/lbma-gold-price/lbma-gold-price,Earlier London fixing at the same time; not separately verified

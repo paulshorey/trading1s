@@ -108,5 +108,10 @@ def test_reference_calendar_edition_loads_once(database):
             ("2021-11-26", "11-24 17:00", "2021-11-25 18:00:00"),
             ("2021-11-26", "11-25 17:00", "2021-11-26 18:45:00"),
         ]
+        # Events are stored over their whole covered range, not only the session range.
+        found = conn.execute("""
+            SELECT count(*) FROM market.calendar_occurrence
+            WHERE event='us_employment' AND local_at = '2010-06-04 08:30'""").fetchone()
+        assert found == (1,)
         with pytest.raises(ValueError, match="different date range"):
             load(conn, start, date(2021, 12, 1))

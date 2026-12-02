@@ -138,17 +138,34 @@ def test_a_documented_friday_closure_has_no_session_and_no_settlement_without_cl
     assert [o.local.date() for o in fx] == [date(2020, 7, 2), date(2020, 7, 6)]
 
 
-def test_a_fixed_time_after_the_usual_close_only_needs_an_open_day():
-    night = rc.occurrences("shfe_night_open", date(2025, 1, 6), date(2025, 1, 10))
-    assert [o.local.day for o in night] == [6, 7, 8, 9, 10]
-    # A time inside the usual hours still disappears after an early close.
+def test_the_shanghai_night_open_follows_the_futures_calendar():
+    def evenings(start, end):
+        return [o.local for o in rc.occurrences("shfe_night_open", start, end)]
+
+    # An ordinary week, Friday included: 21:00 every evening.
+    assert evenings(date(2025, 1, 6), date(2025, 1, 10)) == [
+        datetime(2025, 1, day, 21) for day in range(6, 11)
+    ]
+    # No night session during the 2020 suspension or on the evening before a holiday.
+    assert evenings(date(2020, 3, 9), date(2020, 3, 13)) == []
+    assert evenings(date(2026, 9, 30), date(2026, 9, 30)) == []
+    assert evenings(date(2026, 9, 29), date(2026, 9, 29)) == [datetime(2026, 9, 29, 21)]
+    # A fixed time after a venue's early close disappears.
     assert rc.occurrences("cot_report", date(2025, 11, 28), date(2025, 11, 28)) == ()
 
 
-def test_an_unknown_gate_is_refused():
+def test_an_unknown_gate_or_a_reversed_range_is_refused():
     rule = {"calendar": "glboex:metals", "local_time": "13:30", "zone": "America/New_York"}
     with pytest.raises(ValueError, match="unknown gate"):
         rc._rule_occurrence("settle_gold", rule, date(2021, 11, 24))
+    with pytest.raises(ValueError, match="reversed"):
+        rc.problems(date(2027, 12, 31), date(2010, 6, 7))
+
+
+def test_a_group_holiday_settlement_covers_the_brazilian_real():
+    # The day after Thanksgiving 2026, "FX Products" settle at noon Chicago, 6L included.
+    real = rc.occurrences("settle_6l", date(2026, 11, 27), date(2026, 11, 27))
+    assert [(o.local.hour, o.zone) for o in real] == [(12, "America/Chicago")]
 
 
 def test_dated_series_keep_their_published_local_times():

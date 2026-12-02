@@ -686,7 +686,7 @@ for path in sorted(glob.glob(str(BASE / "collected/cme-holidays/settlements-*.cs
                 continue
             events = ["settle_rates"]
         elif r["group"] == "fx":
-            events = ["settle_fx"]
+            events = ["settle_fx", "settle_6l"]  # the notices' "FX Products" include 6L
         else:
             continue
         for e in events:

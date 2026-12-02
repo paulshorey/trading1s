@@ -21,7 +21,6 @@ import csv
 import hashlib
 import re
 from bisect import bisect_right
-from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from functools import cache
@@ -261,18 +260,22 @@ def _dated() -> dict[str, dict[date, tuple[dict, ...]]]:
 
 
 @cache
-def _venue_days(name: str, year: int) -> tuple[dict[date, tuple[datetime, datetime]], time]:
-    """Open days of a library calendar with their wall-clock open and close, and the year's
-    usual close."""
+def _venue_days(
+    name: str, year: int
+) -> tuple[dict[date, tuple[datetime, datetime]], dict[date, datetime]]:
+    """Open days of a library calendar with their wall-clock open and close, and the night
+    opens by the local date of the evening they start (a session that opens on an earlier
+    date than its venue day, as SHFE's does)."""
     calendar = mcal.get_calendar(name)
-    schedule = calendar.schedule(f"{year}-01-01", f"{year}-12-31")
-    found = {}
+    schedule = calendar.schedule(f"{year}-01-01", f"{year + 1}-01-15")
+    found, nights = {}, {}
     for day, row in schedule.iterrows():
         opened = row["market_open"].tz_convert(calendar.tz).tz_localize(None).to_pydatetime()
         closed = row["market_close"].tz_convert(calendar.tz).tz_localize(None).to_pydatetime()
         found[day.date()] = (opened, closed)
-    usual = Counter(closed.time() for _, closed in found.values()).most_common(1)
-    return found, usual[0][0] if usual else time.max
+        if opened.date() < day.date():
+            nights[opened.date()] = opened
+    return found, nights
 
 
 @cache
@@ -305,9 +308,12 @@ def _rule_occurrence(event: str, rule: dict, day: date) -> Occurrence | None:
     if gate not in GATES or bool(name) == (gate == "weekdays"):
         raise ValueError(f"{event}: unknown gate {rule['calendar']!r}")
     anchor = ANCHOR.match(rule["local_time"])
-    if gate == "mcal":
-        days, usual = _venue_days(name, day.year)
-        session = days.get(day)
+    if gate == "mcal" and rule["local_time"] == "night":
+        local = _venue_days(name, day.year)[1].get(day)
+        if local is None:
+            return None  # no night session starts this evening
+    elif gate == "mcal":
+        session = _venue_days(name, day.year)[0].get(day)
         if session is None:
             return None
         if anchor:
@@ -316,10 +322,10 @@ def _rule_occurrence(event: str, rule: dict, day: date) -> Occurrence | None:
             local = base + sign * timedelta(minutes=int(anchor[3] or 0))
         else:
             local = datetime.combine(day, clock(rule["local_time"]))
-            if session[1] < local and local.time() <= usual:
-                return None  # inside the usual hours but after an early close
-    elif anchor:
-        raise ValueError(f"{event}: an open or close anchor needs a venue calendar")
+            if local > session[1]:
+                return None  # after an early close
+    elif anchor or rule["local_time"] == "night":
+        raise ValueError(f"{event}: an open, close or night anchor needs a venue calendar")
     else:
         local = datetime.combine(day, clock(rule["local_time"]))
     instant = to_utc(local, rule["zone"])
@@ -495,6 +501,8 @@ def edition() -> str:
 
 def problems(start: date = FIRST, end: date = LAST) -> list[str]:
     """Check every file against the others and resolve every row. An empty list passes."""
+    if start > end:
+        raise ValueError(f"The range {start}..{end} is reversed")
     found: list[str] = []
     known = {row["source"] for row in rows("sources.csv")}
 
@@ -553,6 +561,12 @@ def problems(start: date = FIRST, end: date = LAST) -> list[str]:
                 found.append(f"event_rules: overlapping {event} rules from {later['valid_from']}")
         for rule in rules:
             source(rule["source"], f"event_rules {event}")
+            gate, _, name = rule["calendar"].partition(":")
+            if gate not in GATES or bool(name) == (gate == "weekdays"):
+                found.append(f"event_rules: {event} has unknown gate {rule['calendar']!r}")
+            text = rule["local_time"]
+            if not (ANCHOR.match(text) or text == "night" or re.fullmatch(r"\d\d:\d\d", text)):
+                found.append(f"event_rules: {event} has invalid local time {text!r}")
     for event, days in _dated().items():
         if event not in event_types():
             found.append(f"event_dates: unknown event {event}")
