@@ -2,7 +2,7 @@ import json
 
 import numpy as np
 import pytest
-from backtest_runner import db, structure_archive, structure_store
+from backtest_runner import db, structure_store
 from backtest_runner.feature_archive import fingerprint
 from backtest_runner.session_pilot import digest
 from strategy_core.decision_structure import COLUMNS
