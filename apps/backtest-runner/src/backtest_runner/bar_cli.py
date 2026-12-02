@@ -79,6 +79,14 @@ def main() -> None:
     simulation.add_argument("--end", type=date.fromisoformat, default=date(2021, 12, 31))
     simulation.add_argument("--slippage-ticks", type=int, default=1, help="Adverse ticks per fill")
     simulation.add_argument("--fee-cents", type=int, default=250, help="Assumed USD cents per fill")
+    calendar = sub.add_parser(
+        "calendar", help="Check, print or store the reference calendar of sessions and events"
+    )
+    calendar.add_argument("action", choices=("check", "sessions", "events", "load"))
+    calendar.add_argument("--product", help="Product root, required for sessions")
+    calendar.add_argument("--start", type=date.fromisoformat, default=date(2010, 6, 7))
+    calendar.add_argument("--end", type=date.fromisoformat, default=date(2026, 12, 31))
+    calendar.add_argument("--event", action="append", default=[], help="Limit events by name")
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -94,7 +102,31 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "simulate-gc-2021":
+        if args.command == "calendar" and args.action in ("sessions", "events"):
+            from . import calendar_store
+
+            if args.action == "sessions" and not args.product:
+                raise ValueError("Give --product for calendar sessions")
+            found = (
+                calendar_store.session_rows(args.product, args.start, args.end)
+                if args.action == "sessions"
+                else calendar_store.event_rows(args.start, args.end, args.product, args.event)
+            )
+            for record in found:
+                print(json.dumps(record))
+            return
+        if args.command == "calendar":
+            from . import calendar_store
+
+            if args.action == "check":
+                result = calendar_store.summary(args.start, args.end)
+            else:
+                from .db import connect, migrate
+
+                with connect() as conn:
+                    migrate(conn)
+                    result = calendar_store.load(conn, args.start, args.end)
+        elif args.command == "simulate-gc-2021":
             from strategy_core.bar_simulator import Assumptions
 
             from .bar_simulation import simulate

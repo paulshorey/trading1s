@@ -1,0 +1,173 @@
+"""The reference calendar: local-time rules, dated sessions and event distances."""
+
+from datetime import UTC, date, datetime
+from itertools import pairwise
+
+import numpy as np
+import pytest
+from strategy_core import reference_calendar as rc
+
+
+def spans(product, start, end):
+    return [
+        (s.trade_date.isoformat(), f"{s.open_local:%m-%d %H:%M}", f"{s.close_local:%m-%d %H:%M}")
+        for s in rc.segments(product, start, end)
+    ]
+
+
+def ns(*parts):
+    return int(datetime(*parts, tzinfo=UTC).timestamp()) * rc.NS
+
+
+def test_local_times_resolve_with_the_pinned_zone_rules_and_refuse_clock_change_gaps():
+    assert rc.to_utc(datetime(2019, 1, 15, 16), "America/Sao_Paulo").hour == 18  # summer time
+    assert rc.to_utc(datetime(2020, 1, 15, 16), "America/Sao_Paulo").hour == 19  # abolished
+    with pytest.raises(ValueError, match="nonexistent"):
+        rc.to_utc(datetime(2021, 3, 14, 2, 30), "America/Chicago")
+    with pytest.raises(ValueError, match="Ambiguous"):
+        rc.to_utc(datetime(2021, 11, 7, 1, 30), "America/Chicago")
+
+
+def test_regular_hours_change_on_the_documented_trade_dates():
+    # Treasuries opened at 17:30 Chicago until trade date 2011-10-03.
+    assert spans("ZN", date(2011, 9, 30), date(2011, 10, 3)) == [
+        ("2011-09-30", "09-29 17:30", "09-30 16:00"),
+        ("2011-10-03", "10-02 17:00", "10-03 16:00"),
+    ]
+    # Metals and energy closed at 16:15 until trade date 2015-09-21; FX never did.
+    assert spans("GC", date(2015, 9, 18), date(2015, 9, 21)) == [
+        ("2015-09-18", "09-17 17:00", "09-18 16:15"),
+        ("2015-09-21", "09-20 17:00", "09-21 16:00"),
+    ]
+    assert spans("6E", date(2015, 9, 18), date(2015, 9, 18)) == [
+        ("2015-09-18", "09-17 17:00", "09-18 16:00")
+    ]
+    # Equity index: the 15:30-16:30 session opened the next trade date until 2012-11-16,
+    # the day then ended at 16:15, and the 15:15-15:30 halt ended with 2021-06-25.
+    assert spans("ES", date(2012, 11, 16), date(2012, 11, 19)) == [
+        ("2012-11-16", "11-15 15:30", "11-15 16:30"),
+        ("2012-11-16", "11-15 17:00", "11-16 15:15"),
+        ("2012-11-19", "11-18 17:00", "11-19 15:15"),
+        ("2012-11-19", "11-19 15:30", "11-19 16:15"),
+    ]
+    assert spans("ES", date(2021, 6, 25), date(2021, 6, 28)) == [
+        ("2021-06-25", "06-24 17:00", "06-25 15:15"),
+        ("2021-06-25", "06-25 15:30", "06-25 16:00"),
+        ("2021-06-28", "06-27 17:00", "06-28 16:00"),
+    ]
+
+
+def test_holiday_segments_take_the_next_clearing_trade_date():
+    # Thanksgiving 2021: both segments around Thursday's halt belong to Friday.
+    assert spans("GC", date(2021, 11, 24), date(2021, 11, 29)) == [
+        ("2021-11-24", "11-23 17:00", "11-24 16:00"),
+        ("2021-11-26", "11-24 17:00", "11-25 12:00"),
+        ("2021-11-26", "11-25 17:00", "11-26 12:45"),
+        ("2021-11-29", "11-28 17:00", "11-29 16:00"),
+    ]
+    # Independence Day 2010, observed Monday July 5: the COMEX halt and the 16:15 close.
+    assert spans("GC", date(2010, 7, 2), date(2010, 7, 6)) == [
+        ("2010-07-02", "07-01 17:00", "07-02 15:15"),
+        ("2010-07-06", "07-04 17:00", "07-05 12:15"),
+        ("2010-07-06", "07-05 17:00", "07-06 16:15"),
+    ]
+    # Good Friday is closed, except when the jobs report falls on it: then a short session
+    # keeps Friday's trade date.
+    assert rc.segments("ES", date(2019, 4, 19), date(2019, 4, 19)) == ()
+    assert spans("ES", date(2021, 4, 2), date(2021, 4, 2)) == [
+        ("2021-04-02", "04-01 17:00", "04-02 08:15")
+    ]
+    assert rc.segments("GC", date(2021, 4, 2), date(2021, 4, 2)) == ()
+
+
+def test_products_start_with_their_first_session_and_never_overlap():
+    assert rc.segments("RTY", date(2017, 7, 3), date(2017, 7, 7)) == ()
+    assert spans("RTY", date(2017, 7, 10), date(2017, 7, 10))[0] == (
+        "2017-07-10",
+        "07-09 17:00",
+        "07-10 15:15",
+    )
+    found = rc.segments("CL", date(2019, 12, 20), date(2020, 1, 6))
+    assert all(a.close <= b.open for a, b in pairwise(found))
+
+
+def test_an_event_follows_the_zone_it_is_tied_to():
+    def utc_hours(event, *days):
+        return [rc.occurrences(event, d, d)[0].at.hour for d in days]
+
+    # The real settles at 16:00 Sao Paulo: three Chicago hours while Brazil kept summer time.
+    days = (date(2012, 1, 16), date(2012, 3, 12), date(2012, 7, 16))
+    assert utc_hours("settle_6l", *days) == [18, 19, 19]
+    chicago = [
+        rc.occurrences("settle_6l", d, d)[0].at.astimezone(rc.zone("America/Chicago")).hour
+        for d in days
+    ]
+    assert chicago == [12, 14, 14]
+    assert utc_hours("settle_6l", date(2011, 6, 17)) == [19]  # 14:00 Chicago before the change
+    # London and New York change clocks on different Sundays.
+    assert utc_hours("london_open", date(2015, 3, 18)) == [8]
+    assert utc_hours("nyse_open", date(2015, 3, 18)) == [13]
+    assert utc_hours("nyse_open", date(2015, 3, 4)) == [14]
+
+
+def test_venue_calendars_gate_recurring_events_and_early_closes():
+    close = rc.occurrences("nyse_close", date(2021, 11, 26), date(2021, 11, 26))[0]
+    assert close.local.hour == 13  # the day after Thanksgiving
+    assert rc.occurrences("nyse_open", date(2021, 11, 25), date(2021, 11, 25)) == ()
+    # No daily settlement instant falls outside the product group's scheduled session.
+    assert rc.occurrences("settle_gold", date(2021, 11, 25), date(2021, 11, 25)) == ()
+    assert len(rc.occurrences("ptax_window", date(2015, 6, 15), date(2015, 6, 15))) == 4
+    # A dated row replaces the rule that day: no reference rate on a TARGET closing day.
+    assert rc.occurrences("ecb_reference_rate", date(2021, 4, 2), date(2021, 4, 5)) == ()
+    assert len(rc.occurrences("ecb_reference_rate", date(2021, 4, 6), date(2021, 4, 6))) == 1
+
+
+def test_dated_series_keep_their_published_local_times():
+    def times(event, year):
+        return [
+            f"{o.local:%m-%d %H:%M}"
+            for o in rc.occurrences(event, date(year, 1, 1), date(year, 12, 31))
+        ]
+
+    assert times("fomc_statement", 2011)[:4] == [
+        "01-26 14:15",
+        "03-15 14:15",
+        "04-27 12:30",
+        "06-22 12:30",
+    ]
+    assert len(times("fomc_statement", 2016)) == 8
+    assert set(t[-5:] for t in times("fomc_statement", 2016)) == {"14:00"}
+    # The October 2013 jobs report came out late, after the government shutdown.
+    assert "10-22 08:30" in times("us_employment", 2013)
+    assert len(times("us_employment", 2019)) == 12
+
+
+def test_distances_count_from_any_occurrence_but_only_to_a_scheduled_one():
+    # The FOMC acted on Sunday March 15, 2020 at 17:00 New York, outside its schedule.
+    before, after = ns(2020, 3, 15, 20), ns(2020, 3, 15, 22)
+    since, until = rc.distances(np.array([before, after]), "fomc_statement")
+    assert since[1] == 3600  # one hour after the surprise
+    assert since[0] > 86400  # it gave no warning: the previous one was the March 3 action
+    next_scheduled = ns(2020, 4, 29, 18)
+    assert until.tolist() == [(next_scheduled - before) / rc.NS, (next_scheduled - after) / rc.NS]
+    # Outside the covered range both distances are missing rather than carried.
+    since, until = rc.distances(np.array([ns(2009, 1, 5, 15)]), "fomc_statement")
+    assert np.isnan(since[0]) and np.isnan(until[0])
+
+
+def test_every_contract_stopped_trading_by_its_computed_last_trade():
+    rows = rc.contracts()
+    assert len(rows) > 2000
+    assert {r["product"] for r in rows} == set(rc.products())
+    assert all(not r["last_observed"] or r["last_observed"] <= r["last_trade"] for r in rows)
+    es = {r["delivery_month"]: r for r in rows if r["product"] == "ES"}
+    assert (es["2021-12"]["last_trade"], es["2021-12"]["last_trade_time"]) == (
+        "2021-12-17",
+        "08:30",
+    )
+
+
+@pytest.mark.slow
+def test_the_whole_reference_calendar_resolves_without_problems():
+    assert rc.problems() == []
+    assert len(rc.edition()) == 64

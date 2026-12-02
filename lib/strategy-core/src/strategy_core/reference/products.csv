@@ -1,0 +1,16 @@
+product,name,exchange,session_group,sessions_from,sessions_through,settlement,source
+6B,British Pound,CME,fx,2010-06-07,,physical,cme-specs-201007
+6E,Euro FX,CME,fx,2010-06-07,,physical,cme-specs-201007
+6J,Japanese Yen,CME,fx,2010-06-07,,physical,cme-specs-201007
+6L,Brazilian Real,CME,fx,2010-06-07,,cash,cme-rulebook-258
+6S,Swiss Franc,CME,fx,2010-06-07,,physical,cme-specs-201007
+CL,Light Sweet Crude Oil,NYMEX,energy,2010-06-07,,physical,cme-specs-201007
+ES,E-mini S&P 500,CME,equity,2010-06-07,,cash,cme-specs-201007
+GC,Gold,COMEX,metals,2010-06-07,,physical,cme-specs-201007
+NG,Henry Hub Natural Gas,NYMEX,energy,2010-06-07,,physical,cme-specs-201007
+NQ,E-mini Nasdaq-100,CME,equity,2010-06-07,,cash,cme-specs-201007
+PL,Platinum,NYMEX,metals,2010-06-07,,physical,cme-specs-201007
+RTY,E-mini Russell 2000,CME,equity,2017-07-10,,cash,cme-rty-launch
+SI,Silver,COMEX,metals,2010-06-07,,physical,cme-specs-201007
+YM,E-mini Dow ($5),CBOT,equity,2010-06-07,,cash,cme-specs-201007
+ZN,10-Year T-Note,CBOT,rates,2010-06-07,,physical,cme-specs-201007

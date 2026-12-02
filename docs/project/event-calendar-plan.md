@@ -1,8 +1,10 @@
 # Historical times and events: research plan and checklist
 
-This plan lists the dated times and events the backtest needs for each of the 15 products, where to find them and the order to gather them. It advances Step 1 of the [conversion plan](plan.md#1-archive-to-per-contract-sessions) (exchange calendars, hours and contract terms) and Step 3 (clocks to opens, closes and scheduled releases). It is the reference work named as the [remaining rollout dependency](status.md). Nothing here is implemented unless the [current coverage](#current-coverage) section says so.
+This plan lists the dated times and events the backtest needs for each of the 15 products, where to find them and the order to gather them. It advances Step 1 of the [conversion plan](plan.md#1-archive-to-per-contract-sessions) (exchange calendars, hours and contract terms) and Step 3 (clocks to opens, closes and scheduled releases). It is the reference work named as the [remaining rollout dependency](status.md). The [reference calendar](reference-calendar.md) now stores most of it, and its known gaps list what remains. The coverage table below describes the older clock files only.
 
 ## How a time is recorded
+
+> **Superseded in part, December 1, 2026.** Paul decided that scheduled times count as known in advance, so a decision may read the time until any scheduled event. The `known_at` gating, reschedule history and edition-availability rules in this section no longer apply to new work. Unscheduled events still never supply a countdown. The formats in use are described in the [reference calendar](reference-calendar.md).
 
 Bars carry UTC timestamps. A market's schedule is fixed in its own wall-clock time, so the UTC instant of the same event moves when that market changes its clocks. Each record therefore keeps the local time and the zone, and the UTC instant is derived.
 
@@ -84,16 +86,18 @@ The shared US set is the US series among the 44 published event series in `rules
 
 Each item is done when its records exist in the formats above with sources, and the acceptance check in [validation](#validation) passes. Every input named in the product tables is in scope even if no item below names it. Prerequisites for section A beyond 2022: extend and test the JSON edition loader, which rejects later trade dates. Bar-based checks run only on authorized periods. For the reserved holdout, gather documents only.
 
+Status on December 2, 2026: ticked items are stored in the [reference calendar](reference-calendar.md). Unticked items are missing or only partly evidenced, as its known gaps describe.
+
 ### A. Exchange sessions and trade dates (gates Step 1)
 
 Work by product group, since hours are set per group: equity index (ES, NQ, RTY, YM), FX (6B, 6E, 6J, 6L, 6S), energy (CL, NG), metals (GC, SI, PL), Treasuries (ZN).
 
-- [ ] Regular hours for each group from June 2010 to the September 21, 2015 change, with the notice for every change.
-- [ ] Regular hours for each group from September 21, 2015 to November 2026, confirming the library's 17:00–16:00 regime against notices.
-- [ ] Equity index intraday halt and reopening times, with start and end dates. Trade date of the 15:30–16:30 Chicago segment before November 19, 2012.
-- [ ] Holiday schedule for every US holiday in every year, 2010–2026: New Year, Martin Luther King Jr. Day, Presidents Day, Good Friday, Memorial Day, Juneteenth (from 2022), Independence Day, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas, New Year's Eve, and Columbus Day and Veterans Day, when bond markets and some pits closed. Source evidence can be shared within a group, since groups differ on the same holiday, but each edition names one product, so every product gets its own entry.
-- [ ] Good Friday treated separately. Hours vary by group and by whether the payrolls report falls on that day.
-- [ ] Trade-date assignment for every holiday segment, and the June 19, 2026 labeling change.
+- [x] Regular hours for each group from June 2010 to the September 21, 2015 change, with the notice for every change.
+- [x] Regular hours for each group from September 21, 2015 to November 2026, confirming the library's 17:00–16:00 regime against notices.
+- [x] Equity index intraday halt and reopening times, with start and end dates. Trade date of the 15:30–16:30 Chicago segment before November 19, 2012.
+- [x] Holiday schedule for every US holiday in every year, 2010–2026: New Year, Martin Luther King Jr. Day, Presidents Day, Good Friday, Memorial Day, Juneteenth (from 2022), Independence Day, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas, New Year's Eve, and Columbus Day and Veterans Day, when bond markets and some pits closed. Source evidence can be shared within a group, since groups differ on the same holiday, but each edition names one product, so every product gets its own entry.
+- [x] Good Friday treated separately. Hours vary by group and by whether the payrolls report falls on that day.
+- [x] Trade-date assignment for every holiday segment, and the June 19, 2026 labeling change.
 - [ ] Unscheduled closures and late opens (section F) recorded as timed events for the affected dates, leaving the editions' announced schedules unchanged. Closures announced in advance, such as days of mourning, get a new edition visible from the notice.
 - [x] GC regular close before and after September 21, 2015. GC July 2010 and 2021 holidays.
 - [x] RTY launch sessions, July 10–11, 2017.
@@ -103,7 +107,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Listed month cycle per product and its changes.
 - [ ] For every delivery month of every product: first trade date, last trade date and local time, first notice and first intent where deliverable, final settlement method.
 - [ ] Expiry-day session differences (early last-trade time on the final day).
-- [ ] Tick size and multiplier regimes with effective dates, with editions split at each boundary.
+- [x] Tick size and multiplier regimes with effective dates, with editions split at each boundary.
 - [ ] Raw symbol aliases and one-digit year reuse, checked against DBN mappings.
 - [ ] Price-limit and circuit-breaker rule regimes, as source-only annotations until a limit-regime format exists.
 - [x] GC 2021 even months and February 2022 delivery cutoffs and eligibility buffer against clearing advisories. Their exact first-trade dates remain open.
@@ -129,10 +133,10 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 
 ### E. Benchmarks and fixes
 
-- [ ] WMR London fix time and calculation window, with the window change.
-- [ ] ECB reference rate fixing and publication times.
+- [x] WMR London fix time and calculation window, with the window change.
+- [x] ECB reference rate fixing and publication times.
 - [ ] Tokyo fixing and the New York and Tokyo option cuts.
-- [ ] PTAX windows and publication, with methodology changes.
+- [x] PTAX windows and publication, with methodology changes.
 - [ ] London gold, silver and platinum fixes and the auctions that replaced them. Shanghai Gold Benchmark auction times from April 2016, resolving the 14:15 versus 15:00 afternoon conflict.
 - [ ] ICE Brent settlement and the Platts window.
 - [ ] Treasury auction calendar: announcement, bid deadline and result times per auction. Month-end index extension dates, quarterly refunding announcements and Fed purchase schedules.
@@ -141,9 +145,9 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 ### F. Scheduled releases and unscheduled events
 
 - [ ] Shared US set, every series across the authorized period, including gaps after October 2025: scheduled local date and time, `known_at`, reschedules and the actual release time where available. Include the release-time changes of each series.
-- [ ] Government shutdown postponements and cancellations, recorded as reschedules once the supersede and cancel fields exist.
-- [ ] FOMC: statement, projections, press conference and minutes for every meeting, plus unscheduled actions.
-- [ ] ECB, BoE, BoJ, SNB and Copom decision dates and times, with changes of time.
+- [x] Government shutdown postponements and cancellations, recorded as reschedules once the supersede and cancel fields exist.
+- [x] FOMC: statement, projections, press conference and minutes for every meeting, plus unscheduled actions.
+- [x] ECB, BoE, BoJ, SNB and Copom decision dates and times, with changes of time.
 - [ ] Energy: EIA petroleum and storage reports with holiday shifts, API, Baker Hughes, OPEC meetings. EIA, OPEC and IEA monthly reports, the EIA monthly outlook, NOAA outlooks and the UTC weather-model cycles.
 - [ ] Regional data for each currency (table above).
 - [ ] China data for metals before November 2025.

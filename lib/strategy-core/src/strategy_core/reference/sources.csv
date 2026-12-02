@@ -1,0 +1,27 @@
+source,url,archive_url,retrieved,sha256,note
+cme-specs-201007,https://www.cmegroup.com/trading/,https://web.archive.org/web/20100715/http://www.cmegroup.com/trading/,2026-12-01,125744089bd84789a9bf9804f1188689d9c1c77df6a4b0fe0099c69586d2dd59,"Contract specification pages as archived in July 2010 (hash of the E-mini S&P page): hours, pit sessions, contract size"
+cme-globex-20110919,https://www.cmegroup.com/tools-information/lookups/advisories/electronic-trading/20110919.html,,2026-12-01,66c2e8554347f95dfef0e90cebbc8985fe3de3f934f0f89778fc0e86ee68008e,CBOT Treasury Globex open moves from 17:30 to 17:00 Chicago for trade date 2011-10-03
+cme-chadv12-423,https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-423.html,,2026-12-01,dbce3e170fa9d783d28bbad3c608d173f2ac6c3a9fc42e64e2e78f8308dac7bd,Equity index trading day ends 16:15 Chicago from trade date 2012-11-19
+cme-globex-20150914,https://www.cmegroup.com/tools-information/lookups/advisories/electronic-trading/20150914.html,,2026-12-01,e79e2251d93d03cb60aa2676ed1b0120a7ea4ddaad9b6b5f093890478f625047,"16:00 Chicago close for CME and CBOT equity, NYMEX and COMEX from trade date 2015-09-21"
+comex-15-387,https://www.cmegroup.com/market-regulation/files/15-387.pdf,,2026-11-30,,"COMEX regular close moves from 16:15 to 16:00 Chicago, trade date 2015-09-21"
+cftc-21-244,https://www.cftc.gov/filings/orgrules/rule061421cmedcm002.pdf,,2026-12-01,,Equity index 15:15-15:30 Chicago halt removed from trade date 2021-06-28
+cme-rty-launch,https://www.cmegroup.com/notices/electronic-trading/2017/04/eminirussell2000-20170410.pdf,,2026-12-01,,"E-mini Russell 2000 launch on CME, first trade date 2017-07-10"
+cme-rulebook-258,https://www.cmegroup.com/rulebook/files/S_5801.pdf,,2026-12-01,a5be52d048569b46fc4d4d21d50f3438c1453fc4188f8a9c46de44ebff88b1a2,Brazilian real futures: settlement synchronized to 16:00 Sao Paulo from 2011-06-20
+cme-ser-8591,https://www.cmegroup.com/notices/ser/2020/09/SER-8591.pdf,,2026-12-01,2fcafcc38ad9864aa3aabfed91bdd069ac29c0978c5a70bb45e26a1fd7fe5b74,Equity index daily settlement moves from 15:15 to 15:00 Chicago for trade date 2020-10-26
+nymex-settle-2015,https://www.cftc.gov/filings/orgrules/rule060815nymexdcm001.pdf,,2026-12-01,3e57467fa419064191ee7fedae5aab0d0dbb9beaed075a411fa1fb27140b0c66,"NYMEX energy settlement 14:28-14:30 New York, Globex-only from 2015-07-06"
+comex-settle-2017,https://www.cftc.gov/filings/orgrules/rule092617comexdcm001.pdf,,2026-12-01,b6c0104be2386d349672e6ecdd44deeb6741b9bd6bcf1277b24c04881a5d5373,Metals settlement windows as harmonized 2017-10-23
+nyse-moc-2019,https://www.nyse.com/publicdocs/nyse/markets/nyse/NYSE_MOC_LOC_Cutoff_Time_Change.pdf,,2026-12-01,,"NYSE closing imbalance publication moves from 15:45 to 15:50, planned for 2019-04-01"
+wmr-2015,https://ECB.eu/paym/groups/pdf/fxcg/2015/1211/2015-11-12_WM_presentation.pdf,,2026-12-01,,WM/Reuters 16:00 London fix; five-minute window from 2015-02-15
+cme-tick-6j,https://www.cftc.gov/filings/ptc/ptc060515cmedcm001.pdf,,2026-12-01,,Japanese yen futures minimum tick halved from 2015-06-22
+cme-tick-6e,https://www.cftc.gov/filings/orgrules/rule122315cmedcm001.pdf,,2026-12-01,,Euro FX futures minimum tick halved from 2016-01-11
+cme-tick-6s,https://www.cftc.gov/filings/ptc/ptc051022cmedcm002.pdf,,2026-12-01,,Swiss franc futures minimum tick halved from 2022-05-02
+contract-rules,https://www.cmegroup.com/rulebook/,,2026-12-01,,"Last-trade and notice rules from CME, CBOT, NYMEX and COMEX rulebook chapters as restated in CFTC filings; each computed date was compared with the contract's last traded bar"
+cl-rule-2018,https://www.cftc.gov/sites/default/files/filings/ptc/18/10/ptc102018nymexdcm002.pdf,,2026-12-01,,Crude oil termination of trading rule
+index-rules,https://www.lseg.com/content/dam/ftse-russell/en_us/documents/ground-rules/russell-us-equity-indexes-history-of-ground-rule-updates.pdf,,2026-12-01,,Russell reconstitution after the close on the fourth Friday of June; December reconstitution from 2026
+opex-rule,https://www.cboe.com/tradable_products/sp_500/spx_options/specifications/,,2026-12-01,,Standard options expire on the third Friday or the preceding business day when the exchange is closed
+target-days,https://www.ecb.europa.eu/press/pr/date/2000/html/pr001214_4.en.html,,2026-12-01,,"TARGET closing days from 2002: 1 January, Good Friday, Easter Monday, 1 May, 25 and 26 December"
+library,https://github.com/rsheftel/pandas_market_calendars,,2026-12-01,,Open days and session times from the pinned pandas-market-calendars release
+bars,,,2026-12-01,,Observed one-second outright bars in the Databento GLBX.MDP3 archive through 2026-08-30 UTC
+cme-holiday-files,https://www.cmegroup.com/tools-information/holiday-calendar/,https://web.archive.org/web/2020/https://www.cmegroup.com/tools-information/holiday-calendar/,2026-12-01,,CME Globex holiday schedule documents; each exception row names its file in the note
+press,,,2026-12-01,,Press reports of exchange outages; times are approximate
+sec-mwcb-2020,https://www.sec.gov/files/rules/sro/nyse/2021/34-92428-ex3.pdf,,2026-12-01,,Market-wide circuit breaker halts of March 2020
