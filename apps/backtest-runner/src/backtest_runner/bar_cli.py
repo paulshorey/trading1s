@@ -73,6 +73,19 @@ def main() -> None:
         "simulate-gc-2021",
         help="Replay the fixed price, RSI and volume policies on verified GC bars",
     )
+    structure = sub.add_parser(
+        "structure-gc-2021", help="Publish confirmed structure and trend inputs"
+    )
+    structure.add_argument("output", type=Path)
+    structure.add_argument("--data-root", type=Path, default=ROOT / "data/research")
+    simulation.add_argument(
+        "--structure", type=Path, help="Compare breach and RSI timeframe filters"
+    )
+    simulation.add_argument(
+        "--frame-prices",
+        action="store_true",
+        help="Compare unanimity of price, RSI and both on every timeframe",
+    )
     simulation.add_argument("output", type=Path)
     simulation.add_argument("--data-root", type=Path, default=ROOT / "data/research")
     simulation.add_argument("--start", type=date.fromisoformat, default=date(2021, 1, 1))
@@ -94,7 +107,11 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "simulate-gc-2021":
+        if args.command == "structure-gc-2021":
+            from .structure_archive import publish
+
+            result = publish(args.data_root, args.output)
+        elif args.command == "simulate-gc-2021":
             from strategy_core.bar_simulator import Assumptions
 
             from .bar_simulation import simulate
@@ -105,6 +122,8 @@ def main() -> None:
                 args.start,
                 args.end,
                 Assumptions(slippage_ticks=args.slippage_ticks, fee_cents=args.fee_cents),
+                structure_manifest=args.structure,
+                frame_prices=args.frame_prices,
             )
         elif args.command == "session-edition":
             from .session_pilot import build_edition
