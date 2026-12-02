@@ -22,6 +22,8 @@ Follow the [evaluation rules](docs/project/roadmap.md#how-results-are-judged). T
 
 Keep calculations in Python in lib/strategy-core, file access and CLI/API in apps/backtest-runner, presentation in apps/research-web and reusable charts in lib/research-charts. Use @/ for same-app frontend imports and relative imports inside libraries. Database changes use new numbered files in lib/db-research/migrations. Target trading1s through TRADING1S_DATABASE_URL. Ask before destructive database operations. Keep credentials, raw data, generated sets and model artifacts out of git.
 
+For native training features and RSI policy experiments, use the [structure guide](docs/project/structure-training.md). Pin the dataset ID and preserve the separate current breach and persistent invalidation fields.
+
 ## Workspace
 
 Use a new branch in a task worktree for every change. Open a ready PR with the context, checks and remaining work. Report errors and relevant evidence with private data redacted.
