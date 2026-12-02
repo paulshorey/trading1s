@@ -57,4 +57,4 @@ Keep raw DBN immutable. Store streamed research partitions on disk and use versi
 
 Restore run setup, backtest, replay, trade inspector and training commands individually after their fixtures, source guards, provenance and bulk/incremental comparisons pass on bars. Distinguish assumed fills and costs in output. Then retire copied tick-only modules, migrations' runtime consumers, example specs, feature registries, UI components and legacy tests after checking imports and historical reproducibility. Keep historical result documents labeled. Approve paper/live trading separately after parity and latency checks.
 
-The [decision-time structure guide](structure-training.md) defines individual training columns, delivery warm-up, the persistent invalidation rule and the fixed RSI timeframe comparison.
+The [decision-time structure guide](structure-training.md) defines individual training columns, delivery warm-up, the persistent invalidation rule, PostgreSQL publication and the fixed RSI timeframe comparison.

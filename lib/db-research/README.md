@@ -1,6 +1,6 @@
 # Research storage
 
-> Inherited MBP-1 implementation reference. The current public CLI exposes the bar catalog and audit. Database migration and registration commands will return after bar storage passes the [conversion gates](../../docs/project/plan.md#6-storage-ui-and-retirement).
+The native OHLCV training store uses the [structure publication and SQL guide](../../docs/project/structure-training.md). The stage tables, workflows and commands below document the archived MBP-1 implementation.
 
 Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:

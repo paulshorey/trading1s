@@ -1,6 +1,6 @@
 # Decision-time price and RSI structure
 
-Steps 3 and 5 publish causal structure and compare fixed entry filters. Each feature has its own named array on the decision clock. The first supported edition is the verified GC 2021 development year. The selected delivery, decision clock and eligible windows come from the [annual decision view](decision-view.md). The builder warms each selected outright on its own earlier partitions, including sessions before it becomes front. A missing delivery partition ends its state. A scheduled closure preserves it.
+Steps 3, 5 and 6 publish causal structure, compare fixed entry filters and expose each feature as a separate SQL column. The first supported edition is the verified GC 2021 development year. The selected delivery, decision clock and eligible windows come from the [annual decision view](decision-view.md). The builder warms each selected outright on its own earlier partitions, including sessions before it becomes front. A missing delivery partition ends its state. A scheduled closure preserves it.
 
 ## Training columns
 
@@ -16,21 +16,41 @@ The prefixes `fast`, `middle` and `slow` denote 1m@1s, 10m@10s and 1h@1m. The un
 | `support_distance_atr` | In an uptrend, observed close minus the confirmed low. In a downtrend, confirmed high minus observed close. Divide by the latest completed frame ATR floored at one verified tick. A negative value means the close breached the supporting level. |
 | `rsi_change_points` | Current Wilder RSI minus the RSI emitted 60 scheduled frame steps earlier on this same delivery. Units are signed RSI points. Both observations must exist. Between frame emissions the last completed change is held. |
 
-All 33 columns are missing on an ineligible decision. Files use NaN for missing values. Each day also carries observed-print and coverage flags, the scheduled ordinal, UTC nanosecond end time, dated instrument ID and the selected delivery. The nine agreement columns are deterministic combinations of six trend columns. Training experiments should record the exact column subset and common eligibility mask. Keep labels in a separate dataset. When attaching event clocks, match the product and decision timestamp, retain the calendar edition and require that the notice was available at the decision. Compare event and event-free variants on the same eligible rows.
+All 33 columns are missing on an ineligible decision. Files use NaN and PostgreSQL uses NULL. The view also carries observed-print and coverage flags, the scheduled ordinal, UTC nanosecond end time, dated instrument ID and the selected delivery. Coverage and eligibility reflect retrospective vendor conditions. In SQL, name the model feature columns explicitly and use flags and metadata for screening, joins and provenance. The nine agreement columns are deterministic combinations of six trend columns. Training experiments should record the exact column subset and common eligibility mask. Keep labels in a separate dataset. When attaching event clocks, match the product and decision timestamp, retain the calendar edition and require that the notice was available at the decision. Compare event and event-free variants on the same eligible rows.
 
-A future fourth timeframe needs a new dataset edition with an explicit window and step, ordinal/phase and warm-up tests, separate feature names. Compare its incremental effect on matching decisions while retaining the original three-frame control. Before extending across years, carry the RSI history and invalidation state with the delivery checkpoint or require fresh pivot confirmations after a declared reset.
+On the 116,343 GC 2021 minute closes that had an observed print and eligible source windows, RSI change was available on 115,346 fast, 116,324 middle and 116,099 slow closes. Signed pivot distance was available on 66,535 fast, 73,184 middle and 77,701 slow closes. Distance requires a directional price trend and a supporting pivot. A distance of zero means the close touched the pivot. Preserve NULL for an unavailable distance. Filtering out every NULL distance changes the population even in experiments that only need RSI change.
 
-## Build, read and replay
+A future fourth timeframe needs a new dataset edition with an explicit window and step, ordinal/phase and warm-up tests, separate feature names and a new numbered migration. Compare its incremental effect on matching decisions while retaining the original three-frame control. Before extending across years, carry the RSI history and invalidation state with the delivery checkpoint or require fresh pivot confirmations after a declared reset.
+
+## Build, load and query
 
 From the checkout containing the raw bar archive and published annual features, run:
 
 ```sh
 uv run research structure-gc-2021 data/research/gc-structure
+uv run research load-structure "$structure_manifest"
 uv run research simulate-gc-2021 data/research/gc-structure-simulations --structure "$structure_manifest"
 uv run research simulate-gc-2021 data/research/gc-structure-simulations --structure "$structure_manifest" --slippage-ticks 2 --fee-cents 500
 ```
 
-Set `structure_manifest` to the manifest path printed by the first command. Its filename stem identifies the dataset. The seal fingerprints the builder, feature definitions, source partitions’ manifest, decision and feature datasets, dates, selection and daily files. Use the validated reader for an as-of day:
+Set `structure_manifest` to the manifest path printed by the first command. Its filename stem is the dataset ID. The seal fingerprints the builder, feature definitions, source partitions' manifest, decision and feature datasets, dates, selection and daily file digests. Readers use the declared format, pinned inputs and ordered columns to check compatibility and retain the original code hashes as build provenance. Changes to the meaning or representation of a column require a new format version.
+
+The loader uses the project's `TRADING1S_DATABASE_URL`, requires database `trading1s`, and applies the additive structure migration when earlier migrations are current. Each day is a transaction. On every load, the loader checks the registered metadata and verifies SQL values against the sealed day file using binary COPY read-back in decision order. The training view exposes a dataset after all dates are verified. This check covers the values at the last successful load. Rerun the loader before training if a privileged writer may have edited the stored rows. A confirmed database mismatch hides the dataset until the stored values are repaired and a retry verifies all dates. Pin the dataset ID when querying.
+
+The sealed annual files and manifest totaled 396,139,714 bytes. In fresh PostgreSQL 18 rehearsals, loading and reading back all values took 139–235 seconds with other local work running. A second full verification took 70 seconds. The second table and its index occupied about 3.84 GB, or 181 bytes per scheduled decision. These sizes exclude source bars, the original indicator archive, WAL and backups.
+
+```sql
+SELECT end_ns, symbol, middle_price_trend, middle_agree_rsi_fast,
+       middle_agree_rsi_middle, middle_agree_rsi_slow,
+       middle_opposing_breach, middle_trend_invalidated,
+       middle_support_distance_atr, middle_rsi_change_points
+FROM research.structure_training
+WHERE dataset = 'bf0a94bf56369af70619ab675e4d7c39d360c0a98664445fee5db548ec43b896'
+  AND trade_date = DATE '2021-11-24' AND eligible
+ORDER BY end_ns;
+```
+
+To read the same fields directly from the verified daily file, use the archive reader.
 
 ```python
 from pathlib import Path
@@ -43,8 +63,6 @@ publication = open_dataset(manifest)
 day = read_day(manifest.parent, publication["days"]["2021-11-24"])
 print(day["end_ns"], day["middle_price_trend"], day["middle_trend_invalidated"])
 ```
-
-The annual files total 396,139,714 bytes including the manifest. PostgreSQL storage and the SQL training view are tracked in [PR #13](https://github.com/paulshorey/trading1s/pull/13).
 
 ## Fixed policy comparison
 
@@ -97,3 +115,17 @@ The extra price-structure requirements left the common sample at 108,452 eligibl
 Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `254fdf452ed1319821fcc10983608ef529c05a32ebd07cbaeccf26439c667d58` and the stress run is `9260d2a287ff7e1b7f97631edd93ff6ff443c35db503b522039dec2a96e3c198`.
 
 All four simulations above used the structure dataset in the artifact table. The reader also accepts the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`, whose 252 daily files match that dataset byte for byte. Each manifest records its own builder identity.
+
+### Forward direction at 15 minutes
+
+A separate diagnostic measured all qualifying signals, including those a portfolio would skip while holding a position. The comparison fixed the 900 scheduled-open-second horizon, three policies and evaluation rule before reading endpoint returns. It used the common 108,452 decision minutes above. A signal contributed only when the corresponding [decision horizon mask](decision-view.md) was zero, which requires observed endpoint closes on the same delivery and trade date with known intervening coverage. The target was direction times the difference in closes, divided by the verified GC tick size. This is a price-movement measure with no fill or fee assumptions.
+
+The diagnostic used decision manifest SHA-256 `7edd1778fdb6acb61d70bff6f56f7db1cb8cc6aee37a4b6dd495f0a0dc9c4cdf`, per-delivery feature dataset `d364d848e7bb9b7176b08d40a5b1f0952f348c7feac5defaf3af650dd74800b3` and structure dataset `bf0a94bf56369af70619ab675e4d7c39d360c0a98664445fee5db548ec43b896`.
+
+| Signal | Usable signals | Long / short | Favorable / flat / adverse | Mean signed move, ticks | 95% interval for difference from price control, ticks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Price control | 10,653 | 5,298 / 5,355 | 5,315 / 237 / 5,101 | +1.43 | Reference |
+| All three RSI | 418 | 214 / 204 | 207 / 4 / 207 | +3.72 | −4.02 to +8.90 |
+| All three price and RSI trends | 163 | 96 / 67 | 71 / 0 / 92 | −1.58 | −12.51 to +5.95 |
+
+The comparison resampled the same 252 whole trade dates with replacement for all policies, 20,000 times with NumPy seed 2021. Each sampled mean divides total signed ticks by the number of usable signals. The prespecified improvement criterion required the lower 95% percentile bounds for both mean movement and improvement over the price control to exceed zero. Neither confirmation rule met it. The intervals for mean movement were +0.17 to +2.69 ticks for price, −2.96 to +10.60 for all RSI and −11.48 to +7.70 for all price and RSI. Requiring a print exactly at the horizon selects a more actively traded sample. Keep these retrospective labels separate from decision-time features.
