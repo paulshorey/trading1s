@@ -8,6 +8,7 @@ from pathlib import Path
 
 import numpy as np
 from strategy_core import bar_simulator as sim
+from strategy_core import decision_structure
 from strategy_core.market import PRODUCTS
 
 from .databento_common import ROOT
@@ -42,7 +43,7 @@ def day_tapes(source, parts, mappings, day, info, ends, keys, selected):
     return tapes
 
 
-def simulate(data_root, output, start, end, spec, *, every_second=False):
+def simulate(data_root, output, start, end, spec, *, every_second=False, structure_manifest=None):
     if not date(2021, 1, 1) <= start <= end <= date(2021, 12, 31):
         raise ValueError("GC simulator requires an inclusive range within 2021")
     if spec.tick_value_cents != round(PRODUCTS["GC"].tick_value * 100):
@@ -81,7 +82,27 @@ def simulate(data_root, output, start, end, spec, *, every_second=False):
         runner_sha256=digest(Path(__file__)),
         lock_sha256=digest(ROOT / "uv.lock"),
     )
-    portfolios = {v: sim.Portfolio(spec) for v in sim.VARIANTS}
+    structure_bundle = None
+    if structure_manifest is not None:
+        from .structure_archive import open_dataset, read_day
+
+        structure_bundle = open_dataset(structure_manifest)
+        if structure_bundle["source"] != source_id:
+            raise ValueError("Structure source differs from the replay")
+        contract.update(
+            format="ohlcv-1s.gc-structure-simulator.v1",
+            structure_dataset=structure_manifest.stem,
+            variants=list(decision_structure.VARIANTS),
+            inputs=[
+                "1m@1s.ret_atr",
+                "1h@1m.ret_atr",
+                "middle_price_trend",
+                "middle_opposing_breach",
+                "middle_trend_invalidated",
+                *["middle_agree_rsi_" + k for k in decision_structure.NAMES],
+            ],
+        )
+    portfolios = {v: sim.Portfolio(spec) for v in contract["variants"]}
     daily = []
     ready_total = 0
     for row in table["sessions"]:
@@ -124,7 +145,21 @@ def simulate(data_root, output, start, end, spec, *, every_second=False):
                     raise ValueError(f"Decision tape disagrees with selected native bars on {day}")
             elif eligible.any():
                 raise ValueError(f"Eligible decision without selection on {day}")
-        signals, ready = sim.signals(ends, eligible, features)
+        if structure_bundle is not None:
+            entry = structure_bundle["days"][day]
+            structure = read_day(structure_manifest.parent, entry)
+            if (
+                entry["selected"] != chosen
+                or not np.array_equal(structure["end_ns"], ends)
+                or not np.array_equal(structure["eligible"], eligible)
+            ):
+                raise ValueError("Structure and simulation decision disagree")
+            # Compare an observed current close across all policies, including neutral minutes.
+            signals, ready = decision_structure.signals(
+                ends, eligible & structure["observed"], features | structure
+            )
+        else:
+            signals, ready = sim.signals(ends, eligible, features)
         ready_total += ready
         results = {}
         for name, portfolio in portfolios.items():
