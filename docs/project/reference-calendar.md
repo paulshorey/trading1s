@@ -76,7 +76,7 @@ since, until = rc.category_distances(ends, "macro_release", "ZN")  # 2,700 s and
 clocks = rc.session_distances("ZN", ends)  # open_since, open_until, close_since, close_until
 ```
 
-`rc.event_types()` lists every event with its category, zone and scope. `rc.coverage(event)` gives the local-date range inside which its distances are defined. `rc.contracts()` returns the delivery months. `rc.edition()` identifies the files in use: record it with any dataset built from the calendar.
+`rc.event_types()` lists every event with its category, zone and scope. `rc.coverage(event)` gives the local-date range inside which its distances are defined. `rc.contracts()` returns the delivery months. `rc.edition()` identifies the files in use: record it with any dataset built through the resolver. A dataset read from PostgreSQL records the database edition instead (below).
 
 ### From the command line
 
@@ -148,7 +148,7 @@ The third query returns the unscheduled March 15, 2020 action as the previous st
 
 ### What to keep in mind
 
-- **Trade dates are clearing dates.** A session on a bank holiday belongs to the next clearing date, and a trade date can hold several segments. To place a bar, match its start to a segment (`opens_at <= bar_start AND bar_start < closes_at`) and take that segment's `trade_date`, never the calendar date of the bar. Joining on `trade_date` alone matches every segment of the day.
+- **Trade dates are clearing dates.** A session on a bank holiday belongs to the next clearing date, and a trade date can hold several segments. To place a bar, match it to a segment of the same edition and product whose interval holds its start (`s.product = b.product AND s.opens_at <= b.bar_start AND b.bar_start < s.closes_at`) and take that segment's `trade_date`, never the calendar date of the bar. Joining on `trade_date` alone matches every segment of the day.
 - **Scheduled is not observed.** A scheduled segment can have no bars (the nine holiday half-sessions of 2012 to 2014), and bars can be missing inside one on days the vendor marks degraded.
 - **Use `status` and `time_precision`.** Only `scheduled` rows may feed a countdown. `approx` marks a rule-based date, a nominal time or a date-level event such as an OPEC meeting.
 - **Check `evidence`.** Session rows say `document`, `observed`, or both. Recurring rules say `document`, `library` or `partial` in `event_rules.csv`.
@@ -156,7 +156,7 @@ The third query returns the unscheduled March 15, 2020 action as the previous st
 
 ### Changing the data
 
-1. Edit the CSV file, or the script in `scripts/calendar/` that writes it and then rerun that script and every script after it through `assemble.py`, so the packaged CSV files change too. Name the document in `sources.csv`.
+1. Most packaged files are written by the scripts in `scripts/calendar/`: `assemble.py` writes `sources.csv`, `contracts.csv`, `product_terms.csv`, `session_exceptions.csv`, `event_types.csv` and most of `event_dates/`. Change the script or its input rather than its output, rerun it and every script after it through `assemble.py`, and check that every packaged file the change touches moved (an expiry is both a `contracts.csv` row and a `last_trade_*` occurrence). A new document gets a row in the `sources` list in `assemble.py`.
 2. Run `uv run research calendar check` and the tests in `lib/strategy-core/tests/test_reference_calendar.py`.
 3. Open a PR. After it merges, run `uv run research calendar load` from the primary checkout. It stores a new edition beside the earlier ones, which stay for datasets that recorded them.
 
