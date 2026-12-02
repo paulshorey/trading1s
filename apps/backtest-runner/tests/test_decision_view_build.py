@@ -367,3 +367,142 @@ def test_simulator_requires_matching_decisions_but_no_outcome_files(
     (decisions / (dates[-1] + ".npz")).write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="Decision or feature source"):
         runner.simulate(*args)
+
+
+def test_signal_viewport_matches_delivery_and_asof_clock(tmp_path, decision_source):
+    from backtest_runner.feature_archive import build_features
+    from backtest_runner.signal_chart import ChartArchive
+
+    source, days, _ = decision_source
+    published = tmp_path / "gc-history-v4/GC-2021"
+    published.parent.mkdir()
+    published.symlink_to(source)
+    build_features([source], tmp_path / "delivery-features-test")
+    chart = ChartArchive(tmp_path)
+    assert chart.catalog() == {"GC": days}
+    session = chart.session("GC", days[2])[0]
+    start, end = session["start"], session["end"]
+    symbol = session["front"]
+    assert symbol == "GCJ1"
+    middle = chart.viewport("GC", days[2], symbol, start, end)
+    assert middle["resolution"] == "10m@10s"
+    assert all(len(p["points"]) == 360 for p in middle["panes"])
+    fine = chart.viewport("GC", days[2], symbol, start + 2, start + 5)
+    p, fast, mid, slow = fine["panes"]
+    assert p["points"][0][1::2] == [0, 2]  # The first print was two seconds ago.
+    assert [row[0] for row in fast["points"]] == list(range(start + 2, start + 5))
+    # First seconds use the actual previous session's completed middle and slow emissions.
+    assert (
+        mid["points"][0][3] == slow["points"][0][3] == start + 2 - (to_ns(days[1]) // SECOND + 1800)
+    )
+    with pytest.raises(ValueError, match="inside the selected session"):
+        chart.viewport("GC", days[2], symbol, start - 1, end)
+    with pytest.raises(ValueError, match="published outright"):
+        chart.viewport("GC", days[2], "../unknown", start, end)
+    degraded = chart.session("GC", days[3])[0]
+    blank = chart.viewport("GC", days[3], symbol, degraded["start"], degraded["start"] + 1)
+    assert all(p["points"][0][1:3] == [None, None] for p in blank["panes"])
+    (tmp_path / "delivery-features-test/GC" / days[2] / (symbol + ".npz")).write_bytes(b"bad")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        chart.viewport("GC", days[2], symbol, start, end)
+
+
+def test_signal_viewport_preserves_all_emissions_in_a_split_session(tmp_path, decision_source):
+    from backtest_runner.feature_archive import build_features
+    from backtest_runner.signal_chart import ChartArchive
+
+    source, days, manifest = decision_source
+    day, symbol = days[-1], "GCJ1"
+    early_open = to_ns("2021-01-09")
+    early_close = early_open + 23 * 3600 * SECOND
+    late_open = to_ns(day)
+    late_close = late_open + 20 * 3600 * SECOND
+    info = manifest["sessions"][day]
+    info.update(
+        intervals=[[early_open, early_close], [late_open, late_close]],
+        scheduled_seconds=43 * 3600,
+        utc_conditions={"2021-01-09": "available", day: "available"},
+    )
+    part = next(
+        p for p in manifest["partitions"] if (p["trade_date"], p["symbol"]) == (day, symbol)
+    )
+    path = source / part["path"]
+    bars = np.load(path)
+    early = bars[:1].copy()
+    early["ts_event"] = early_open
+    bars["ts_event"][0] += SECOND
+    np.save(path, np.concatenate((early, bars)))
+    part["sha256"] = view.digest(path)
+    front = source / "front-selection.json"
+    table = json.loads(front.read_text())
+    table["sessions"][-1]["open_ns"] = early_open
+    front.write_text(json.dumps(table))
+    manifest["front_selection_sha256"] = view.digest(front)
+    (source / "manifest.json").write_text(json.dumps(manifest))
+
+    published = tmp_path / "gc-history-v4/GC-2021"
+    published.parent.mkdir()
+    published.symlink_to(source)
+    build_features([source], tmp_path / "delivery-features-test")
+    chart = ChartArchive(tmp_path)
+    session = chart.session("GC", day)[0]
+    whole = chart.viewport("GC", day, symbol, session["start"], session["end"])
+    assert whole["resolution"] == "1h@1m"
+    expected = [
+        *range(early_open // SECOND + 60, early_close // SECOND + 1, 60),
+        *range(late_open // SECOND + 60, late_close // SECOND + 1, 60),
+    ]
+    assert len(expected) == 2580
+    assert len(whole["panes"]) == 2
+    assert all([p[0] for p in pane["points"]] == expected for pane in whole["panes"])
+
+    across = chart.viewport("GC", day, symbol, early_close // SECOND - 1, late_open // SECOND + 3)
+    assert across["resolution"] == "1m@1s"
+    assert [p[0] for p in across["panes"][0]["points"]] == [
+        early_close // SECOND - 1,
+        early_close // SECOND,
+        late_open // SECOND + 1,
+        late_open // SECOND + 2,
+    ]
+    assert [p[1] for p in across["panes"][0]["points"]] == [0, 0, None, 0]
+    assert [p[3] for p in across["panes"][0]["points"]][-2:] == [None, 0]
+
+
+def test_signal_catalog_prefers_current_seals_and_rejects_conflicts(
+    tmp_path, decision_source, monkeypatch
+):
+    from backtest_runner import feature_archive
+    from backtest_runner.signal_chart import ChartArchive
+
+    source, days, manifest = decision_source
+    published = tmp_path / "gc-history-v4/GC-2021"
+    published.parent.mkdir()
+    published.symlink_to(source)
+    older = feature_archive.schema()
+    older["builders"]["backtest_runner.feature_archive"] = "0" * 64
+    with monkeypatch.context() as patched:
+        patched.setattr(feature_archive, "schema", lambda: older)
+        previous = feature_archive.build_features([source], tmp_path / "delivery-features-older")
+    root = tmp_path / "delivery-features-current"
+    feature_archive.build_features([source], root, through=days[-3])
+    current = feature_archive.build_features([source], root, through=days[-2])
+    bundle = json.loads(Path(current["dataset"]).read_text())
+    for day in ("2022-12-31", "2023-01-01", "2026-08-31", "2026-09-01"):
+        bundle["days"][day] = bundle["days"][days[-2]]
+    manifest_path = Path(current["dataset"]).parent / (
+        feature_archive.fingerprint(bundle) + ".json"
+    )
+    manifest_path.write_text(json.dumps(bundle))
+
+    chart = ChartArchive(tmp_path)
+    assert chart.catalog() == {"GC": [*days, "2022-12-31"]}
+    assert chart.session("GC", days[-2])[2].parent == Path(current["path"])
+    assert chart.session("GC", days[-1])[2].parent == Path(previous["path"])
+
+    manifest["note"] = "Synthetic conflict in source identity"
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    feature_archive.build_features(
+        [source], tmp_path / "delivery-features-conflict", through=days[0]
+    )
+    with pytest.raises(ValueError, match=f"Conflicting dataset seals for GC {days[0]}"):
+        ChartArchive(tmp_path).catalog()

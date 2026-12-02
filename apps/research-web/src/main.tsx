@@ -31,6 +31,7 @@ function App() {
         <a className="brand" href="/">
           TRADING1S
         </a>
+        <a href="/signals/">Signal explorer →</a>
       </header>
       <section className="intro">
         <div>
