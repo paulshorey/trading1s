@@ -106,6 +106,25 @@ def main() -> None:
     )
     structure.add_argument("output", type=Path)
     structure.add_argument("--data-root", type=Path, default=ROOT / "data/research")
+    prepare = sub.add_parser(
+        "prepare-gc-year", help="Build verified annual GC source and decision views"
+    )
+    prepare.add_argument("year", type=int)
+    prepare.add_argument("root", type=Path)
+    compare = sub.add_parser(
+        "compare-gc-continuous",
+        help="Compare pivot distance and RSI change on matching development rows",
+    )
+    compare.add_argument("root", type=Path, help="Directory populated by prepare-gc-year")
+    compare.add_argument("output", type=Path)
+    compare.add_argument("--years", nargs="+", type=int, default=[2020, 2022])
+    compare.add_argument("--distance", choices=("on", "off", "both"), default="both")
+    compare.add_argument("--rsi-change", choices=("on", "off", "both"), default="both")
+    compare.add_argument(
+        "--every-second",
+        action="store_true",
+        help="Verify sparse execution against a full second-by-second run",
+    )
     load = sub.add_parser("load-structure", help="Load a sealed annual dataset into trading1s")
     load.add_argument("manifest", type=Path)
     simulation.add_argument(
@@ -188,6 +207,21 @@ def main() -> None:
             from .structure_archive import publish
 
             result = publish(args.data_root, args.output)
+        elif args.command == "prepare-gc-year":
+            from .continuous_comparison import prepare
+
+            result = prepare(args.year, args.root)
+        elif args.command == "compare-gc-continuous":
+            from .continuous_comparison import compare
+
+            result = compare(
+                args.root,
+                args.output,
+                args.years,
+                args.distance,
+                args.rsi_change,
+                every_second=args.every_second,
+            )
         elif args.command == "load-structure":
             from .structure_store import load
 
