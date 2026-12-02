@@ -96,4 +96,4 @@ The extra price-structure requirements left the common sample at 108,452 eligibl
 
 Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `254fdf452ed1319821fcc10983608ef529c05a32ebd07cbaeccf26439c667d58` and the stress run is `9260d2a287ff7e1b7f97631edd93ff6ff443c35db503b522039dec2a96e3c198`.
 
-The reviewed release reads the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`. All 252 daily files match the current edition byte for byte. Both editions preserve their own builder identity.
+All four simulations above used the structure dataset in the artifact table. The reader also accepts the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`, whose 252 daily files match that dataset byte for byte. Each manifest records its own builder identity.
