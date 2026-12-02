@@ -7,14 +7,14 @@ This plan lists the dated times and events the backtest needs for each of the 15
 Bars carry UTC timestamps. A market's schedule is fixed in its own wall-clock time, so the UTC instant of the same event moves when that market changes its clocks. Each record therefore keeps the local time and the zone, and the UTC instant is derived.
 
 - **Rule**: event, venue, IANA zone, local time, effective start and end dates, source. This is the existing [`rules.csv`](../../lib/strategy-core/src/strategy_core/schedules/rules.csv) format. A change of hours ends one rule and starts another.
-- **Dated occurrence**: event, local date and time, source and `known_at`, the earliest verified time the schedule was public. This is the existing [`published.csv`](../../lib/strategy-core/src/strategy_core/schedules/published.csv) format. A reschedule or cancellation must retire the earlier row from the notice's `known_at` while keeping it visible before then. The format has no occurrence identifier or supersede and cancel field yet, and `venue_clock` uses every row, so a design for those fields comes before any reschedule is recorded. Its tests replay decisions before and after the notice, at the abandoned time and after a cancellation.
-- **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end and the first public notice. A decision can use it only after that notice. It never supplies a countdown. Keep it in its own timed record, outside the session edition.
-- **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format. Its single `known_at` must precede every segment open, and the feature archive uses it for the countdown to the close. A schedule amendment announced in advance becomes a new edition visible only from its notice. Cutting a surprise halt into an edition would give earlier decisions a countdown to that halt.
+- **Dated occurrence**: event, local date and time, source and `known_at`, the earliest verified time the schedule was public. This is the existing [`published.csv`](../../lib/strategy-core/src/strategy_core/schedules/published.csv) format. A reschedule or cancellation must retire the earlier row from the notice's `known_at` while keeping it visible before then. Record the actual release time and its source separately where available, as [Step 3](plan.md#3-causal-structure-and-clocks) requires, since a delayed release moves the market reaction. The format has no occurrence identifier, actual-release field or supersede and cancel field yet, and `venue_clock` uses every row, so a design for those fields comes before any reschedule is recorded. Its planned tests replay decisions before and after the notice, at the abandoned time and after a cancellation.
+- **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end, the first public notice, and separately the notice that announced the reopening. A decision can use each fact only after its own notice. It never supplies a countdown. Keep it in its own timed record, outside the session edition.
+- **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format. Its single `known_at` must precede every segment open, and the feature archive uses it for the countdown to the close. A schedule amendment announced in advance becomes a new edition visible only from its notice. Cutting a surprise halt into an edition would give earlier decisions a countdown to that halt. A notice issued during an open session, such as a 10:00 notice moving that day's close to noon, cannot be represented: the edition validator rejects a `known_at` after the open, and backdating it leaks the new close. How to model it is an open design decision. Until then, mark the affected clocks unavailable for that session.
 
 Rules for every record:
 
 1. Use the zone the event follows, which is usually the one its source states. CME ties the 6L settlement to São Paulo time and ICE keeps the Brent settlement on New York time, so neither belongs in the exchange's home zone. Never store a UTC offset or a "winter/summer" pair. Resolve instants with the pinned tzdata wheel, as `venue_clock.instant` does, and fail on a nonexistent or ambiguous local time.
-2. Keep the source URL, retrieval date and a SHA-256 of the retrieved document. Prefer the exchange or publisher, then an archived copy of its page, then a secondary source marked as such.
+2. Keep the source URL, retrieval date and a SHA-256 of the retrieved document. The CSV and edition formats hold only the URL today, so this needs a content-addressed source manifest that every record references, defined before bulk collection. Prefer the exchange or publisher, then an archived copy of its page, then a secondary source marked as such.
 3. Keep unknown periods unknown. A rule with no evidence for a date yields a missing clock, never a carried-forward time.
 4. Set `known_at` from a publication stamp. Where none exists, use the retrieval date and accept the coverage gap.
 
@@ -38,9 +38,9 @@ The US and Europe change on different Sundays. For two or three weeks in March a
 | Input | Implemented | Missing |
 | --- | --- | --- |
 | Globex open and close rule | 2016–2027, from the calendar library | 2010–2015. The library holds one undated regular-hours regime per CME calendar, so earlier hours need exchange notices |
-| Session editions | GC July 2010 and all of 2021 with five Monday holidays and Thanksgiving. GC before September 21, 2015 uses the 16:15 Chicago close. Bounded fixtures for CL, RTY, ZN and GC January 3, 2022 | Every other product-period |
+| Session editions | GC July 2010 and all of 2021 with five Monday holidays and Thanksgiving, built by the GC pilot calendar rather than a JSON edition, so they have no edition `known_at` and no close countdown. GC before September 21, 2015 uses the 16:15 Chicago close. Dated JSON editions for CL, RTY, ZN and GC January 3, 2022 | Every other product-period. The JSON edition loader accepts trade dates only through December 2022, so 2023–2026 documents cannot yet become editions |
 | Venue clocks | NYSE open and close and Tokyo sessions 2016–2027, with the November 5, 2024 Tokyo close change. NYSE closing imbalance and metals detail (COMEX, London, LME, Shanghai) from November 2025. Osaka and WMR from January 2026 | Energy, FX and rates profiles. Nasdaq. NYSE imbalance and metals detail before November 2025. Osaka and WMR before 2026 |
-| Published releases | 44 US, euro area, UK and China event series, November 10, 2025 to December 31, 2026 | 2010 to October 2025 with historical `known_at`. Only the 2021 FOMC statement schedule is in the feature archive |
+| Published releases | 44 US, euro area, UK and China event series with occurrences between November 10, 2025 and December 31, 2026. Coverage within that span varies by series: some have a single date | Per-series missing occurrences and missing contemporaneous `known_at` across the whole authorized period, including inside that span (for example, jobless claims start November 19, 2026 and the January 9, 2026 payrolls schedule is known only from January 21). Only the 2021 FOMC statement schedule is in the feature archive |
 | Contract terms | GC 2021 even months and February 2022: delivery cutoffs and the eligibility buffer, checked against clearing advisories. Listing is evidenced only by prior prints. RTY launch quarter | Exact first-trade dates for every delivery, including those. Listing, first notice, last trade, tick and multiplier regimes for all other deliveries |
 
 ## What to gather for each product
@@ -54,7 +54,7 @@ All are CME Group contracts traded on Globex. Session times are published in Chi
 | Daily open, close and maintenance break | Scheduled seconds, ordinals, time to close | Rule per product group and era |
 | Intraday scheduled halts | Scheduled closure versus silence | Rule per product group and era |
 | Sunday open and Friday close | Week boundaries | Rule |
-| Holiday closures, early closes, halts and reopenings | Segments and trade-date assignment | Edition per holiday per product group |
+| Holiday closures, early closes, halts and reopenings | Segments and trade-date assignment | Edition per holiday per product, from group-level evidence |
 | Trade-date labeling of holiday segments | Partition identity | Edition, with the June 19, 2026 change |
 | Daily settlement window | Clock event. Volume concentrates there | Rule per product and era |
 | Former pit (floor) hours | Reference "main hours" for early years | Rule per product, ending when the pit closed |
@@ -91,7 +91,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Regular hours for each group from June 2010 to the September 21, 2015 change, with the notice for every change.
 - [ ] Regular hours for each group from September 21, 2015 to November 2026, confirming the library's 17:00–16:00 regime against notices.
 - [ ] Equity index intraday halt and reopening times, with start and end dates. Trade date of the 15:30–16:30 Chicago segment before November 19, 2012.
-- [ ] Holiday schedule for every US holiday in every year, 2010–2026: New Year, Martin Luther King Jr. Day, Presidents Day, Good Friday, Memorial Day, Juneteenth (from 2022), Independence Day, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas, New Year's Eve. One edition entry per product group, because groups differ on the same holiday.
+- [ ] Holiday schedule for every US holiday in every year, 2010–2026: New Year, Martin Luther King Jr. Day, Presidents Day, Good Friday, Memorial Day, Juneteenth (from 2022), Independence Day, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas, New Year's Eve. Source evidence can be shared within a group, since groups differ on the same holiday, but each edition names one product, so every product gets its own entry.
 - [ ] Good Friday treated separately. Hours vary by group and by whether the payrolls report falls on that day.
 - [ ] Trade-date assignment for every holiday segment, and the June 19, 2026 labeling change.
 - [ ] Unscheduled closures and late opens (section F) recorded as timed events for the affected dates, leaving the editions' announced schedules unchanged. Closures announced in advance, such as days of mourning, get a new edition visible from the notice.
@@ -139,7 +139,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 
 ### F. Scheduled releases and unscheduled events
 
-- [ ] Shared US set, 2010 to October 2025: scheduled local date and time, `known_at`, reschedules. Include the release-time changes of each series.
+- [ ] Shared US set, every series across the authorized period, including gaps after October 2025: scheduled local date and time, `known_at`, reschedules and the actual release time where available. Include the release-time changes of each series.
 - [ ] Government shutdown postponements and cancellations, recorded as reschedules once the supersede and cancel fields exist.
 - [ ] FOMC: statement, projections, press conference and minutes for every meeting, plus unscheduled actions.
 - [ ] ECB, BoE, BoJ, SNB and Copom decision dates and times, with changes of time.
@@ -151,7 +151,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 ### Validation
 
 - [ ] Every rule resolves to UTC for each date in its range with the pinned tzdata, including both transition weekends for each zone pair.
-- [ ] Each proposed session edition is compared with observed bars using `audit-activity`. Silent scheduled segments are listed and explained or left open. Bars outside scheduled segments must be explained, because the partition builder rejects them, and the period stays pending until they are.
+- [ ] Each proposed session edition is compared with observed bars using `audit-activity`. Silent scheduled segments are listed and explained or left open. Bars outside scheduled segments keep the period pending until the edition is corrected, because the partition builder rejects them even when explained. Run the audit over UTC bounds chosen independently of the proposed edition, so a bar after a too-early final close is caught and assigned to the right period.
 - [ ] As a diagnostic, volume in a liquid contract peaks at the recorded settlement and fix times in a sample month from each regime. A peak one hour off suggests a zone or regime error. A quiet contract may show no peak.
 - [ ] Each contract's last observed bar falls on or before its recorded last trade time.
 - [ ] No decision before an occurrence's `known_at` sees it. An occurrence whose source was published after its scheduled time stays a scheduled occurrence with a coverage gap, as the January 9, 2026 payrolls row does.
@@ -215,7 +215,7 @@ Unscheduled closures and halts found, to be recorded as events:
 | February 15, 2015 | WMR 16:00 fix window widens to 15:57:30–16:02:30 | `Europe/London` | Verified. [WM presentation to the ECB contact group](https://ECB.eu/paym/groups/pdf/fxcg/2015/1211/2015-11-12_WM_presentation.pdf) |
 | March 20, 2015 | LBMA Gold Price replaces the London gold fix, 10:30 and 15:00 | `Europe/London` | Verified. [LBMA](https://www.lbma.org.uk/prices-and-data/lbma-gold-price/lbma-gold-price) |
 | August 6, 2015 | Bank of England publishes decision, minutes and report together | `Europe/London` | Verified. The 12:00 time is from secondary sources. [BoE](https://www.bankofengland.co.uk/monetary-policy-summary-and-minutes/2015/mpc-august-2015) |
-| April 19, 2016 | Shanghai Gold Benchmark Price starts, auctions at 10:15 and 14:15 | `Asia/Shanghai` | Verified. [SGE](https://en.sge.com.cn/eng_news_News/537464) |
+| April 19, 2016 | Shanghai Gold Benchmark Price starts, auctions at 10:15 and 14:15 | `Asia/Shanghai` | Verified for the launch. [SGE](https://en.sge.com.cn/eng_news_News/537464). Open: `rules.csv` has `sge_gold_pm` at 15:00, so the afternoon time changed later or the two name different events |
 | July 1, 2016 | ECB reference rate publication moves from about 14:30 to about 16:00. The fixing stays at 14:15 | `Europe/Berlin` | Verified. [ECB](https://www.ecb.europa.eu/press/pr/date/2015/html/pr151207.ga.html) |
 | October 2018 | Nasdaq closing-cross cutoff and imbalance feed move from 15:50 to 15:55 | `America/New_York` | Partial, exact day not found. [Federal Register](https://www.govinfo.gov/content/pkg/FR-2019-03-18/html/2019-04945.htm) |
 | April 1, 2019 (planned) | NYSE closing imbalance publication moves from 15:45 to 15:50 | `America/New_York` | Partial, go-live day unconfirmed. [NYSE notice](https://www.nyse.com/publicdocs/nyse/markets/nyse/NYSE_MOC_LOC_Cutoff_Time_Change.pdf) |
@@ -261,13 +261,13 @@ FRED's [release dates](https://fred.stlouisfed.org/docs/api/fred/release_dates.h
 
 | Products | Rule found | Status |
 | --- | --- | --- |
-| ES, NQ, YM, RTY | Final settlement at the special opening quotation on the third Friday, trading ends at the cash open (08:30 Chicago). Quarterly | Verified in a 2020 filing |
+| ES, NQ, YM, RTY | Final settlement at the special opening quotation on the third Friday, trading ends at the cash open (08:30 Chicago). Quarterly | Partial. Reported from a 2020 filing whose identifier is not yet recorded |
 | 6B, 6E, 6J, 6S | Trading ends 09:16 Chicago on the second business day before the third Wednesday. Monthly serials for 6E, 6J and 6B from February 27, 2017 | Partial |
 | 6L | Trading ends on the last Brazilian central-bank business day of the prior month. Cash settled to PTAX. Monthly. The time moved from 14:00 to 09:15 Chicago from the October 2011 contract. Year-end dates deviate | Verified rule, partial time |
-| CL | Trading ends the third business day before the 25th of the prior month, adjusted when the 25th is not a business day. The rule and the specification page word this differently | Verified in 2012 and 2018 filings |
-| NG | Trading ends the third business day before the delivery month | Verified in a 2012 filing |
+| CL | Trading ends the third business day before the 25th of the prior month, adjusted when the 25th is not a business day. The rule and the specification page word this differently | Partial. Reported from 2012 and 2018 filings whose identifiers are not yet recorded |
+| NG | Trading ends the third business day before the delivery month | Partial. Reported from a 2012 filing whose identifier is not yet recorded |
 | GC, SI, PL | Trading ends the third-last business day of the delivery month. First notice on the last business day of the prior month is derived. Final-day times of 12:30 (GC) and 12:25 (SI) Chicago rest on secondary sources | Partial |
-| ZN | No trading in the last seven business days of the month. Final day ends 12:01 Chicago. Quarterly | Verified in a 2009 filing |
+| ZN | No trading in the last seven business days of the month. Final day ends 12:01 Chicago. Quarterly | Partial. Reported from a 2009 filing whose identifier is not yet recorded |
 
 Tick changes found: 6J halved June 22, 2015, 6E January 11, 2016 and 6S May 2, 2022. No 6B change was found. The other products showed the same tick wherever checked, which does not cover the whole period. Weekly options were added in stages (ES Wednesday 2016, Monday 2017, Tuesday and Thursday 2022, with similar steps for crude and gold in 2014–2024), so expiry-day counts differ by era.
 
@@ -290,4 +290,4 @@ Tick changes found: 6J halved June 22, 2015, 6E January 11, 2016 and 6S May 2, 2
 4. Sections D and E per group, starting with the venues in the group's row above that trade during liquid Globex hours.
 5. Unscheduled events last, as an exclusion and annotation table.
 
-Admit a product-period to the full-history build when A and B are complete for it, its boundary audit leaves no unexplained bars outside scheduled segments and it meets the [continuous ordinal requirement](plan.md#before-expanding-to-the-full-archive). A corrected edition repeats both checks before readmission, since it can shift later phases. Clocks from C–F can be added later as new editions without changing partitions.
+Admit a product-period to the full-history build when A and B are complete for it, its boundary audit leaves no unexplained bars outside scheduled segments and it meets the [continuous ordinal requirement](plan.md#before-expanding-to-the-full-archive). A corrected edition repeats both checks and must build successfully before readmission. If its scheduled count changed, recheck the next shard's ordinal origin. The planned regression covers a too-early close, its correction, the successful rebuild and the successor check. Clocks from C–F can be added later as new editions without changing partitions.
