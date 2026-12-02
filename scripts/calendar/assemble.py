@@ -329,6 +329,8 @@ for r in read(BASE / "contract-compare.csv"):  # written by contract_terms.py
     source = "cl-rule-2018" if root == "CL" else "contract-rules"
     note = NOTES[r["class"]]
     if (root, y, m) in terms.CME_LISTED:
+        if r["rule_last_trade"] != terms.CME_LISTED[(root, y, m)].isoformat():
+            sys.exit(f"{root} {r['delivery']}: rerun contract_terms.py, its output is stale")
         basis, source = "document", "cme-brl-calendar"
         note = "Date listed on CME's contract calendar, which differs from the month-end rule"
     rows.append(

@@ -24,7 +24,7 @@ Take every session boundary, event time, contract expiry and tick size from the 
 - The CSV files in `lib/strategy-core/src/strategy_core/reference/` are the source of truth. The database is a copy: never edit its rows.
 - To change a time, edit the CSV or its script in `scripts/calendar/`, name the document in `sources.csv`, run `uv run research calendar check` and the calendar tests, and after the merge run `uv run research calendar load` from the primary checkout.
 - A trade date is a clearing date and can hold several segments. A scheduled segment is not proof of bars.
-- Only `scheduled` occurrences may feed a countdown. Record `rc.edition()` with any dataset built from the calendar.
+- Only `scheduled` occurrences may feed a countdown. Record the edition with any dataset built from the calendar: `rc.edition()` from Python, or the one `edition` value used in every query from SQL.
 
 ## Research and storage
 

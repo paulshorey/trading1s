@@ -88,11 +88,11 @@ uv run research calendar events --event fomc_statement --start 2020-01-01 --end 
 uv run research calendar load                                    # store this edition in PostgreSQL
 ```
 
-`sessions` and `events` print JSON Lines. `check` exits with an error when it finds a problem. Without `--start` and `--end`, `check` and `load` cover every trade date in the files (June 7, 2010 to December 31, 2027).
+`sessions` and `events` print JSON Lines. `check` exits with an error when it finds a problem. Without `--start` and `--end`, `check` and `load` cover every trade date in the files (June 7, 2010 to December 31, 2027). Always load the full range into the shared database: an edition is stored once, and loading it again for a different range is refused. A range limits the stored sessions only; occurrences cover each event's whole range.
 
 ### From PostgreSQL
 
-`load` applies migration 0019 and writes one immutable edition to the `trading1s` database. The first edition was loaded on December 2, 2026. The files stay the source of truth: the tables are a copy for queries and the UI, and are never edited by hand.
+`load` applies any pending migrations (0019 creates the calendar tables) and writes one immutable edition to the `trading1s` database. The first edition was loaded on December 2, 2026. The files stay the source of truth: the tables are a copy for queries and the UI, and are never edited by hand.
 
 | Table | One row is | Columns to know |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ uv run research calendar load                                    # store this ed
 | `market.calendar_contract` | A delivery month | `delivery_month`, `symbol`, `last_trade_at`, `last_trade_local`, `first_notice`, `basis` |
 | `market.calendar_source` | A document | `source`, `url`, `retrieved`, `sha256` |
 
-Every table is keyed by `edition`. `opens_at`, `closes_at`, `occurs_at` and `last_trade_at` are instants (`timestamptz`). The `_local` columns are wall times in the row's `zone`. Pick one edition in every query, normally the latest:
+Every table is keyed by `edition`. `opens_at`, `closes_at`, `occurs_at` and `last_trade_at` are instants (`timestamptz`). The `_local` columns are wall times in the row's `zone`. Pick one edition in every query, normally the latest. For a dataset, read the edition once, use that value in every query and record it: a corrected edition reaches the database only when it is loaded after its merge, so `rc.edition()` from a checkout can differ from the latest stored one.
 
 ```sql
 -- Scheduled segments around Thanksgiving 2021.
@@ -126,8 +126,8 @@ WHERE o.edition = (SELECT edition FROM market.calendar_edition ORDER BY loaded_a
   AND o.occurs_at >= '2021-11-03 00:00+00' AND o.occurs_at < '2021-11-04 00:00+00'
 ORDER BY o.occurs_at, o.event;
 
--- The two model inputs for one event at one decision time: the previous occurrence of
--- any status and the next scheduled one.
+-- The occurrences behind the two model inputs for one event at one decision time: the
+-- previous occurrence of any status and the next scheduled one.
 SELECT (SELECT max(occurs_at) FROM market.calendar_occurrence
         WHERE edition = c.edition AND event = 'fomc_statement' AND occurs_at <= c.at) AS previous,
        (SELECT min(occurs_at) FROM market.calendar_occurrence
@@ -144,11 +144,11 @@ WHERE edition = (SELECT edition FROM market.calendar_edition ORDER BY loaded_at 
 ORDER BY last_trade_at LIMIT 3;
 ```
 
-The third query returns the unscheduled March 15, 2020 action as the previous statement and April 29 as the next scheduled one. A distance is only meaningful between the event's `covered_from` and `covered_through`.
+The third query returns the unscheduled March 15, 2020 action as the previous statement and April 29 as the next scheduled one. The query does not apply coverage: when the decision's local date in the event's zone falls outside `covered_from` to `covered_through`, both inputs are missing (as `rc.distances` returns them), even though the query still finds a neighbour.
 
 ### What to keep in mind
 
-- **Trade dates are clearing dates.** A session on a bank holiday belongs to the next clearing date, and a trade date can hold several segments. Join on `trade_date`, not on the calendar date of a bar.
+- **Trade dates are clearing dates.** A session on a bank holiday belongs to the next clearing date, and a trade date can hold several segments. To place a bar, match its start to a segment (`opens_at <= bar_start AND bar_start < closes_at`) and take that segment's `trade_date`, never the calendar date of the bar. Joining on `trade_date` alone matches every segment of the day.
 - **Scheduled is not observed.** A scheduled segment can have no bars (the nine holiday half-sessions of 2012 to 2014), and bars can be missing inside one on days the vendor marks degraded.
 - **Use `status` and `time_precision`.** Only `scheduled` rows may feed a countdown. `approx` marks a rule-based date, a nominal time or a date-level event such as an OPEC meeting.
 - **Check `evidence`.** Session rows say `document`, `observed`, or both. Recurring rules say `document`, `library` or `partial` in `event_rules.csv`.
@@ -156,7 +156,7 @@ The third query returns the unscheduled March 15, 2020 action as the previous st
 
 ### Changing the data
 
-1. Edit the CSV file, or the script in `scripts/calendar/` that writes it, and name the document in `sources.csv`.
+1. Edit the CSV file, or the script in `scripts/calendar/` that writes it and then rerun that script and every script after it through `assemble.py`, so the packaged CSV files change too. Name the document in `sources.csv`.
 2. Run `uv run research calendar check` and the tests in `lib/strategy-core/tests/test_reference_calendar.py`.
 3. Open a PR. After it merges, run `uv run research calendar load` from the primary checkout. It stores a new edition beside the earlier ones, which stay for datasets that recorded them.
 
