@@ -12,11 +12,13 @@ from strategy_core.native_pivots import RSI_FLOOR, NativePivots
 from strategy_core.native_windows import FRAMES
 
 from .decision_view import native_seconds, session_clock, verified_source
+from .periods import check_bar_dates
 from .session_pilot import digest
 
 
 def build_pivots(source: Path, destination: Path):
     manifest, table, parts, mappings = verified_source(source)
+    check_bar_dates(manifest["sessions"])
     product = table["product"]
     tick = (
         manifest["reference"]["tick_size_fixed"]

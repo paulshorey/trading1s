@@ -23,6 +23,7 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from functools import cache
 from importlib.metadata import version
 from importlib.resources import files
@@ -108,6 +109,21 @@ def clock(text: str) -> time:
 @cache
 def products() -> dict[str, dict]:
     return {row["product"]: row for row in rows("products.csv")}
+
+
+@cache
+def product_term(product: str, day: date):
+    """Effective term row and native DBN fixed-point tick for one clearing date."""
+    matches = [
+        row
+        for row in rows("product_terms.csv")
+        if row["product"] == product
+        and row["valid_from"] <= day.isoformat() <= row["valid_through"]
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one tick regime for {product} on {day}")
+    term = matches[0]
+    return term, int(Decimal(term["tick_size"]) * NS)
 
 
 def scopes(product: str) -> tuple[str, str]:
@@ -593,4 +609,20 @@ def problems(start: date = FIRST, end: date = LAST) -> list[str]:
         if row["last_observed"] and row["last_observed"] > row["last_trade"]:
             found.append(f"contracts: {key} traded after its last-trade date")
         source(row["source"], f"contracts {key}")
+    contract_by_month = {(r["product"], r["delivery_month"]): r for r in contracts()}
+    listings = set()
+    for row in rows("listings.csv"):
+        key = (row["product"], row["delivery_month"])
+        if key in listings or key not in contract_by_month:
+            found.append(f"listings: duplicate or unknown delivery {key}")
+        listings.add(key)
+        source(row["source"], f"listings {key}")
+        try:
+            listed = date.fromisoformat(row["listed"])
+            if listed.isoformat() != row["listed"] or (
+                key in contract_by_month and row["listed"] > contract_by_month[key]["last_trade"]
+            ):
+                raise ValueError
+        except ValueError:
+            found.append(f"listings: invalid listed date for {key}")
     return found

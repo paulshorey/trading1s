@@ -7,6 +7,7 @@ import collections
 import csv
 import hashlib
 import importlib.util
+import json
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -257,6 +258,17 @@ sources = [
         "Market-wide circuit breaker halts of March 2020",
     ],
 ]
+observations = Path(__file__).with_name("contract_observations.csv")
+sources.append(
+    [
+        "native-contract-identities",
+        "https://databento.com/docs/schemas/ohlcv",
+        "",
+        "2026-12-02",
+        hashlib.sha256(observations.read_bytes()).hexdigest(),
+        "Additional GLBX.MDP3 native contract identities through archive end; input lists source payload digests and UTC observation dates.",
+    ]
+)
 write(REF / "sources.csv", ["source", "url", "archive_url", "retrieved", "sha256", "note"], sources)
 
 # ---------------------------------------------------------------- product terms (ticks checked against the bars)
@@ -318,8 +330,28 @@ NOTES = {
     "none_past": "Listed by the product's month cycle; no bars in the archive",
     "none_future": "Listed by the product's month cycle; no bars by the end of the scan",
 }
+from strategy_core import reference_calendar as rc
+
+comparison = {(r["product"], r["delivery"]): r for r in read(BASE / "contract-compare.csv")}
+for observation in read(observations):
+    root, delivery_month = observation["product"], observation["delivery"]
+    key = (root, delivery_month)
+    if comparison.get(key, {}).get("first_bar_utc"):
+        sys.exit(f"Duplicate supplemental observation for {key}")
+    y, m = map(int, delivery_month.split("-"))
+    lt, tm = terms.last_trade(root, y, m)
+    if lt <= terms.HORIZON:
+        tm = terms.clamp(rc, root, lt, tm)
+    if date.fromisoformat(observation["last_bar_utc"]) > lt:
+        sys.exit(f"Supplemental observation after expiration: {key}")
+    comparison[key] = dict(
+        observation,
+        rule_last_trade=str(lt),
+        rule_time_ct=tm,
+        **{"class": "early" if str(lt) < "2026-11-30" else "open"},
+    )
 rows, expiry = [], []
-for r in read(BASE / "contract-compare.csv"):  # written by contract_terms.py
+for r in comparison.values():
     root = r["product"]
     y, m = map(int, r["delivery"].split("-"))
     clock = r["rule_time_ct"]
@@ -394,6 +426,20 @@ write(
     rows,
 )
 write(REF / "event_dates/contract_dates.csv", HEAD, sorted(expiry, key=lambda r: (r[1], r[0])))
+
+# The launch notice in the reviewed RTY source edition names these five expiries,
+# including contracts still silent at launch. This is documentary listing evidence.
+launch = json.loads(
+    (Path(__file__).resolve().parents[2] / "docs/project/editions/rty-launch.json").read_text()
+)
+write(
+    REF / "listings.csv",
+    ["product", "delivery_month", "listed", "source"],
+    [
+        ("RTY", v["delivery_month"][:7], v["listed"], "cme-rty-launch")
+        for v in launch["deliveries"].values()
+    ],
+)
 
 # ---------------------------------------------------------------- computed index and benchmark dates
 import pandas_market_calendars as mcal
@@ -609,7 +655,7 @@ U = [
         "End of the outage",
     ],
     [
-        "globex_halt",
+        "metals_halt",
         "2026-02-25",
         "12:00:02",
         CH,
@@ -618,7 +664,7 @@ U = [
         "bars",
         "Metals halted (press: 12:15); gold and silver silent from 12:00:02",
     ],
-    ["globex_resume", "2026-02-25", "13:45", CH, "unscheduled", "exact", "bars", "Metals reopened"],
+    ["metals_resume", "2026-02-25", "13:45", CH, "unscheduled", "exact", "bars", "Metals reopened"],
     [
         "us_circuit_breaker",
         "2020-03-09",
@@ -789,6 +835,8 @@ extra_types = [
         0,
         "End of an unscheduled Globex halt",
     ),
+    ("metals_halt", "market_halt", "CME Globex", CH, "metals", 0, "Start of a metals-only halt"),
+    ("metals_resume", "market_halt", "CME Globex", CH, "metals", 0, "End of a metals-only halt"),
     (
         "us_circuit_breaker",
         "market_halt",
@@ -870,6 +918,8 @@ HORIZON = {
     "us_circuit_breaker": ("2010-06-07", "2026-11-30"),
     "globex_halt": ("2010-06-07", "2026-08-30"),
     "globex_resume": ("2010-06-07", "2026-08-30"),
+    "metals_halt": ("2010-06-07", "2026-08-30"),
+    "metals_resume": ("2010-06-07", "2026-08-30"),
     "russell_reconstitution": ("2010-06-07", "2026-12-31"),
     "nasdaq100_reconstitution": ("2010-06-07", "2027-12-31"),
 }

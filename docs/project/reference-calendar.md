@@ -34,6 +34,7 @@ The source of truth is a set of CSV files in [`lib/strategy-core/src/strategy_co
 | `event_types.csv` | A named event | Category, venue, zone, products it applies to, whether it is scheduled, covered date range |
 | `event_rules.csv` | A recurring time for an event and era | Local time or an `open`/`close` anchor, zone, gating calendar, evidence |
 | `event_dates/*.csv` | A dated occurrence | Event, local date and time, zone, status, time precision |
+| `listings.csv` | A documented delivery listing | Product, delivery month, first listed trade date, source |
 | `contracts.csv` | A delivery month | Last trade date and local time, first notice, first and last observed bar date |
 | `sources.csv` | A document | URL, archive URL, retrieval date, SHA-256 where the file was saved |
 
@@ -102,6 +103,7 @@ uv run research calendar load                                    # store this ed
 | `market.calendar_session` | A scheduled segment | `trade_date`, `segment`, `opens_at`, `closes_at`, `open_local`, `close_local`, `zone`, `kind`, `evidence` |
 | `market.calendar_event` | An event type | `event`, `category`, `zone`, `scope`, `scheduled`, `covered_from`, `covered_through` |
 | `market.calendar_occurrence` | A resolved occurrence | `event`, `occurs_at`, `local_at`, `zone`, `status`, `time_precision`, `source` |
+| `market.calendar_listing` | A documented delivery listing | `delivery_month`, `listed`, `source` |
 | `market.calendar_contract` | A delivery month | `delivery_month`, `symbol`, `last_trade_at`, `last_trade_local`, `first_notice`, `basis` |
 | `market.calendar_source` | A document | `source`, `url`, `retrieved`, `sha256` |
 
@@ -156,13 +158,13 @@ The third query returns the unscheduled March 15, 2020 action as the previous st
 
 ### Changing the data
 
-1. Edit `products.csv` and `session_templates.csv` by hand. Every other file is written by the scripts in `scripts/calendar/`: `assemble.py` writes `sources.csv`, `contracts.csv`, `product_terms.csv`, `session_exceptions.csv` and `event_dates/`, and runs `build_events.py`, which writes `event_rules.csv` and `event_types.csv` before `assemble.py` finishes the latter. Change the script or its input rather than its output, so the next rebuild keeps the change; rerun it and every script after it through `assemble.py`, and check that every packaged file the change touches moved (an expiry is both a `contracts.csv` row and a `last_trade_*` occurrence). A new document gets a row in the `sources` list in `assemble.py`. `contract_terms.py` reads the packaged sessions to shorten an expiry on an early-close day, so a session change that can move an expiry needs three passes: `assemble.py`, then `contract_terms.py`, then `assemble.py` again.
+1. Edit `products.csv` and `session_templates.csv` by hand. Every other file is written by the scripts in `scripts/calendar/`: `assemble.py` writes `sources.csv`, `contracts.csv`, `listings.csv`, `product_terms.csv`, `session_exceptions.csv` and `event_dates/`, and runs `build_events.py`, which writes `event_rules.csv` and `event_types.csv` before `assemble.py` finishes the latter. Change the script or its input rather than its output, so the next rebuild keeps the change; rerun it and every script after it through `assemble.py`, and check that every packaged file the change touches moved (an expiry is both a `contracts.csv` row and a `last_trade_*` occurrence). A new document gets a row in the `sources` list in `assemble.py`. `contract_terms.py` reads the packaged sessions to shorten an expiry on an early-close day, so a session change that can move an expiry needs three passes: `assemble.py`, then `contract_terms.py`, then `assemble.py` again.
 2. Run `uv run research calendar check` and the tests in `lib/strategy-core/tests/test_reference_calendar.py`.
 3. Open a PR. After it merges, run `uv run research calendar load` from the primary checkout. It stores a new edition beside the earlier ones, which stay for datasets that recorded them.
 
 ## What is stored and how it was checked
 
-Evidence labels: **document** means an exchange or publisher document states it. **observed** means it was derived from the archive's one-second bars. **library** means it comes from the pinned calendar package. **partial** means a secondary source or an unverified period. Bar checks used data through August 30, 2026 UTC and never the reserved holdout.
+Evidence labels: **document** means an exchange or publisher document states it. **observed** means it was derived from the archive's one-second bars. **library** means it comes from the pinned calendar package. **partial** means a secondary source or an unverified period. Session, tick-grid and historical expiry checks used data through August 30, 2026 UTC. A later inventory checked native instrument identity and observation dates through the archive end. It used no price or volume in the reserved period and produced no model features, outcomes or trading results there.
 
 ### Sessions
 
@@ -191,7 +193,7 @@ Special settlement times on shortened days come from CME's holiday settlement no
 
 ### Contracts and ticks
 
-Last-trade dates and times are computed from each product's rule and business days. The files hold 2,252 delivery months: every month each product listed with a last trade from June 7, 2010 through December 31, 2027, plus later contracts that already trade. The month cycles were checked against every outright in the archive's symbol mappings. 2,185 of the months have bars. Where a last-trade day closed early, the time is the early close (NG on November 26, 2021). No contract has a bar after its computed last-trade time. For 1,585 the last bar falls on the last-trade day, and for crude oil and natural gas that holds for all 195 expired months each. Two business-day rules come from the bars: the Friday after Thanksgiving through 2012 and December 31, 2010 were not business days for NYMEX energy (CME Clearing Advisory 10-475 confirms the first), and the currency contracts skip Columbus Day. Two Brazilian real dates follow CME's contract calendar where it differs from the month-end rule: June 2027 ends on May 28, the Friday before US Memorial Day, and January 2028 on December 31, 2027. The expiry and first-notice series are complete through 2027. Later rows lie outside their covered range. The first observed bar is not a listing date: listing dates remain open.
+Last-trade dates and times are computed from each product's rule and business days. The files hold 2,259 delivery months: every month each product listed with a last trade from June 7, 2010 through December 31, 2027, plus later contracts that already trade. The month cycles were checked against every outright in the archive's symbol mappings. 2,213 of the months have bars. The supplemental inventory identified 28 additional traded deliveries, seven beyond the earlier month list. Where a last-trade day closed early, the time is the early close (NG on November 26, 2021). No contract has a bar after its computed last-trade time. In the original scan, for 1,585 the last bar falls on the last-trade day, and for crude oil and natural gas that holds for all 195 expired months each. Two business-day rules come from the bars: the Friday after Thanksgiving through 2012 and December 31, 2010 were not business days for NYMEX energy (CME Clearing Advisory 10-475 confirms the first), and the currency contracts skip Columbus Day. Two Brazilian real dates follow CME's contract calendar where it differs from the month-end rule: June 2027 ends on May 28, the Friday before US Memorial Day, and January 2028 on December 31, 2027. The expiry and first-notice series are complete through 2027. Later rows lie outside their covered range. The first observed bar is not a listing date: the five RTY launch listings have separate documentary evidence.
 
 Outright tick sizes were confirmed month by month from the share of traded volume on each price grid. The yen tick halved in June 2015, the euro in January 2016 and the franc in May 2022, as the filings say. No other product changed. Spread legs print on finer grids, so a price's own grid is not the outright tick.
 
@@ -211,7 +213,7 @@ Outright tick sizes were confirmed month by month from the share of traded volum
 | Contract expiry and first notice | 19 | Last trade per product and first notice for GC, SI, PL and ZN | Rule, checked against the bars |
 | Index event | 4 | Monthly option expiry, S&P and Nasdaq-100 rebalances, Russell reconstitution | Rules. Dates not individually sourced are approximate |
 | Positions report | 1 | CFTC Commitments of Traders, Friday 15:30 | Rule. Holiday and shutdown delays are not modelled |
-| Market halt | 3 | Unscheduled Globex halts and the March 2020 circuit breakers | Bars, an SEC filing and press reports |
+| Market halt | 5 | Exchange-wide and metals-only halts and resumptions, and the March 2020 circuit breakers | Bars, an SEC filing and press reports |
 
 About 19,000 dated rows are stored. Of the scheduled ones, 89% have a documented time and 11% carry `approx` (a rule-based date, a nominal time, or a date-level event).
 
@@ -220,12 +222,14 @@ About 19,000 dated rows are stored. Of the scheduled ones, 89% have a documented
 - **Recurring-event evidence.** 32 of 69 rules are marked partial. The largest are settlement windows before 2015 and 2020, pit hours after 2010, the London fixings before the auctions replaced them, and Shanghai futures hours, whose day-session open days come from the cash-equity calendar.
 - **Not collected.** Euro-area, UK, Japanese, Swiss, Brazilian and Chinese data releases. VIX settlement. Fed speeches. Treasury refunding announcements and Fed purchase schedules. Platts windows, gas bidweek, weather-model cycles. Exchange holidays for B3, SGE and LME beyond what the library calendars give.
 - **Missing pieces of collected series.** Two 2025 OPEC meetings. IEA reports before 2019. ISM and Conference Board dates for 2027. Treasury auctions after October 22, 2026. Notation-vote FOMC statements whose release time is not on the Fed's pages.
-- **Contract terms.** Listing dates, and source documents for each product's last-trade rule beyond crude oil. Price-limit regimes are not stored. Deliveries after 2027 list only contracts that traded by August 2026, so the expiry series are covered only through December 31, 2027.
+- **Contract terms.** Additional documentary listing dates, and source documents for each product's last-trade rule beyond crude oil. Price-limit regimes are not stored. Deliveries after 2027 list only contracts that traded by the November 2026 archive end, so the expiry series are covered only through December 31, 2027.
 - **Unscheduled halts.** Only halts seen as group-wide silence of 30 minutes or more are recorded. Limit-up and limit-down locks and short halts are not. The 2019 and 2025 outages are marked at the first product's last bar, so a few minutes of other products' trading follow the recorded halt.
 - **FOMC.** The press conferences after the unscheduled actions of March 3 and March 15, 2020 are not recorded: the Fed's pages give no start time.
 - **Columbus and Veterans Day 2018–2021.** No Globex schedule was archived. The bars show regular hours.
-- **Consumers.** The session builder, the dated JSON editions and `venue_clock` do not read this calendar yet. Wiring them is the next step, and it changes the fingerprints of sealed datasets.
+- **Consumers.** Native source shards, new feature-day clocks, and the GC calendar policy use the [calendar engine](calendar-engine.md). The original GC benchmark and the archived tick engine retain their historical inputs.
 
 ## Rebuilding
 
 The collection and derivation scripts are in [`scripts/calendar/`](../../scripts/calendar). They read collected CSVs and bar-scan outputs under `~/tmp_trading/calendar-build/` and archived documents under `~/tmp_trading/cme-research/dl/`, and write the reference files with `assemble.py`, which hashes each archived document into `sources.csv` and writes an empty hash when the document is missing. Both folders are outside git, so a full rebuild needs them or a fresh collection; without the second, recorded hashes are lost. Make corrections as described in [Changing the data](#changing-the-data).
+
+The supplemental contract inventory can be reproduced with `uv run python scripts/calendar/collect_listing_evidence.py NEW.csv`. Compare the result with `scripts/calendar/contract_observations.csv` before running the assembler. It checks each source hash and each added contract’s exact last print against expiry, and keeps only the UTC observation dates and source digest in the input file.

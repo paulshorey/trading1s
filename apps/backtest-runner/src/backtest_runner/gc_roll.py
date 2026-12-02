@@ -34,6 +34,13 @@ def front_table(
         eligible = []
         incomplete_candidate = False
         for part in by_day.get(previous, ()):
+            # A later first print on the same UTC date can create a retrospective
+            # empty partition. This delivery was not yet evidenced at the prior close.
+            if (
+                not part["volume"]
+                and part.get("unproven_before_ns", 0) >= sessions[previous]["intervals"][-1][1]
+            ):
+                continue
             delivery = part["delivery_month"]
             symbol = part["symbol"]
             iid = instrument_id(mappings, symbol, opening_day)
@@ -61,6 +68,8 @@ def front_table(
             ):
                 reason = "unmapped_prior_session"
                 incomplete_candidate = True
+            # Listing-time uncertainty masks dense price windows. A complete
+            # native source scan still observed every prior-session volume print.
             elif part["volume"] <= 0:
                 reason = "no_prior_observations"
             elif incumbent and delivery < incumbent:
@@ -87,7 +96,9 @@ def front_table(
             sessions[previous].get("date_status"),
         ):
             reason = "unverified_trade_date"
-        elif set(sessions[previous]["utc_conditions"].values()) != {"available"}:
+        elif sessions[previous].get("unknown_intervals") or set(
+            sessions[previous]["utc_conditions"].values()
+        ) != {"available"}:
             reason = "incomplete_prior_coverage"
         elif incomplete_candidate:
             reason = "incomplete_prior_mapping"

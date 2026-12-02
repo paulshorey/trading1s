@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 from strategy_core import bar_simulator, decision_structure
 from strategy_core import continuous_policy as policy
-from strategy_core.market import MINUTE, PRODUCTS, PX
+from strategy_core.market import MINUTE, PX
 
 from . import bar_simulation, gc_development
 from .databento_common import ROOT
@@ -21,8 +21,22 @@ def write_json(path, value):
     path.write_text(json.dumps(value, sort_keys=True, indent=2, allow_nan=False) + "\n")
 
 
-def prepare(year, root):
+def source_edition(year, root):
     edition = gc_development.annual_edition(year)
+    days = sorted(edition["sessions"])
+    path = root / "sources" / f"GC-{days[0]}_{days[-1]}" / "manifest.json"
+    if path.exists():
+        stored = json.loads(path.read_text())["reference"]
+        # The previous GC comparison predates the calendar extension. Retain its
+        # edition only when every dated GC fact and selection assumption matches.
+        original = "74844dfae599e31b49b4eb0a34b268c2ff55df6ab2a9894465a1df9ea0708322"
+        if stored == (edition | {"calendar_edition": original}):
+            return stored
+    return edition
+
+
+def prepare(year, root):
+    edition = source_edition(year, root)
     with tempfile.TemporaryDirectory() as temp:
         path = Path(temp) / "edition.json"
         write_json(path, edition)
@@ -32,7 +46,7 @@ def prepare(year, root):
 
 
 def annual_inputs(root, year):
-    edition = gc_development.annual_edition(year)
+    edition = source_edition(year, root)
     days = sorted(edition["sessions"])
     name = f"GC-{days[0]}_{days[-1]}"
     source = root / "sources" / name
@@ -53,8 +67,6 @@ def annual_inputs(root, year):
         or index["version"] != 1
     ):
         raise ValueError("Incompatible source, reference calendar or decision edition")
-    if edition["tick_size_fixed"] != PRODUCTS["GC"].tick_size:
-        raise ValueError("Execution tape reader needs support for this GC tick regime")
     return source, decisions, meta, front, parts, mappings, index, identity
 
 
@@ -131,7 +143,9 @@ def replay_year(inputs, settings, *, every_second=False):
         for p in portfolios.values():
             if p.position:
                 keys.add((p.position.order.symbol, p.position.order.delivery))
-        tapes = bar_simulation.day_tapes(source, parts, mappings, day, info, ends, keys, selected)
+        tapes = bar_simulation.day_tapes(
+            source, parts, mappings, day, info, ends, keys, selected, tick
+        )
         report = dict(
             day=day,
             selected=chosen,
