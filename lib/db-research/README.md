@@ -1,6 +1,6 @@
 # Research storage
 
-The native OHLCV training store uses the [structure publication and SQL guide](../../docs/project/structure-training.md). The stage tables and migrations described below originated in the MBP-1 implementation.
+The native OHLCV training store uses the [structure publication and SQL guide](../../docs/project/structure-training.md). The stage tables, workflows and commands below document the archived MBP-1 implementation.
 
 Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:

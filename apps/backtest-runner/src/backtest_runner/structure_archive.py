@@ -1,7 +1,9 @@
 """Sealed GC development-year structure matrices and validated training reads."""
 
 import json
+import re
 import tempfile
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -13,31 +15,98 @@ from .feature_archive import fingerprint
 from .gc_benchmark import GC_2021_DECISIONS, GC_2021_SEAL, GC_2021_SOURCE
 from .session_pilot import digest
 
+CODE_HASHES = ("core", "builder")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+GC_SYMBOL = re.compile(r"GC[FGHJKMNQUVXZ][0-9]{1,2}")
+DAY_COLUMNS = dict(
+    end_ns="i8",
+    slot_ordinal="i8",
+    instrument_id="i8",
+    observed="b1",
+    coverage_known="b1",
+    eligible="b1",
+    **{key: "f8" for key in structure.COLUMNS},
+)
 
-def contract():
+
+def format_contract():
     return dict(
         format="ohlcv-1s.gc-structure.v1",
         product="GC",
         period="2021",
         feature_dataset=GC_2021_SEAL,
         decisions=GC_2021_DECISIONS,
-        columns=list(structure.COLUMNS.items()),
+        columns=[list(item) for item in structure.COLUMNS.items()],
+    )
+
+
+def contract():
+    return dict(
+        **format_contract(),
         core=digest(Path(structure.__file__)),
         builder=digest(Path(__file__)),
     )
 
 
+def _is_sha256(value):
+    return isinstance(value, str) and SHA256.fullmatch(value) is not None
+
+
+def _iso_date(value):
+    try:
+        parsed = date.fromisoformat(value)
+    except (ValueError, TypeError):
+        return None
+    return parsed if parsed.isoformat() == value else None
+
+
+def _valid_day(day, entry):
+    parsed = _iso_date(day)
+    if (
+        parsed is None
+        or parsed.year != 2021
+        or not isinstance(entry, dict)
+        or entry.keys() != {"file", "rows", "sha256", "selected", "reason"}
+        or entry["file"] != day + ".npz"
+        or type(entry["rows"]) is not int
+        or not 0 < entry["rows"] < 2**31
+        or not _is_sha256(entry["sha256"])
+        or not isinstance(entry["reason"], str)
+        or not entry["reason"].strip()
+    ):
+        return False
+    selected = entry["selected"]
+    if selected is None:
+        return True
+    if not isinstance(selected, dict) or selected.keys() != {"symbol", "delivery", "instrument_id"}:
+        return False
+    delivery = _iso_date(selected["delivery"])
+    return (
+        delivery is not None
+        and delivery.day == 1
+        and isinstance(selected["symbol"], str)
+        and GC_SYMBOL.fullmatch(selected["symbol"]) is not None
+        and type(selected["instrument_id"]) is int
+        and 0 < selected["instrument_id"] < 2**32
+    )
+
+
 def open_dataset(path):
     bundle = json.loads(path.read_text())
+    if not isinstance(bundle, dict) or bundle.keys() != {"contract", "source", "days"}:
+        raise ValueError("Unsupported or modified structure dataset")
+    recorded, days = bundle["contract"], bundle["days"]
+    spec = format_contract()
     if (
         fingerprint(bundle) != path.stem
-        or bundle["contract"] != json.loads(json.dumps(contract()))
+        or not isinstance(recorded, dict)
+        or recorded.keys() != spec.keys() | set(CODE_HASHES)
+        or any(recorded[key] != value for key, value in spec.items())
+        or not all(_is_sha256(recorded[key]) for key in CODE_HASHES)
         or bundle["source"] != GC_2021_SOURCE
-        or len(bundle["days"]) != 252
-        or any(
-            not day.startswith("2021-") or entry["file"] != day + ".npz"
-            for day, entry in bundle["days"].items()
-        )
+        or not isinstance(days, dict)
+        or len(days) != 252
+        or any(not _valid_day(day, entry) for day, entry in days.items())
     ):
         raise ValueError("Unsupported or modified structure dataset")
     return bundle
@@ -48,7 +117,14 @@ def read_day(folder, entry):
     if digest(path) != entry["sha256"]:
         raise ValueError("Structure day checksum mismatch")
     with np.load(path, allow_pickle=False) as source:
-        return dict(source)
+        if source.files != list(DAY_COLUMNS):
+            raise ValueError("Structure day columns differ from the format")
+        data = dict(source)
+    for key, dtype in DAY_COLUMNS.items():
+        v = data[key]
+        if v.shape != (entry["rows"],) or v.dtype.newbyteorder("=") != np.dtype(dtype):
+            raise ValueError(f"Invalid structure day column {key}")
+    return data
 
 
 def publish(data_root, destination):
