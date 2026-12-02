@@ -45,6 +45,17 @@ def released(block):
     return date(int(m[3]), month, int(m[2]))
 
 
+def minutes_released(block):
+    """The release date written next to the minutes, not the statement's own."""
+    m = re.search(
+        r"Minutes[^()]{0,40}\(Released\s+([A-Z][a-z]+)\.?\s+(\d{1,2}),\s+(\d{4})", text(block)
+    )
+    if not m:
+        return None
+    month = next(v for k, v in MONTHS.items() if k.startswith(m[1][:3]))
+    return date(int(m[3]), month, int(m[2]))
+
+
 meetings = []  # (statement date, press?, minutes date, label, source, scheduled?)
 for year in range(2010, 2021):
     page = (SRC / f"fomchistorical{year}.htm").read_text(errors="replace")
@@ -59,7 +70,8 @@ for year in range(2010, 2021):
         day = datetime.strptime(stmt[1], "%Y%m%d").date()
         press = bool(re.search(r"Press Conference", part))
         scheduled = not re.search(r"unscheduled|Conference Call|notation vote", label, re.I)
-        meetings.append((day, press, released(part), label, HIST.format(year), scheduled))
+        minutes = released(part) if scheduled else minutes_released(part)
+        meetings.append((day, press, minutes, label, HIST.format(year), scheduled))
 page = (SRC / "fomccalendars.htm").read_text(errors="replace")
 for chunk in re.split(r'<div class="panel panel-default">', page)[1:]:
     head = re.search(r"(\d{4}) FOMC Meetings", chunk)
