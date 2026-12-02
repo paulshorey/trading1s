@@ -12,8 +12,9 @@ the pinned tzdata release. The CSV files in `reference/` are the source of truth
 - `contracts.csv`: listing, last-trade and notice dates per delivery month.
 - `sources.csv`: the documents the rows rest on.
 
-Scheduled times are treated as known in advance: a decision may read the time until the
-next scheduled occurrence. An unscheduled occurrence never supplies a countdown.
+Each event type reaches the model as two numbers: the time since its previous occurrence
+and the time until its next scheduled one. Nothing tracks when a schedule became public.
+An unscheduled occurrence never supplies a countdown.
 """
 
 import csv
@@ -370,18 +371,33 @@ def occurrences(event: str, start: date, end: date) -> tuple[Occurrence, ...]:
     )
 
 
-def distances(ends_ns: np.ndarray, event: str) -> tuple[np.ndarray, np.ndarray]:
-    """Seconds since the previous occurrence and until the next scheduled one.
-
-    Both are missing outside the event's covered range. The countdown skips unscheduled
-    occurrences, which were not known beforehand; the elapsed time includes them.
-    """
-    ends = np.asarray(ends_ns, dtype=np.int64)
+def _nearest(ends, earlier, later, inside):
+    """Seconds since the last instant in `earlier` and until the next one in `later`."""
     since = np.full(len(ends), np.nan)
     until = np.full(len(ends), np.nan)
+    if len(earlier):
+        index = np.searchsorted(earlier, ends, side="right") - 1
+        known = inside & (index >= 0)
+        since[known] = (ends[known] - earlier[index[known]]) / NS
+    if len(later):
+        index = np.searchsorted(later, ends, side="left")
+        known = inside & (index < len(later))
+        until[known] = (later[index[known]] - ends[known]) / NS
+    return since, until
+
+
+def distances(ends_ns: np.ndarray, event: str) -> tuple[np.ndarray, np.ndarray]:
+    """One event type as two model inputs: seconds since its previous occurrence and
+    seconds until its next scheduled one.
+
+    Only the nearest occurrence on each side is ever exposed. Both are missing outside the
+    event's covered range. The countdown skips unscheduled occurrences, which nobody could
+    have counted down to; the elapsed time includes them.
+    """
+    ends = np.asarray(ends_ns, dtype=np.int64)
     span = coverage(event)
     if span is None or not len(ends):
-        return since, until
+        return np.full(len(ends), np.nan), np.full(len(ends), np.nan)
     first = pd.Timestamp(int(ends.min()), tz="UTC").date() - 2 * DAY
     last = pd.Timestamp(int(ends.max()), tz="UTC").date() + 2 * DAY
     items = occurrences(event, max(span[0], first - 400 * DAY), min(span[1], last + 400 * DAY))
@@ -391,16 +407,43 @@ def distances(ends_ns: np.ndarray, event: str) -> tuple[np.ndarray, np.ndarray]:
     )
     lo = int(to_utc(datetime.combine(span[0], time()), "UTC").timestamp()) * NS
     hi = int(to_utc(datetime.combine(span[1] + DAY, time()), "UTC").timestamp()) * NS
-    inside = (ends >= lo) & (ends < hi)
-    if len(every):
-        index = np.searchsorted(every, ends, side="right") - 1
-        known = inside & (index >= 0)
-        since[known] = (ends[known] - every[index[known]]) / NS
-    if len(planned):
-        index = np.searchsorted(planned, ends, side="left")
-        known = inside & (index < len(planned))
-        until[known] = (planned[index[known]] - ends[known]) / NS
+    return _nearest(ends, every, planned, (ends >= lo) & (ends < hi))
+
+
+def category_distances(
+    ends_ns: np.ndarray, category: str, product: str
+) -> tuple[np.ndarray, np.ndarray]:
+    """The nearest occurrence on each side among a category's events for one product,
+    for example any central-bank decision or any macro release."""
+    ends = np.asarray(ends_ns, dtype=np.int64)
+    since = np.full(len(ends), np.nan)
+    until = np.full(len(ends), np.nan)
+    for event, kind in event_types().items():
+        if kind["category"] == category and applies(event, product):
+            one_since, one_until = distances(ends, event)
+            since, until = np.fmin(since, one_since), np.fmin(until, one_until)
     return since, until
+
+
+def session_distances(product: str, ends_ns: np.ndarray) -> dict[str, np.ndarray]:
+    """The product's own session as two event types, open and close: seconds since the
+    previous one and until the next one, whether the market is open or closed."""
+    ends = np.asarray(ends_ns, dtype=np.int64)
+    missing = np.full(len(ends), np.nan)
+    names = ("open_since", "open_until", "close_since", "close_until")
+    if not len(ends):
+        return dict.fromkeys(names, missing)
+    first = pd.Timestamp(int(ends.min()), tz="UTC").date() - 10 * DAY
+    last = pd.Timestamp(int(ends.max()), tz="UTC").date() + 10 * DAY
+    found = segments(product, first, last)
+    if not found:
+        return dict.fromkeys(names, missing)
+    opens = np.array([int(s.open.timestamp()) * NS for s in found], dtype=np.int64)
+    closes = np.array([int(s.close.timestamp()) * NS for s in found], dtype=np.int64)
+    inside = (ends >= opens[0]) & (ends <= closes[-1])
+    open_since, open_until = _nearest(ends, opens, opens, inside)
+    close_since, close_until = _nearest(ends, closes, closes, inside)
+    return dict(zip(names, (open_since, open_until, close_since, close_until), strict=True))
 
 
 @cache
