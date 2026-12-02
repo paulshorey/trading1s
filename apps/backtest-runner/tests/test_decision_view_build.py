@@ -327,3 +327,43 @@ def test_v5_joins_shards_with_checked_front_and_source(tmp_path, decision_source
         pair, prior_parts, mappings, edition=m["reference"], previous_mappings=bad_mapping
     )["sessions"][-1]
     assert row["selected"] is None and row["reason"] == "incomplete_prior_mapping"
+
+
+def test_simulator_requires_matching_decisions_but_no_outcome_files(
+    tmp_path, decision_source, monkeypatch
+):
+    from backtest_runner import bar_simulation as runner
+    from backtest_runner.feature_archive import build_features
+    from strategy_core.bar_simulator import Assumptions
+    from strategy_core.market import PRODUCTS
+
+    source, dates, manifest = decision_source
+    for part in manifest["partitions"]:
+        path = source / part["path"]
+        rows = np.load(path)
+        for field in ("open", "high", "low", "close"):
+            rows[field] *= PRODUCTS["GC"].tick_size
+        np.save(path, rows)
+        part["sha256"] = view.digest(path)
+    (source / "manifest.json").write_text(json.dumps(manifest))
+    published = tmp_path / "gc-history-v4" / "GC-2021"
+    published.parent.mkdir()
+    published.symlink_to(source, target_is_directory=True)
+    decisions = Path(view.build_view(source, tmp_path / "decision-views")["path"])
+    seal = Path(build_features([source], tmp_path / "delivery-features-v1")["dataset"])
+    monkeypatch.setattr(runner, "GC_2021_SEAL", seal.stem)
+    monkeypatch.setattr(runner, "GC_2021_DECISIONS", view.digest(decisions / "manifest.json"))
+    for path in decisions.glob("*.horizons.npy"):
+        path.unlink()
+    args = (
+        tmp_path,
+        tmp_path / "runs",
+        date.fromisoformat(dates[0]),
+        date.fromisoformat(dates[-1]),
+        Assumptions(),
+    )
+    result = runner.simulate(*args)
+    assert result["sessions"] == len(dates) and runner.simulate(*args, every_second=True) == result
+    (decisions / (dates[-1] + ".npz")).write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="Decision or feature source"):
+        runner.simulate(*args)
