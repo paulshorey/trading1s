@@ -48,6 +48,20 @@ WHERE dataset = 'bf0a94bf56369af70619ab675e4d7c39d360c0a98664445fee5db548ec43b89
 ORDER BY end_ns;
 ```
 
+To read the same fields directly from the verified daily file, use the archive reader.
+
+```python
+from pathlib import Path
+from backtest_runner.structure_archive import open_dataset, read_day
+
+root = Path("data/research/gc-structure")
+dataset = "bf0a94bf56369af70619ab675e4d7c39d360c0a98664445fee5db548ec43b896"
+manifest = root / dataset / (dataset + ".json")
+publication = open_dataset(manifest)
+day = read_day(manifest.parent, publication["days"]["2021-11-24"])
+print(day["end_ns"], day["middle_price_trend"], day["middle_trend_invalidated"])
+```
+
 ## Fixed policy comparison
 
 Use the [original GC simulator's](gc-bar-simulator.md) minute-end price rule, execution logic, single-contract risk, latency, bracket and base/doubled costs. Compare nine variants on identical observed eligible minute closes with known fast and slow normalized price changes, middle price trend and all three RSI agreement codes. A directional middle trend also requires available breach and latch states. The price control is rerun on this exact sample.
@@ -98,4 +112,4 @@ The extra price-structure requirements left the common sample at 108,452 eligibl
 
 Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `254fdf452ed1319821fcc10983608ef529c05a32ebd07cbaeccf26439c667d58` and the stress run is `9260d2a287ff7e1b7f97631edd93ff6ff443c35db503b522039dec2a96e3c198`.
 
-The reviewed release reads the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`. All 252 daily files match the current edition byte for byte. Both editions preserve their own builder identity.
+All four simulations above used the structure dataset in the artifact table. The reader also accepts the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`, whose 252 daily files match that dataset byte for byte. Each manifest records its own builder identity.
