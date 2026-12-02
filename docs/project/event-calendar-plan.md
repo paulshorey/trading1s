@@ -52,7 +52,7 @@ All are CME Group contracts traded on Globex. Session times are published in Chi
 | Item | Why it is needed | Granularity |
 | --- | --- | --- |
 | Daily open, close and maintenance break | Scheduled seconds, ordinals, time to close | Rule per product group and era |
-| Intraday scheduled halts | Scheduled closure versus silence | Rule per product group and era |
+| Intraday scheduled halts | Scheduled closure versus silence | Session segments in the edition or calendar resolver, per group and era. A rule alone adds only clocks, so the halt would count as open time |
 | Sunday open and Friday close | Week boundaries | Rule |
 | Holiday closures, early closes, halts and reopenings | Segments and trade-date assignment | Edition per holiday per product, from group-level evidence |
 | Trade-date labeling of holiday segments | Partition identity | Edition, with the June 19, 2026 change |
@@ -60,7 +60,7 @@ All are CME Group contracts traded on Globex. Session times are published in Chi
 | Former pit (floor) hours | Reference "main hours" for early years | Rule per product, ending when the pit closed |
 | Listing date, last trade day and time, first notice, first intent, delivery period | Eligibility, roll cutoffs, expiry-day early close | Contract-term record per delivery. Front selection reads the edition's `deliveries` entries, and `published.csv` carries clock timing only, so a versioned contract-term schema and loader come before section B collection |
 | Tick size and multiplier regimes | Tick floors, costs | Dated regime per product |
-| Price limits and circuit-breaker rules | Explains scheduled and triggered halts | Rule per product and era |
+| Price limits and circuit-breaker rules | Explains scheduled and triggered halts | Source-only annotation per product and era. `rules.csv` cannot hold thresholds or reference prices, so a limit-regime format comes before any model use |
 | Unscheduled halts and outages | Marks unknown seconds | Unscheduled event |
 
 ### Reference markets, benchmarks and releases by product
@@ -105,7 +105,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Expiry-day session differences (early last-trade time on the final day).
 - [ ] Tick size and multiplier regimes with effective dates.
 - [ ] Raw symbol aliases and one-digit year reuse, checked against DBN mappings.
-- [ ] Price-limit and circuit-breaker rule regimes.
+- [ ] Price-limit and circuit-breaker rule regimes, as source-only annotations until a limit-regime format exists.
 - [x] GC 2021 even months and February 2022 delivery cutoffs and eligibility buffer against clearing advisories. Their exact first-trade dates remain open.
 
 ### C. Fixed daily events on the product's own venue
