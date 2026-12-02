@@ -34,6 +34,13 @@ def front_table(
         eligible = []
         incomplete_candidate = False
         for part in by_day.get(previous, ()):
+            # A later first print on the same UTC date can create a retrospective
+            # empty partition. This delivery was not yet evidenced at the prior close.
+            if (
+                not part["volume"]
+                and part.get("unproven_before_ns", 0) >= sessions[previous]["intervals"][-1][1]
+            ):
+                continue
             delivery = part["delivery_month"]
             symbol = part["symbol"]
             iid = instrument_id(mappings, symbol, opening_day)

@@ -199,3 +199,43 @@ def test_listing_proof_also_covers_ineligible_observed_delivery():
         "date": "2010-06-06",
         "basis": "listed_by_first_observed_utc_date",
     }
+
+
+def test_future_first_print_cannot_veto_a_completed_front_decision():
+    prior, current = "2021-01-04", "2021-01-05"
+    sessions = {
+        prior: dict(
+            intervals=[[ns("2021-01-03T23:00Z"), ns("2021-01-04T22:00Z")]],
+            utc_conditions={"2021-01-03": "available", prior: "available"},
+        ),
+        current: dict(
+            intervals=[[ns("2021-01-04T23:00Z"), ns("2021-01-05T22:00Z")]],
+            utc_conditions={prior: "available", current: "available"},
+        ),
+    }
+    refs = {
+        s: dict(delivery_month=m, listed=prior, exclude_from="2021-01-25")
+        for s, m in (("GCG1", "2021-02-01"), ("GCJ1", "2021-04-01"))
+    }
+    mapping = {
+        s: [dict(start_date=date.fromisoformat(a), end_date=date(2021, 2, 1), symbol=i)]
+        for s, a, i in (("GCG1", "2021-01-03", "1"), ("GCJ1", prior, "2"))
+    }
+    parts = [
+        dict(
+            trade_date=prior,
+            delivery_month=ref["delivery_month"],
+            symbol=s,
+            volume=100 if s == "GCG1" else 0,
+        )
+        for s, ref in refs.items()
+    ]
+    edition = {"product": "GC", "deliveries": refs}
+
+    def choice(parts):
+        return front_table(sessions, parts, mapping, edition=edition)["sessions"][-1]
+
+    assert choice(parts)["reason"] == "incomplete_prior_mapping"
+    parts[-1]["unproven_before_ns"] = ns("2021-01-05T00:00Z")
+    assert choice(parts) == choice(parts[:1])
+    assert choice(parts)["selected"]["symbol"] == "GCG1"
