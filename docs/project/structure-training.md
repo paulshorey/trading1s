@@ -33,7 +33,7 @@ uv run research simulate-gc-2021 data/research/gc-structure-simulations --struct
 
 Set `structure_manifest` to the manifest path printed by the first command. Its filename stem is the dataset ID. The seal fingerprints the builder, feature definitions, source partitions' manifest, decision and feature datasets, dates, selection and daily file digests. Readers use the declared format, pinned inputs and ordered columns to check compatibility and retain the original code hashes as build provenance. Changes to the meaning or representation of a column require a new format version. The loader uses the project's `TRADING1S_DATABASE_URL`, requires database `trading1s`, and applies the additive structure migration when earlier migrations are current. Each day is a transaction. On every load, the loader checks the registered metadata and verifies SQL values against the sealed day file using binary COPY read-back in decision order. The training view exposes a dataset after all dates are verified. A confirmed database mismatch hides the dataset until the stored values are repaired and a retry verifies all dates. Pin the dataset ID when querying.
 
-The sealed annual files and manifest totaled 396,139,714 bytes. In a fresh PostgreSQL 18 rehearsal, loading and reading back all values took 139 seconds. The second table and its index occupied 3,840,598,016 bytes, about 181 bytes per scheduled decision. These sizes exclude source bars, the original indicator archive, WAL and backups.
+The sealed annual files and manifest totaled 396,139,714 bytes. In fresh PostgreSQL 18 rehearsals, loading and reading back all values took 139–235 seconds with other local work running. A second full verification took 70 seconds. The second table and its index occupied about 3.84 GB, or 181 bytes per scheduled decision. These sizes exclude source bars, the original indicator archive, WAL and backups.
 
 ```sql
 SELECT end_ns, symbol, middle_price_trend, middle_agree_rsi_fast,
@@ -41,7 +41,7 @@ SELECT end_ns, symbol, middle_price_trend, middle_agree_rsi_fast,
        middle_opposing_breach, middle_trend_invalidated,
        middle_support_distance_atr, middle_rsi_change_points
 FROM research.structure_training
-WHERE dataset = '61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a'
+WHERE dataset = 'bf0a94bf56369af70619ab675e4d7c39d360c0a98664445fee5db548ec43b896'
   AND trade_date = DATE '2021-11-24' AND eligible
 ORDER BY end_ns;
 ```
@@ -74,9 +74,9 @@ The annual development dataset contains 21,264,300 decisions. An independent fil
 
 | Artifact | Content ID |
 | --- | --- |
-| Structure dataset | `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a` |
-| Base-cost simulation | `e0c7b7d852c82f3d007d188862d588fb14812e12f08674c163c01cf1ab752a13` |
-| Doubled-cost simulation | `de071a0efae8ccde29440ee7ede0416800eacfc424e5de0b2dceca898246c22d` |
+| Structure dataset | `bf0a94bf56369af70619ab675e4d7c39d360c0a98664445fee5db548ec43b896` |
+| Base-cost simulation | `676922105a8bfd740dd35421436b8fb0e1b45cbc93e296bb285b553f1ddbccf0` |
+| Doubled-cost simulation | `2e25051a82df6044fa0da7cc41e6f57b6d84d2d222662f07bfa1652c425fec82` |
 
 The price control produced 22,236 qualifying minute signals and unanimity produced 891. Position state and execution reduced those to the trade counts above. Across all variants, a separate replay processing every scheduled second reproduced both annual summaries, all daily results and all 110,096 base and stress trades byte for byte. An independent ledger audit reconstructed the common eligible minutes and all signed filter decisions, then checked each executed trade’s direction, selected delivery and entry latency. All portfolios ended flat, with zero ambiguous exits or trades interrupted by unknown coverage.
 
@@ -94,4 +94,6 @@ The extra price-structure requirements left the common sample at 108,452 eligibl
 | All three price trends | 1,976 | −950 | −50,350 | −25.48 | 50,675 | −102,390 |
 | All three price and RSI trends | 231 | −1,520 | −7,295 | −31.58 | 7,645 | −13,230 |
 
-Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `753afb0ee6a819b09634fab2698ffbfeb3e2fb8005a930d11c41e1ad5896c869` and the stress run is `1fc2e45f87604805e47594a5ef1465460a06de8e189cdd1bd2ceb4c3bcae5ebe`.
+Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `254fdf452ed1319821fcc10983608ef529c05a32ebd07cbaeccf26439c667d58` and the stress run is `9260d2a287ff7e1b7f97631edd93ff6ff443c35db503b522039dec2a96e3c198`.
+
+The reviewed release reads the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`. All 252 daily files match the current edition byte for byte. Both editions preserve their own builder identity.
