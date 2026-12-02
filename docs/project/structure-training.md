@@ -18,6 +18,8 @@ The prefixes `fast`, `middle` and `slow` denote 1m@1s, 10m@10s and 1h@1m. The un
 
 All 33 columns are missing on an ineligible decision. Files use NaN and PostgreSQL uses NULL. The view also carries observed-print and coverage flags, the scheduled ordinal, UTC nanosecond end time, dated instrument ID and the selected delivery. The nine agreement columns are deterministic combinations of six trend columns. Training experiments should record the exact column subset and common eligibility mask. Keep labels in a separate dataset. When attaching event clocks, match the product and decision timestamp, retain the calendar edition and require that the notice was available at the decision. Compare event and event-free variants on the same eligible rows.
 
+On the 116,343 GC 2021 minute closes that had an observed print and eligible source windows, RSI change was available on 115,346 fast, 116,324 middle and 116,099 slow closes. Signed pivot distance was available on 66,535 fast, 73,184 middle and 77,701 slow closes. Distance requires a directional price trend and a supporting pivot. A distance of zero means the close touched the pivot. Preserve NULL for an unavailable distance. Filtering out every NULL distance changes the population even in experiments that only need RSI change.
+
 A future fourth timeframe needs a new dataset edition with an explicit window and step, ordinal/phase and warm-up tests, separate feature names and a new numbered migration. Compare its incremental effect on matching decisions while retaining the original three-frame control. Before extending across years, carry the RSI history and invalidation state with the delivery checkpoint or require fresh pivot confirmations after a declared reset.
 
 ## Build, load and query
