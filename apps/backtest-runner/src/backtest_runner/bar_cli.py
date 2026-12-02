@@ -9,7 +9,7 @@ from urllib.parse import urlparse
 from databento import BentoError
 
 from .bar_archive import contract_day, jobs
-from .databento_common import DAY_NS, to_ns
+from .databento_common import DAY_NS, ROOT, to_ns
 from .json_server import JsonHandler, serve_json
 
 
@@ -69,6 +69,16 @@ def main() -> None:
     features.add_argument("output", type=Path)
     features.add_argument("sources", type=Path, nargs="+")
     features.add_argument("--through", type=date.fromisoformat)
+    simulation = sub.add_parser(
+        "simulate-gc-2021",
+        help="Replay the fixed price, RSI and volume policies on verified GC bars",
+    )
+    simulation.add_argument("output", type=Path)
+    simulation.add_argument("--data-root", type=Path, default=ROOT / "data/research")
+    simulation.add_argument("--start", type=date.fromisoformat, default=date(2021, 1, 1))
+    simulation.add_argument("--end", type=date.fromisoformat, default=date(2021, 12, 31))
+    simulation.add_argument("--slippage-ticks", type=int, default=1, help="Adverse ticks per fill")
+    simulation.add_argument("--fee-cents", type=int, default=250, help="Assumed USD cents per fill")
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -84,7 +94,19 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
-        if args.command == "session-edition":
+        if args.command == "simulate-gc-2021":
+            from strategy_core.bar_simulator import Assumptions
+
+            from .bar_simulation import simulate
+
+            result = simulate(
+                args.data_root,
+                args.output,
+                args.start,
+                args.end,
+                Assumptions(slippage_ticks=args.slippage_ticks, fee_cents=args.fee_cents),
+            )
+        elif args.command == "session-edition":
             from .session_pilot import build_edition
 
             result = build_edition(args.edition, args.output)

@@ -45,6 +45,8 @@ Get approval for the periods in the [roadmap](roadmap.md) and implement them in 
 
 ## 5. Execution and policy experiments
 
+The [first GC 2021 bar simulator](gc-bar-simulator.md) implements the fixed price, RSI and relative-volume comparison with a single contract per policy. The probability policy, calibrated cost model and broader experiments remain ahead.
+
 Replace quote-arrival fills, queue assumptions and measured-spread floors throughout `execution`, `targets`, `dataset`, `yardstick` and `policy`. A signal at bar close may first act on a later eligible observed bar under an explicit latency assumption. Model fees, spread/slippage in ticks and stress multipliers per product. Specify gap-through-stop fills, limit touch versus trade-through, unfilled orders, and simultaneous stop/target hits. Use conservative ordering and report ambiguous counts plus outcome bounds. An OHLC range cannot establish a fill or the order of excursions.
 
 Compare a frozen probability policy and simple trend baseline with equal risk and one portfolio. Switch the higher-timeframe trend filter, entry timing, volume and RSI confirmation, and break-even stop independently. Predeclare the favorable excursion that arms the break-even stop in slow ATR units and apply the modification only after that observation. Include fixed-stop control, intraday versus overnight holding, session exits and roll handling. Record costs and switches with every run.
