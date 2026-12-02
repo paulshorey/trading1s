@@ -7,9 +7,9 @@ This plan lists the dated times and events the backtest needs for each of the 15
 Bars carry UTC timestamps. A market's schedule is fixed in its own wall-clock time, so the UTC instant of the same event moves when that market changes its clocks. Each record therefore keeps the local time and the zone, and the UTC instant is derived.
 
 - **Rule**: event, venue, IANA zone, local time, effective start and end dates, source. This is the existing [`rules.csv`](../../lib/strategy-core/src/strategy_core/schedules/rules.csv) format. A change of hours ends one rule and starts another.
-- **Dated occurrence**: event, local date and time, source and `known_at`, the earliest verified time the schedule was public. This is the existing [`published.csv`](../../lib/strategy-core/src/strategy_core/schedules/published.csv) format. A reschedule adds a row with its own `known_at`. The earlier row stays.
-- **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end and the first public notice. A decision can use it only after that notice. It never supplies a countdown.
-- **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format.
+- **Dated occurrence**: event, local date and time, source and `known_at`, the earliest verified time the schedule was public. This is the existing [`published.csv`](../../lib/strategy-core/src/strategy_core/schedules/published.csv) format. A reschedule or cancellation must retire the earlier row from the notice's `known_at` while keeping it visible before then. The format has no occurrence identifier or supersede and cancel field yet, and `venue_clock` uses every row, so a design for those fields comes before any reschedule is recorded. Its tests replay decisions before and after the notice, at the abandoned time and after a cancellation.
+- **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end and the first public notice. A decision can use it only after that notice. It never supplies a countdown. Keep it in its own timed record, outside the session edition.
+- **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format. Its single `known_at` must precede every segment open, and the feature archive uses it for the countdown to the close. A schedule amendment announced in advance becomes a new edition visible only from its notice. Cutting a surprise halt into an edition would give earlier decisions a countdown to that halt.
 
 Rules for every record:
 
@@ -39,9 +39,9 @@ The US and Europe change on different Sundays. For two or three weeks in March a
 | --- | --- | --- |
 | Globex open and close rule | 2016–2027, from the calendar library | 2010–2015. The library holds one undated regular-hours regime per CME calendar, so earlier hours need exchange notices |
 | Session editions | GC July 2010 and all of 2021 with five Monday holidays and Thanksgiving. GC before September 21, 2015 uses the 16:15 Chicago close. Bounded fixtures for CL, RTY, ZN and GC January 3, 2022 | Every other product-period |
-| Venue clocks | NYSE and Tokyo sessions 2016–2027. Metals detail (COMEX, London, LME, Shanghai, Osaka) from November 2025 | Energy, FX and rates profiles. Metals and equity detail before November 2025 |
+| Venue clocks | NYSE open and close and Tokyo sessions 2016–2027, with the November 5, 2024 Tokyo close change. NYSE closing imbalance and metals detail (COMEX, London, LME, Shanghai) from November 2025. Osaka and WMR from January 2026 | Energy, FX and rates profiles. Nasdaq. NYSE imbalance and metals detail before November 2025. Osaka and WMR before 2026 |
 | Published releases | 44 US, euro area, UK and China event series, November 10, 2025 to December 31, 2026 | 2010 to October 2025 with historical `known_at`. Only the 2021 FOMC statement schedule is in the feature archive |
-| Contract terms | GC 2021 even months and February 2022. RTY launch quarter | Listing, first notice, last trade, tick and multiplier regimes for all other deliveries |
+| Contract terms | GC 2021 even months and February 2022: delivery cutoffs and the eligibility buffer, checked against clearing advisories. Listing is evidenced only by prior prints. RTY launch quarter | Exact first-trade dates for every delivery, including those. Listing, first notice, last trade, tick and multiplier regimes for all other deliveries |
 
 ## What to gather for each product
 
@@ -94,7 +94,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Holiday schedule for every US holiday in every year, 2010–2026: New Year, Martin Luther King Jr. Day, Presidents Day, Good Friday, Memorial Day, Juneteenth (from 2022), Independence Day, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas, New Year's Eve. One edition entry per product group, because groups differ on the same holiday.
 - [ ] Good Friday treated separately. Hours vary by group and by whether the payrolls report falls on that day.
 - [ ] Trade-date assignment for every holiday segment, and the June 19, 2026 labeling change.
-- [ ] Unscheduled closures and late opens (section F) applied to the affected editions.
+- [ ] Unscheduled closures and late opens (section F) recorded as timed events for the affected dates, leaving the editions' announced schedules unchanged. Closures announced in advance, such as days of mourning, get a new edition visible from the notice.
 - [x] GC regular close before and after September 21, 2015. GC July 2010 and 2021 holidays.
 - [x] RTY launch sessions, July 10–11, 2017.
 
@@ -106,7 +106,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Tick size and multiplier regimes with effective dates.
 - [ ] Raw symbol aliases and one-digit year reuse, checked against DBN mappings.
 - [ ] Price-limit and circuit-breaker rule regimes.
-- [x] GC 2021 even months and February 2022 against clearing advisories.
+- [x] GC 2021 even months and February 2022 delivery cutoffs and eligibility buffer against clearing advisories. Their exact first-trade dates remain open.
 
 ### C. Fixed daily events on the product's own venue
 
@@ -117,9 +117,10 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 
 ### D. Reference market sessions
 
-- [ ] NYSE and Nasdaq before 2016: regular hours, early closes, closures, auction and imbalance times.
+- [ ] NYSE regular hours, early closes and closures before 2016, and its closing-imbalance time before November 2025.
+- [ ] Nasdaq for the whole period: regular hours, early closes, closures, closing-cross and imbalance times.
 - [ ] Frankfurt (Xetra, Eurex), London (LSE, LME, ICE), Zurich (SIX) sessions and holidays, 2010–2026.
-- [ ] Tokyo and Osaka before 2016, including lunch-break and closing-time changes and the 2020 metals transfer.
+- [ ] Tokyo before 2016 and Osaka before 2026, including lunch-break and closing-time changes and the 2020 metals transfer.
 - [ ] Shanghai SGE and SHFE before November 2025, including the start of night sessions and holiday closures of the night session.
 - [ ] Hong Kong and Shanghai cash equities.
 - [ ] B3 hours and Brazilian holidays.
@@ -139,7 +140,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 ### F. Scheduled releases and unscheduled events
 
 - [ ] Shared US set, 2010 to October 2025: scheduled local date and time, `known_at`, reschedules. Include the release-time changes of each series.
-- [ ] Government shutdown postponements, recorded as reschedules.
+- [ ] Government shutdown postponements and cancellations, recorded as reschedules once the supersede and cancel fields exist.
 - [ ] FOMC: statement, projections, press conference and minutes for every meeting, plus unscheduled actions.
 - [ ] ECB, BoE, BoJ, SNB and Copom decision dates and times, with changes of time.
 - [ ] Energy: EIA petroleum and storage reports with holiday shifts, API, Baker Hughes, OPEC meetings.
@@ -150,15 +151,15 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 ### Validation
 
 - [ ] Every rule resolves to UTC for each date in its range with the pinned tzdata, including both transition weekends for each zone pair.
-- [ ] Each proposed session edition is compared with observed bars using `audit-activity`. Bars outside scheduled segments and silent scheduled segments are listed and explained or left open.
-- [ ] Volume peaks at the recorded settlement and fix times in a sample month from each regime. A peak one hour off signals a zone or regime error.
+- [ ] Each proposed session edition is compared with observed bars using `audit-activity`. Silent scheduled segments are listed and explained or left open. Bars outside scheduled segments must be explained, because the partition builder rejects them, and the period stays pending until they are.
+- [ ] As a diagnostic, volume in a liquid contract peaks at the recorded settlement and fix times in a sample month from each regime. A peak one hour off suggests a zone or regime error. A quiet contract may show no peak.
 - [ ] Each contract's last observed bar falls on or before its recorded last trade time.
-- [ ] No occurrence has `known_at` after its scheduled time unless it is recorded as unscheduled.
+- [ ] No decision before an occurrence's `known_at` sees it. An occurrence whose source was published after its scheduled time stays a scheduled occurrence with a coverage gap, as the January 9, 2026 payrolls row does.
 - [ ] A changed rule, source file or tzdata version produces a new edition digest.
 
 ## Regime changes found so far
 
-These came from a first source check on December 1, 2026. Each is a lead for a dated rule, and none is in `rules.csv` yet. "Partial" means the date or time rests on a secondary source or a detail is unconfirmed.
+These came from a first source check on December 1, 2026. Each is a lead for a dated rule. Apart from the November 5, 2024 Tokyo close, none is in `rules.csv` yet. "Partial" means the date or time rests on a secondary source or a detail is unconfirmed.
 
 ### CME Group sessions, settlement and limits
 
@@ -166,11 +167,11 @@ CME publishes in Chicago time. NYMEX and COMEX documents use New York time. Date
 
 | Effective | Products | Change | Status and source |
 | --- | --- | --- | --- |
-| July 2010 (start of archive) | CL, NG, GC, SI, PL | Globex 18:00–17:15 New York, Sunday to Friday, 45-minute break | Verified from archived specification pages |
-| July 2010 | 6B, 6E, 6J, 6L, 6S | Globex 17:00–16:00 Chicago | Verified from archived specification pages |
-| July 2010 | ZN | Globex 17:30–16:00 Chicago | Verified from archived specification pages |
-| July 2010 | ES, NQ, YM | Globex 17:00–15:15 and 15:30–16:30 Chicago, closed 16:30–17:00 | Verified from archived specification pages |
-| July 2010 | Pit hours | CL, NG 09:00–14:30 New York. GC 08:20–13:30, SI 08:25–13:25, PL 08:20–13:05 New York. ZN and FX 07:20–14:00 Chicago. S&P 08:30–15:15 Chicago | Verified for July 2010. Changes to 2015 unchecked |
+| July 2010 | CL, NG, GC, SI, PL | Globex 18:00–17:15 New York, Sunday to Friday, 45-minute break | Partial. Archived specification pages show this in July 2010. The captures are not yet linked and June 6–30, 2010 is unconfirmed |
+| July 2010 | 6B, 6E, 6J, 6L, 6S | Globex 17:00–16:00 Chicago | Partial, as above |
+| July 2010 | ZN | Globex 17:30–16:00 Chicago | Partial, as above |
+| July 2010 | ES, NQ, YM | Globex 17:00–15:15 and 15:30–16:30 Chicago, closed 16:30–17:00 | Partial, as above |
+| July 2010 | Pit hours | CL, NG 09:00–14:30 New York. GC 08:20–13:30, SI 08:25–13:25, PL 08:20–13:05 New York. ZN and FX 07:20–14:00 Chicago. S&P 08:30–15:15 Chicago | Partial, as above. Changes to 2015 unchecked |
 | June 20, 2011 | 6L | Daily settlement tied to 16:00 São Paulo (window 15:59:30–16:00:00). It was 14:00 Chicago before. While Brazil kept summer time this fell at 12:00, 13:00 or 14:00 Chicago | Verified. [Rulebook](https://www.cmegroup.com/rulebook/files/S_5801.pdf), [SER 7762](https://www.cmegroup.com/notices/ser/2016/10/SER-7762.pdf) |
 | October 3, 2011 | ZN | Globex open moves from 17:30 to 17:00 Chicago | Verified. [CME advisory](https://www.cmegroup.com/tools-information/lookups/advisories/electronic-trading/20110919.html) |
 | November 19, 2012 | ES, NQ, YM | Trading day ends 16:15 Chicago (was 15:15), halt 15:15–15:30, closed 16:15–17:00. Confirm which trade date the earlier 15:30–16:30 segment carried. Price limits anchored to a 14:59:30–15:00:00 reference, 5% overnight | Verified. [Clearing advisory 12-423](https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-423.html), [SER 6466](https://www.cmegroup.com/rulebook/files/ser-6466_modification_of_cme_and_cbot_equity_index_price_limit_methodology_20121114.pdf) |
@@ -189,7 +190,7 @@ Unscheduled closures and halts found, to be recorded as events:
 | Date | Products | What happened | Status |
 | --- | --- | --- | --- |
 | February 13, 2012 | Crude complex | Halted about 14:00–15:15 New York | Press report |
-| October 29–30, 2012 | Equity index, rates | Hurricane Sandy. Equity index closed 08:15 Chicago both days. Rates closed 11:00 on October 29. Both reopened 17:00 on October 29. Globex energy and metals stayed open | Verified. [Advisory 12-464](https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-464.html) |
+| October 29–30, 2012 | Equity index, rates | Hurricane Sandy. Equity index closed 08:15 Chicago on both days, with an overnight session from 17:00 on October 29. Rates closed 11:00 on October 29, reopened 17:00 and stayed open on October 30. Globex energy and metals stayed open | Verified. [Advisory 12-464](https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-464.html) |
 | August 24, 2014 | All | Sunday open delayed from 17:00 to 21:00 Chicago | Press report |
 | December 5, 2018 | Equity index, rates | Day of mourning. Equity index closed 08:30 Chicago. Rates closed from the December 4 close. Both reopened 17:00 | Verified. [SER 8289](https://www.cmegroup.com/notices/ser/2018/12/SER-8289.pdf) |
 | February 26, 2019 | All | Globex halted 18:39–21:45 Chicago | Press report |
@@ -289,4 +290,4 @@ Tick changes found: 6J halved June 22, 2015, 6E January 11, 2016 and 6S May 2, 2
 4. Sections D and E per group, starting with the venues in the group's row above that trade during liquid Globex hours.
 5. Unscheduled events last, as an exclusion and annotation table.
 
-Admit a product-period to the full-history build when A and B are complete for it. Clocks from C–F can be added later as new editions without changing partitions.
+Admit a product-period to the full-history build when A and B are complete for it, its boundary audit leaves no unexplained bars outside scheduled segments and it meets the [continuous ordinal requirement](plan.md#before-expanding-to-the-full-archive). A corrected edition repeats both checks before readmission, since it can shift later phases. Clocks from C–F can be added later as new editions without changing partitions.
