@@ -302,6 +302,7 @@ write(
 )
 
 # ---------------------------------------------------------------- contracts
+EARLY_CLOSE = {("NG", "2010-11-26"): "12:45", ("NG", "2021-11-26"): "12:45"}
 rows, expiry = [], []
 for r in read(BASE / "contract-compare.csv"):
     root = r["product"]
@@ -309,6 +310,8 @@ for r in read(BASE / "contract-compare.csv"):
     clock = r["rule_time_ct"]
     if root == "6L" and (y, m) < (2011, 10):
         clock = "14:00"
+    if (root, r["rule_last_trade"]) in EARLY_CLOSE:  # trading ends with the shortened session
+        clock = EARLY_CLOSE[(root, r["rule_last_trade"])]
     fn = terms.first_notice(root, y, m)
     seen = r["class"] in ("match", "same_day")
     basis = "rule+observed" if seen else "rule"
@@ -374,6 +377,9 @@ for root, y, m in [
     ("6L", 2027, 1),
     ("PL", 2010, 9),
     ("PL", 2023, 6),
+    *[("6S", y, m) for y, m in ((2027, 6), (2027, 9), (2027, 12), (2028, 3))],
+    *[("NQ", 2027, 9)],
+    *[("NQ", y, m) for y in (2028, 2029) for m in (3, 6, 9, 12) if (y, m) <= (2029, 9)],
 ]:
     lt, clock = terms.last_trade(root, y, m)
     if root == "6L" and (y, m) < (2011, 10):

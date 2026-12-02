@@ -146,7 +146,21 @@ for day, press, minutes, label, source, scheduled in sorted(set(meetings)):
     )
     if press and pc:
         rows.append(["fomc_press", day, pc, "America/New_York", "scheduled", "exact", src, label])
-    if minutes:
+    if minutes == date(2013, 4, 10):  # distributed early, so released at 09:00
+        rows.append(
+            [
+                "fomc_minutes",
+                minutes,
+                "09:00",
+                "America/New_York",
+                "scheduled",
+                "exact",
+                "https://www.federalreserve.gov/newsevents/pressreleases/monetary20130410a.htm",
+                f"Minutes of {label}. Released at 09:00 instead of the scheduled 14:00 "
+                "after an early distribution",
+            ]
+        )
+    elif minutes:
         rows.append(
             [
                 "fomc_minutes",

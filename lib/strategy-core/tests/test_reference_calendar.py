@@ -185,6 +185,8 @@ def test_dated_series_keep_their_published_local_times():
     assert set(t[-5:] for t in times("fomc_statement", 2016)) == {"14:00"}
     # The October 2013 jobs report came out late, after the government shutdown.
     assert "10-22 08:30" in times("us_employment", 2013)
+    # The March 2013 minutes went out at 09:00 after an early distribution.
+    assert "04-10 09:00" in times("fomc_minutes", 2013)
     assert len(times("us_employment", 2019)) == 12
 
 
@@ -257,6 +259,19 @@ def test_every_contract_stopped_trading_by_its_computed_last_trade():
     # A listed month with no bars still expires: July 2010 counts down to 6LQ0, not 6LU0.
     july = np.array([ns(2010, 7, 15, 15)])
     assert rc.distances(july, "last_trade_6l")[1][0] == (ns(2010, 7, 30, 19) - july[0]) / rc.NS
+    # A quarter listed but not yet traded by the end of the scan is still in the series.
+    july_2027 = np.array([ns(2027, 7, 15, 15)])
+    assert (
+        rc.distances(july_2027, "last_trade_nq")[1][0]
+        == (ns(2027, 9, 17, 13, 30) - july_2027[0]) / rc.NS
+    )
+    # No last-trade instant falls after its session's close: NGZ1 ended at the 12:45 close.
+    for r in rows:
+        day = date.fromisoformat(r["last_trade"])
+        if rc.FIRST <= day <= rc.LAST:
+            at = rc.to_utc(datetime.fromisoformat(f"{day}T{r['last_trade_time']}"), r["zone"])
+            near = rc.segments(r["product"], day, day + 5 * rc.DAY)
+            assert any(s.open <= at <= s.close for s in near), r["symbol"]
     # Far deliveries use their own year's business days.
     cl = {r["symbol"]: r["last_trade"] for r in rows if r["product"] == "CL"}
     assert (cl["CLZ35"], cl["CLZ36"]) == ("2035-11-19", "2036-11-20")

@@ -59,7 +59,7 @@ fomc_statement,2013-01-30,14:15,America/New_York,scheduled,approx,https://www.fe
 fomc_minutes,2013-02-20,14:00,America/New_York,scheduled,approx,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of January 29-30 Meeting - 2013
 fomc_press,2013-03-20,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20 Meeting - 2013
 fomc_statement,2013-03-20,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,March 19-20 Meeting - 2013
-fomc_minutes,2013-04-10,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of March 19-20 Meeting - 2013
+fomc_minutes,2013-04-10,09:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130410a.htm,Minutes of March 19-20 Meeting - 2013. Released at 09:00 instead of the scheduled 14:00 after an early distribution
 fomc_statement,2013-05-01,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,April/May 30-1 Meeting - 2013
 fomc_minutes,2013-05-22,14:00,America/New_York,scheduled,exact,https://www.federalreserve.gov/monetarypolicy/fomchistorical2013.htm,Minutes of April/May 30-1 Meeting - 2013
 fomc_press,2013-06-19,14:30,America/New_York,scheduled,exact,https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm,June 18-19 Meeting - 2013

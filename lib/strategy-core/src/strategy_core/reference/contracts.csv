@@ -717,6 +717,10 @@ product,delivery_month,symbol,first_observed,last_observed,last_trade,last_trade
 6S,2026-09,6SU6,2025-06-17,,2026-09-14,09:16,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
 6S,2026-12,6SZ6,2025-09-15,,2026-12-14,09:16,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
 6S,2027-03,6SH7,2026-01-06,,2027-03-15,09:16,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
+6S,2027-06,6SM7,,,2027-06-14,09:16,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+6S,2027-09,6SU7,,,2027-09-13,09:16,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+6S,2027-12,6SZ7,,,2027-12-13,09:16,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+6S,2028-03,6SH8,,,2028-03-13,09:16,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
 6S,2028-06,6SM8,2026-08-26,,2028-06-16,09:16,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
 CL,2010-07,CLN0,2010-06-06,2010-06-22,2010-06-22,13:30,America/Chicago,,rule+observed,cl-rule-2018,Last bar within the hour before the last-trade time
 CL,2010-08,CLQ0,2010-06-06,2010-07-20,2010-07-20,13:30,America/Chicago,,rule+observed,cl-rule-2018,Last bar within the hour before the last-trade time
@@ -1262,7 +1266,7 @@ NG,2010-08,NGQ0,2010-06-06,2010-07-28,2010-07-28,13:30,America/Chicago,,rule+obs
 NG,2010-09,NGU0,2010-06-06,2010-08-27,2010-08-27,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2010-10,NGV0,2010-06-06,2010-09-28,2010-09-28,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2010-11,NGX0,2010-06-06,2010-10-27,2010-10-27,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
-NG,2010-12,NGZ0,2010-06-07,2010-11-24,2010-11-26,13:30,America/Chicago,,rule,contract-rules,Last bar before the last-trade day (thin trading)
+NG,2010-12,NGZ0,2010-06-07,2010-11-24,2010-11-26,12:45,America/Chicago,,rule,contract-rules,Last bar before the last-trade day (thin trading); trading ended at the 12:45 early close
 NG,2011-01,NGF1,2010-06-06,2010-12-28,2010-12-29,13:30,America/Chicago,,rule,contract-rules,Last bar before the last-trade day (thin trading)
 NG,2011-02,NGG1,2010-06-07,2011-01-27,2011-01-27,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2011-03,NGH1,2010-06-07,2011-02-24,2011-02-24,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
@@ -1394,7 +1398,7 @@ NG,2021-08,NGQ1,2017-05-15,2021-07-28,2021-07-28,13:30,America/Chicago,,rule+obs
 NG,2021-09,NGU1,2016-12-28,2021-08-27,2021-08-27,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2021-10,NGV1,2015-05-12,2021-09-28,2021-09-28,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2021-11,NGX1,2017-02-13,2021-10-27,2021-10-27,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
-NG,2021-12,NGZ1,2016-08-19,2021-11-26,2021-11-26,13:30,America/Chicago,,rule+observed,contract-rules,Last bar on the last-trade day
+NG,2021-12,NGZ1,2016-08-19,2021-11-26,2021-11-26,12:45,America/Chicago,,rule+observed,contract-rules,Last bar on the last-trade day; trading ended at the 12:45 early close
 NG,2022-01,NGF2,2017-02-13,2021-12-29,2021-12-29,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2022-02,NGG2,2014-01-07,2022-01-27,2022-01-27,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 NG,2022-03,NGH2,2017-02-13,2022-02-24,2022-02-24,13:30,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
@@ -1595,7 +1599,15 @@ NQ,2026-09,NQU6,2025-10-27,,2026-09-18,08:30,America/Chicago,,rule,contract-rule
 NQ,2026-12,NQZ6,2023-10-25,,2026-12-18,08:30,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
 NQ,2027-03,NQH7,2026-05-14,,2027-03-19,08:30,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
 NQ,2027-06,NQM7,2026-04-30,,2027-06-17,08:30,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
+NQ,2027-09,NQU7,,,2027-09-17,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
 NQ,2027-12,NQZ7,2025-05-30,,2027-12-17,08:30,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
+NQ,2028-03,NQH8,,,2028-03-17,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+NQ,2028-06,NQM8,,,2028-06-16,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+NQ,2028-09,NQU8,,,2028-09-15,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+NQ,2028-12,NQZ8,,,2028-12-15,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+NQ,2029-03,NQH9,,,2029-03-16,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+NQ,2029-06,NQM9,,,2029-06-15,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
+NQ,2029-09,NQU9,,,2029-09-21,08:30,America/Chicago,,rule,contract-rules,Listed; not expired at the end of the scanned bars
 NQ,2029-12,NQZ9,2025-02-14,,2029-12-21,08:30,America/Chicago,,rule,contract-rules,Not expired at the end of the scanned bars
 PL,2010-06,PLM0,2010-06-11,2010-06-28,2010-06-28,12:05,America/Chicago,2010-05-28,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 PL,2010-07,PLN0,2010-06-06,2010-07-27,2010-07-28,12:05,America/Chicago,2010-06-30,rule,contract-rules,Last bar before the last-trade day (thin trading)
