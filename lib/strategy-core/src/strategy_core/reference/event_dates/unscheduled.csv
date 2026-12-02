@@ -1,0 +1,15 @@
+event,local_date,local_time,zone,status,precision,source,note
+globex_halt,2014-08-24,17:00,America/Chicago,unscheduled,exact,bars,Sunday open delayed; all five product groups silent until 21:00
+globex_resume,2014-08-24,21:00,America/Chicago,unscheduled,exact,bars,Delayed Sunday open
+globex_halt,2018-04-29,17:00,America/Chicago,unscheduled,exact,bars,Sunday open delayed; all five product groups silent until 17:30
+globex_resume,2018-04-29,17:30,America/Chicago,unscheduled,exact,bars,Delayed Sunday open
+globex_halt,2019-02-26,18:40,America/Chicago,unscheduled,approx,bars,Globex outage; last bars between 18:40 and 18:45 by product (press: 18:39)
+globex_resume,2019-02-26,21:45,America/Chicago,unscheduled,exact,bars,End of the outage
+globex_halt,2025-11-27,20:44,America/Chicago,unscheduled,approx,bars,Data-centre outage; last bars between 20:44 and 20:49 by product (press: about 20:40)
+globex_resume,2025-11-28,07:30,America/Chicago,unscheduled,exact,bars,End of the outage
+globex_halt,2026-02-25,12:00,America/Chicago,unscheduled,approx,bars,Metals halted (press: 12:15); gold and silver silent from 12:00:02
+globex_resume,2026-02-25,13:45,America/Chicago,unscheduled,exact,bars,Metals reopened
+us_circuit_breaker,2020-03-09,09:34,America/New_York,unscheduled,exact,sec-mwcb-2020,Level 1 market-wide halt at 09:34:13 for 15 minutes
+us_circuit_breaker,2020-03-12,09:35,America/New_York,unscheduled,exact,sec-mwcb-2020,Level 1 market-wide halt at 09:35:44 for 15 minutes
+us_circuit_breaker,2020-03-16,09:30,America/New_York,unscheduled,exact,sec-mwcb-2020,Level 1 market-wide halt at 09:30:01 for 15 minutes
+us_circuit_breaker,2020-03-18,12:56,America/New_York,unscheduled,exact,sec-mwcb-2020,Level 1 market-wide halt at 12:56:17 for 15 minutes
