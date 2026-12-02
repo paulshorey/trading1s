@@ -256,6 +256,24 @@ def test_every_contract_stopped_trading_by_its_computed_last_trade():
         "2021-12-17",
         "08:30",
     )
+    # Expiry rules use each product's own business days. The Friday after Thanksgiving was
+    # not one for NYMEX energy through 2012 (CME Clearing Advisory 10-475 and the bars), and
+    # the currency contracts skip Columbus Day.
+    by = {(r["product"], r["delivery_month"]): r["last_trade"] for r in rows}
+    assert by[("NG", "2010-12")] == "2010-11-24"
+    assert by[("NG", "2011-01")] == "2010-12-28"
+    assert by[("CL", "2011-12")] == "2011-11-18" and by[("CL", "2012-12")] == "2012-11-16"
+    assert by[("CL", "2016-12")] == "2016-11-21"  # a business day again by then
+    assert by[("6E", "2019-10")] == by[("6J", "2019-10")] == "2019-10-11"
+    assert by[("GC", "2010-12")] == "2010-12-29"  # COMEX kept the plain calendar
+    for product in ("CL", "NG"):  # every expired month ends on its last traded day
+        expired = [r for r in rows if r["product"] == product and r["last_observed"]]
+        assert len(expired) == 195
+        assert all(r["last_observed"] == r["last_trade"] for r in expired)
+    # Every listed month through 2027 is present, including serials not yet traded.
+    assert by[("6E", "2027-01")] == by[("6J", "2027-01")] == "2027-01-15"
+    for product, months in (("ES", 4), ("ZN", 4), ("6S", 4), ("CL", 12), ("GC", 12), ("6B", 12)):
+        assert sum(k[0] == product and k[1].startswith("2027") for k in by) == months
     # A listed month with no bars still expires: July 2010 counts down to 6LQ0, not 6LU0.
     july = np.array([ns(2010, 7, 15, 15)])
     assert rc.distances(july, "last_trade_6l")[1][0] == (ns(2010, 7, 30, 19) - july[0]) / rc.NS
