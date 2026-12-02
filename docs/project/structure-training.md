@@ -46,3 +46,31 @@ ORDER BY end_ns;
 Use the [original GC simulator's](gc-bar-simulator.md) minute-end price rule, execution logic, single-contract risk, latency, bracket and base/doubled costs. Compare nine variants on identical observed eligible minute closes with known fast and slow normalized price changes, middle price trend and all three RSI agreement codes. A directional middle trend also requires available breach and latch states. The price control is rerun on this exact sample.
 
 Compare price alone, current breach veto, persistent invalidation veto, fast RSI alone, middle RSI alone, slow RSI alone, unanimous RSI, unanimous RSI with current breach veto, and unanimous RSI with persistent veto. Price direction uses middle structure plus matching fast and slow same-phase close changes. RSI confirmation means each selected RSI trend agrees with that middle price direction. Each portfolio can enter only when flat. Compare base net P&L against the same-sample price control and zero. Report turnover, gross and net per trade, realized drawdown and stress net. A reduction in total loss can arise solely from a reduction in trades. This development-year experiment does not select a production rule. Additional timeframes and fitted forecast evaluation require their own prespecified comparisons.
+
+## GC 2021 results
+
+All nine policies saw 108,452 common minute closes on 252 trade dates. The observed-close and common-feature requirements change the sample from the original four-policy benchmark. The amounts below are realized US dollars. Base execution assumes one adverse tick and $2.50 per side. Stress execution doubles both.
+
+| Entry filter | Base trades | Base gross | Base net | Gross/trade | Net/trade | Closed-trade drawdown | Stress net |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Price control | 13,168 | −24,100 | −353,300 | −1.83 | −26.83 | 353,435 | −690,870 |
+| Veto current breach | 12,962 | −25,480 | −349,530 | −1.97 | −26.97 | 349,665 | −681,270 |
+| Veto persistent invalidation | 12,409 | −28,640 | −338,865 | −2.31 | −27.31 | 338,885 | −657,210 |
+| Fast RSI | 4,363 | −2,830 | −111,905 | −0.65 | −25.65 | 112,090 | −224,660 |
+| Middle RSI | 6,217 | −11,020 | −166,445 | −1.77 | −26.77 | 166,840 | −326,460 |
+| Slow RSI | 3,913 | −9,190 | −107,015 | −2.35 | −27.35 | 107,200 | −207,390 |
+| All three RSI | 578 | −1,300 | −15,750 | −2.25 | −27.25 | 16,100 | −30,080 |
+| All three RSI and veto current breach | 572 | −1,160 | −15,460 | −2.03 | −27.03 | 15,810 | −29,680 |
+| All three RSI and veto persistent invalidation | 560 | −1,240 | −15,240 | −2.21 | −27.21 | 15,590 | −29,220 |
+
+All three RSI confirmations removed 95.6% of control trades. The lowest total base loss came from unanimity plus the persistent veto. Fast RSI alone had the smallest average gross and net loss per trade. Every policy lost before costs. This experiment supplies no profitable rule and no out-of-sample evidence for adopting unanimity.
+
+The annual development dataset contains 21,264,300 decisions. An independent file audit matched the original 24 codes on every row and reconstructed all six distance and RSI-change columns. There were 225,691 observed, eligible seconds with a directional middle trend where the close had recovered but the trend remained invalidated. These are seconds, not independent trades.
+
+| Artifact | Content ID |
+| --- | --- |
+| Structure dataset | `ca40c7d5fa446ae86f604d369e4d00222dd162c2597b6264e83b5f2c3e9722aa` |
+| Base-cost simulation | `055434098af5b3c1777d83a2006ce2d16cce0ecf2da6afde14b980b3cba6cf9a` |
+| Doubled-cost simulation | `542480456ee8f6c4d3ef27347a74425dff12e17de228367376720bef79e1c208` |
+
+The price control produced 22,236 qualifying minute signals and unanimity produced 891. Position state and execution reduced those to the trade counts above. Across all variants, a separate replay processing every scheduled second reproduced both annual summaries, all daily results and all 110,096 base and stress trades byte for byte. All portfolios ended flat, with zero ambiguous exits or trades interrupted by unknown coverage.
