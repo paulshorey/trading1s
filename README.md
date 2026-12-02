@@ -2,7 +2,7 @@
 
 Futures trend-following research using Databento OHLCV-1s. The local archive holds 15 parent products requested from June 2010 through November 2026. Each second can contain bars for several distinct instruments. The research unit is a dated outright contract.
 
-The first working stage inventories the archive and reads an individual contract's native bars. The planned model will estimate direction over minutes with longer-horizon outcomes for comparison. Price and RSI swing structure, volume participation and event timing are candidate inputs. Portfolio testing follows forecast evaluation.
+The first working stage inventories the archive and reads an individual contract's native bars. The planned model will estimate direction over minutes with longer-horizon outcomes for comparison. Price and RSI swing structure, volume participation and event timing are candidate inputs. The [GC 2021 structure benchmark](docs/project/structure-training.md) publishes verified per-second inputs to PostgreSQL and compares fixed portfolio policies.
 
 ## Run locally
 
