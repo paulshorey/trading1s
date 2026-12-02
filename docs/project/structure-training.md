@@ -18,6 +18,8 @@ The prefixes `fast`, `middle` and `slow` denote 1m@1s, 10m@10s and 1h@1m. The un
 
 All 33 columns are missing on an ineligible decision. Files use NaN and PostgreSQL uses NULL. The view also carries observed-print and coverage flags, the scheduled ordinal, UTC nanosecond end time, dated instrument ID and the selected delivery. The nine agreement columns are deterministic combinations of six trend columns. Training experiments should record the exact column subset and common eligibility mask. Keep labels in a separate dataset.
 
+A future fourth timeframe needs a new dataset edition with an explicit window and step, ordinal/phase and warm-up tests, separate feature names and a new numbered migration. Compare its incremental effect on matching decisions while retaining the original three-frame control.
+
 ## Build, load and query
 
 From the checkout containing the raw bar archive and published annual features, run:
@@ -89,4 +91,4 @@ The extra price-structure requirements left the common sample at 108,452 eligibl
 | All three price trends | 1,976 | −950 | −50,350 | −25.48 | 50,675 | −102,390 |
 | All three price and RSI trends | 231 | −1,520 | −7,295 | −31.58 | 7,645 | −13,230 |
 
-The follow-up base run is `753afb0ee6a819b09634fab2698ffbfeb3e2fb8005a930d11c41e1ad5896c869` and the stress run is `1fc2e45f87604805e47594a5ef1465460a06de8e189cdd1bd2ceb4c3bcae5ebe`.
+Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `753afb0ee6a819b09634fab2698ffbfeb3e2fb8005a930d11c41e1ad5896c869` and the stress run is `1fc2e45f87604805e47594a5ef1465460a06de8e189cdd1bd2ceb4c3bcae5ebe`.
