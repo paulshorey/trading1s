@@ -10,7 +10,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 
 REF = Path(sys.argv[1])
@@ -266,7 +266,7 @@ sources.append(
         "",
         "2026-12-02",
         hashlib.sha256(observations.read_bytes()).hexdigest(),
-        "Additional GLBX.MDP3 native contract identities through archive end; input lists source job IDs, UTC first and last prints.",
+        "Additional GLBX.MDP3 native contract identities through archive end; input lists source payload digests and UTC observation dates.",
     ]
 )
 write(REF / "sources.csv", ["source", "url", "archive_url", "retrieved", "sha256", "note"], sources)
@@ -342,9 +342,7 @@ for observation in read(observations):
     lt, tm = terms.last_trade(root, y, m)
     if lt <= terms.HORIZON:
         tm = terms.clamp(rc, root, lt, tm)
-    end = rc.to_utc(datetime.fromisoformat(f"{lt}T{tm}"), CH)
-    last = datetime.fromisoformat(observation["last_bar_utc"])
-    if last > end:
+    if date.fromisoformat(observation["last_bar_utc"]) > lt:
         sys.exit(f"Supplemental observation after expiration: {key}")
     comparison[key] = dict(
         observation,

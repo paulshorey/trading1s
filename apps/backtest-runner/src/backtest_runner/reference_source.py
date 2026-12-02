@@ -55,6 +55,7 @@ def source_editions(product, start, end):
         # can participate in a front decision only after positive completed prior volume.
         identities = {}
         deliveries = {}
+        listing_evidence = {}
         expiries = {}
         for row in rc.contracts():
             listing = listing_rows.get((product, row["delivery_month"]))
@@ -71,6 +72,10 @@ def source_editions(product, start, end):
             if symbol in identities:
                 raise ValueError(f"Overlapping reference identities for {symbol} in {low}..{high}")
             identities[symbol] = month
+            listing_evidence[symbol] = dict(
+                date=listed,
+                basis=listing["source"] if listing else "listed_by_first_observed_utc_date",
+            )
             expiries[symbol] = rc.to_utc(
                 datetime.fromisoformat(row["last_trade"] + "T" + row["last_trade_time"]),
                 row["zone"],
@@ -108,6 +113,7 @@ def source_editions(product, start, end):
                 str(d): [[s.open.isoformat(), s.close.isoformat()] for s in groups[d]] for d in days
             },
             deliveries=deliveries,
+            listing_evidence=listing_evidence,
             observed_delivery_months=identities,
             last_trade_instants=expiries,
             cutoff_policy="cash_last_trade_gc_month_buffer_other_physical_deadline_buffer_v1",

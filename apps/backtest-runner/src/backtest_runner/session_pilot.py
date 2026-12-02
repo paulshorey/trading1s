@@ -320,12 +320,12 @@ def build_sessions(
                 missing[day].sort()
         for part in parts:
             if reference:
-                ref = edition["deliveries"].get(part["symbol"], {})
+                evidence = edition["listing_evidence"][part["symbol"]]
                 expiry = to_ns(edition["last_trade_instants"][part["symbol"]]) + SECOND
                 if schedule[part["trade_date"]][0][-1] > expiry:
                     part["last_observable_end_ns"] = expiry
-                if ref.get("listing_basis") == "listed_by_first_observed_utc_date":
-                    cutoff = to_ns(ref["listed"]) + DAY_NS
+                if evidence["basis"] == "listed_by_first_observed_utc_date":
+                    cutoff = to_ns(evidence["date"]) + DAY_NS
                     ends = schedule[part["trade_date"]][0]
                     if ends[0] <= cutoff:
                         rows = np.load(folder / part["path"], mmap_mode="r")

@@ -185,3 +185,12 @@ def test_native_research_reserves_holdout_even_for_mixed_shards():
     check_bar_dates(days, through=days[0])
     with pytest.raises(ValueError, match="reserved"):
         check_bar_dates(days)
+
+
+def test_listing_proof_also_covers_ineligible_observed_delivery():
+    edition = next(source_editions("GC", date(2010, 6, 7), date(2010, 6, 7)))
+    assert "GCM0" in edition["observed_delivery_months"] and "GCM0" not in edition["deliveries"]
+    assert edition["listing_evidence"]["GCM0"] == {
+        "date": "2010-06-06",
+        "basis": "listed_by_first_observed_utc_date",
+    }

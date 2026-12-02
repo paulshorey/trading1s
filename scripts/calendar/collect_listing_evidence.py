@@ -6,6 +6,7 @@ identities and UTC bounds only for deliveries missing from that comparison.
 """
 
 import csv
+import json
 import re
 import sys
 from datetime import UTC, date, datetime, timedelta
@@ -15,7 +16,8 @@ import numpy as np
 from backtest_runner.bar_archive import jobs, open_job, read_job
 from backtest_runner.databento_common import to_ns
 from backtest_runner.session_pilot import day_batches
-from contract_terms import BASE, delivery
+from contract_terms import BASE, HORIZON, clamp, delivery, last_trade
+from strategy_core import reference_calendar as rc
 from strategy_core.market import MONTH_CODES
 
 
@@ -30,6 +32,9 @@ def collect(output):
     for job in jobs():
         root = job["product"]
         read_job(Path(job["file"]).parent, verify=True)
+        payload = Path(job["file"])
+        entries = json.loads((payload.parent / "manifest.json").read_text())["files"]
+        payload_hash = next(entry["hash"] for entry in entries if entry["filename"] == payload.name)
         scan_end = job["observed_outrights"]["scan_end_utc"]
         first = date.fromisoformat(scan_end) + timedelta(days=1)
         store = open_job(job)
@@ -69,14 +74,24 @@ def collect(output):
                     raise ValueError(f"Invalid delivery identity {symbol}")
                 if key in found and found[key][0] != symbol:
                     raise ValueError(f"Undocumented alias for {key}")
-                old = found.get(key, (symbol, lo, hi, job["job_id"]))
-                found[key] = (symbol, min(old[1], lo), max(old[2], hi), job["job_id"])
+                old = found.get(key, (symbol, lo, hi, payload_hash))
+                found[key] = (symbol, min(old[1], lo), max(old[2], hi), payload_hash)
         print(root, flush=True)
     with output.open("x", newline="") as f:
         writer = csv.writer(f, lineterminator="\n")
-        writer.writerow(("product", "delivery", "symbol", "first_bar_utc", "last_bar_utc", "job"))
-        for (root, month), (symbol, lo, hi, job_id) in sorted(found.items()):
-            writer.writerow((root, month, symbol, lo.isoformat(), hi.isoformat(), job_id))
+        writer.writerow(
+            ("product", "delivery", "symbol", "first_bar_utc", "last_bar_utc", "payload_sha256")
+        )
+        for (root, month), (symbol, lo, hi, payload_hash) in sorted(found.items()):
+            year, number = map(int, month.split("-"))
+            lt, tm = last_trade(root, year, number)
+            if lt <= HORIZON:
+                tm = clamp(rc, root, lt, tm)
+            if hi > rc.to_utc(datetime.fromisoformat(f"{lt}T{tm}"), "America/Chicago"):
+                raise ValueError(f"Print after expiration for {root} {month}")
+            writer.writerow(
+                (root, month, symbol, lo.date().isoformat(), hi.date().isoformat(), payload_hash)
+            )
 
 
 if __name__ == "__main__":
