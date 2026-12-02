@@ -65,7 +65,7 @@ All nine policies saw 108,452 common minute closes on 252 trade dates. The obser
 
 All three RSI confirmations removed 95.6% of control trades. The lowest total base loss came from unanimity plus the persistent veto. Fast RSI alone had the smallest average gross and net loss per trade. Every policy lost before costs. The gross difference between unanimity and control was −$0.42 per trade. A paired whole-week bootstrap of this development year gave a 95% percentile interval from −$6.62 to +$6.27 for that difference. It resampled 52 ISO exit weeks with replacement, 20,000 times with NumPy seed 2021, and divided each policy’s resampled gross by its own resampled trade count. This experiment supplies no profitable rule and no out-of-sample evidence for adopting unanimity.
 
-The annual development dataset contains 21,264,300 decisions. An independent file audit matched the original 24 codes on every row and reconstructed all six distance and RSI-change columns. There were 225,691 observed, eligible seconds with a directional middle trend where the close had recovered but the trend remained invalidated. These are seconds, not independent trades.
+The annual development dataset contains 21,264,300 decisions. An independent file audit matched the original 24 codes on every row and reconstructed all six distance and RSI-change columns. A separate interval replay of the standalone pivot archive and native delivery closes reproduced all three persistent flags on every decision. There were 225,691 observed, eligible seconds with a directional middle trend where the close had recovered but the trend remained invalidated. These are seconds, not independent trades.
 
 | Artifact | Content ID |
 | --- | --- |
