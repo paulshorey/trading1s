@@ -107,6 +107,19 @@ for day, press, minutes, label, source, scheduled in sorted(set(meetings)):
                     f"Unscheduled action: {label}",
                 ]
             )
+        if minutes:  # the minutes of an unscheduled meeting still have a release date
+            rows.append(
+                [
+                    "fomc_minutes",
+                    minutes,
+                    "14:00",
+                    "America/New_York",
+                    "scheduled",
+                    "exact",
+                    source,
+                    f"Minutes of {label}",
+                ]
+            )
         continue
     if day >= date(2013, 3, 1):
         st, pc, precision, src = "14:00", "14:30", "exact", T2013

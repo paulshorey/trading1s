@@ -1,30 +1,30 @@
 event,valid_from,valid_through,weekdays,local_time,zone,calendar,evidence,source,note
-settle_equity,2010-06-07,2020-10-23,12345,15:15,America/Chicago,globex:equity,document,cme-ser-8591,Window 15:14:30-15:15:00
-settle_equity,2020-10-26,2027-12-31,12345,15:00,America/Chicago,globex:equity,document,cme-ser-8591,Window 14:59:30-15:00:00
-settle_energy,2010-06-07,2015-07-05,12345,14:30,America/New_York,globex:energy,partial,nymex-settle-2015,Time before the 2015 filing is the long-standing convention
-settle_energy,2015-07-06,2027-12-31,12345,14:30,America/New_York,globex:energy,document,nymex-settle-2015,
-settle_gold,2010-06-07,2017-10-22,12345,13:30,America/New_York,globex:metals,partial,comex-settle-2017,Window as filed in 2015 and 2017; earlier years unverified
-settle_gold,2017-10-23,2027-12-31,12345,13:30,America/New_York,globex:metals,document,comex-settle-2017,
-settle_silver,2010-06-07,2017-10-22,12345,13:25,America/New_York,globex:metals,partial,comex-settle-2017,Window as filed in 2015 and 2017; earlier years unverified
-settle_silver,2017-10-23,2027-12-31,12345,13:25,America/New_York,globex:metals,document,comex-settle-2017,
-settle_platinum,2010-06-07,2017-10-22,12345,13:05,America/New_York,globex:metals,partial,comex-settle-2017,Window as filed in 2015 and 2017; earlier years unverified
-settle_platinum,2017-10-23,2027-12-31,12345,13:05,America/New_York,globex:metals,document,comex-settle-2017,
-settle_rates,2010-06-07,2027-12-31,12345,14:00,America/Chicago,globex:rates,partial,https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457085528/Daily+Settlement+Time+Details,Verified in the current table only
-settle_fx,2010-06-07,2027-12-31,12345,14:00,America/Chicago,globex:fx,partial,https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457085528/Daily+Settlement+Time+Details,Verified in the current table only
-settle_6l,2010-06-07,2011-06-17,12345,14:00,America/Chicago,globex:fx,document,cme-rulebook-258,Fixed Chicago time before the change
-settle_6l,2011-06-20,2027-12-31,12345,16:00,America/Sao_Paulo,globex:fx,document,cme-rulebook-258,Window 15:59:30-16:00:00 Sao Paulo
-pit_open_energy,2010-06-07,2015-07-06,12345,09:00,America/New_York,globex:energy,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_close_energy,2010-06-07,2015-07-06,12345,14:30,America/New_York,globex:energy,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_open_gold,2010-06-07,2015-07-06,12345,08:20,America/New_York,globex:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_close_gold,2010-06-07,2015-07-06,12345,13:30,America/New_York,globex:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_open_silver,2010-06-07,2015-07-06,12345,08:25,America/New_York,globex:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_close_silver,2010-06-07,2015-07-06,12345,13:25,America/New_York,globex:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_open_platinum,2010-06-07,2015-07-06,12345,08:20,America/New_York,globex:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_close_platinum,2010-06-07,2015-07-06,12345,13:05,America/New_York,globex:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_open_rates,2010-06-07,2015-07-06,12345,07:20,America/Chicago,globex:rates,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_close_rates,2010-06-07,2015-07-06,12345,14:00,America/Chicago,globex:rates,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_open_fx,2010-06-07,2015-07-06,12345,07:20,America/Chicago,globex:fx,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
-pit_close_fx,2010-06-07,2015-07-06,12345,14:00,America/Chicago,globex:fx,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+settle_equity,2010-06-07,2020-10-23,12345,15:15,America/Chicago,clearing:equity,document,cme-ser-8591,Window 15:14:30-15:15:00
+settle_equity,2020-10-26,2027-12-31,12345,15:00,America/Chicago,clearing:equity,document,cme-ser-8591,Window 14:59:30-15:00:00
+settle_energy,2010-06-07,2015-07-05,12345,14:30,America/New_York,clearing:energy,partial,nymex-settle-2015,Time before the 2015 filing is the long-standing convention
+settle_energy,2015-07-06,2027-12-31,12345,14:30,America/New_York,clearing:energy,document,nymex-settle-2015,
+settle_gold,2010-06-07,2017-10-22,12345,13:30,America/New_York,clearing:metals,partial,comex-settle-2017,Window as filed in 2015 and 2017; earlier years unverified
+settle_gold,2017-10-23,2027-12-31,12345,13:30,America/New_York,clearing:metals,document,comex-settle-2017,
+settle_silver,2010-06-07,2017-10-22,12345,13:25,America/New_York,clearing:metals,partial,comex-settle-2017,Window as filed in 2015 and 2017; earlier years unverified
+settle_silver,2017-10-23,2027-12-31,12345,13:25,America/New_York,clearing:metals,document,comex-settle-2017,
+settle_platinum,2010-06-07,2017-10-22,12345,13:05,America/New_York,clearing:metals,partial,comex-settle-2017,Window as filed in 2015 and 2017; earlier years unverified
+settle_platinum,2017-10-23,2027-12-31,12345,13:05,America/New_York,clearing:metals,document,comex-settle-2017,
+settle_rates,2010-06-07,2027-12-31,12345,14:00,America/Chicago,clearing:rates,partial,https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457085528/Daily+Settlement+Time+Details,Verified in the current table only
+settle_fx,2010-06-07,2027-12-31,12345,14:00,America/Chicago,clearing:fx,partial,https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457085528/Daily+Settlement+Time+Details,Verified in the current table only
+settle_6l,2010-06-07,2011-06-17,12345,14:00,America/Chicago,clearing:fx,document,cme-rulebook-258,Fixed Chicago time before the change
+settle_6l,2011-06-20,2027-12-31,12345,16:00,America/Sao_Paulo,clearing:fx,document,cme-rulebook-258,Window 15:59:30-16:00:00 Sao Paulo
+pit_open_energy,2010-06-07,2015-07-06,12345,09:00,America/New_York,clearing:energy,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_close_energy,2010-06-07,2015-07-06,12345,14:30,America/New_York,clearing:energy,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_open_gold,2010-06-07,2015-07-06,12345,08:20,America/New_York,clearing:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_close_gold,2010-06-07,2015-07-06,12345,13:30,America/New_York,clearing:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_open_silver,2010-06-07,2015-07-06,12345,08:25,America/New_York,clearing:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_close_silver,2010-06-07,2015-07-06,12345,13:25,America/New_York,clearing:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_open_platinum,2010-06-07,2015-07-06,12345,08:20,America/New_York,clearing:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_close_platinum,2010-06-07,2015-07-06,12345,13:05,America/New_York,clearing:metals,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_open_rates,2010-06-07,2015-07-06,12345,07:20,America/Chicago,clearing:rates,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_close_rates,2010-06-07,2015-07-06,12345,14:00,America/Chicago,clearing:rates,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_open_fx,2010-06-07,2015-07-06,12345,07:20,America/Chicago,clearing:fx,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
+pit_close_fx,2010-06-07,2015-07-06,12345,14:00,America/Chicago,clearing:fx,partial,cme-specs-201007,Hours verified for July 2010; changes before the pits closed were not checked
 nyse_open,2010-06-07,2027-12-31,12345,open,America/New_York,mcal:NYSE,library,https://www.nyse.com/markets/hours-calendars,
 nyse_close,2010-06-07,2027-12-31,12345,close,America/New_York,mcal:NYSE,library,https://www.nyse.com/markets/hours-calendars,
 nyse_imbalance,2010-06-07,2019-03-29,12345,close-15m,America/New_York,mcal:NYSE,partial,nyse-moc-2019,15:45 on a regular day

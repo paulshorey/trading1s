@@ -134,7 +134,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 ### E. Benchmarks and fixes
 
 - [x] WMR London fix time and calculation window, with the window change.
-- [x] ECB reference rate fixing and publication times.
+- [x] ECB reference rate fixing time (14:15 Frankfurt). The publication time is not stored.
 - [ ] Tokyo fixing and the New York and Tokyo option cuts.
 - [x] PTAX windows and publication, with methodology changes.
 - [ ] London gold, silver and platinum fixes and the auctions that replaced them. Shanghai Gold Benchmark auction times from April 2016, resolving the 14:15 versus 15:00 afternoon conflict.

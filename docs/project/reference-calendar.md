@@ -39,8 +39,8 @@ The source of truth is a set of CSV files in [`lib/strategy-core/src/strategy_co
 
 How the pieces combine:
 
-- **Sessions.** A product uses its group's template (equity, FX, energy, metals, rates) unless its trade date has exception rows. A product-level row overrides a group row. Segments on a holiday without clearing carry the next clearing trade date, except a traded Friday holiday before June 19, 2026.
-- **Recurring events.** A rule applies on its weekdays when its gate allows: `weekdays`, an open day of a library calendar (`mcal:NYSE`), or an instant inside a group's scheduled session (`globex:metals`). An `open` or `close` anchor follows that venue's actual hours, so an early close moves the event.
+- **Sessions.** A product uses its group's template (equity, FX, energy, metals, rates) unless its trade date has exception rows. A product-level row overrides a group row. Segments on a holiday without clearing carry the next clearing trade date. A Good Friday session keeps Friday.
+- **Recurring events.** A rule applies on its weekdays when its gate allows: `weekdays`, an open day of a library calendar (`mcal:NYSE`), an instant inside a group's scheduled session (`globex:metals`), or an instant inside a session that clears on that date (`clearing:metals`, used by settlements and pit hours, so a bank holiday with Globex trading has none). An unknown gate is an error. An `open` or `close` anchor follows that venue's actual hours, so an early close moves the event. A fixed time within the venue's usual hours disappears after an early close; a later one, such as the Shanghai night open, needs only an open day.
 - **Dated rows override rules.** A dated row replaces the rule for that event and local date. A `cancelled` row removes the occurrence.
 - **Coverage.** Each event has a covered date range. Outside it both distances are missing, so an unknown period never reads as "no event".
 
@@ -55,7 +55,7 @@ uv run research calendar events --product ZN --start 2021-11-03 --end 2021-11-03
 uv run research calendar load                                    # store this edition in PostgreSQL
 ```
 
-`load` applies migration 0019 and writes one immutable edition to `market.calendar_edition`, `calendar_session`, `calendar_event`, `calendar_occurrence`, `calendar_contract`, `calendar_product`, `calendar_product_term` and `calendar_source`. Loading the same edition again changes nothing. The files stay the source of truth. The tables are for queries and the UI.
+`load` applies migration 0019 and writes one immutable edition to `market.calendar_edition`, `calendar_session`, `calendar_event`, `calendar_occurrence`, `calendar_contract`, `calendar_product`, `calendar_product_term` and `calendar_source`. `check` exits with an error when it finds a problem. Without `--start` and `--end`, `check` and `load` cover every trade date in the files (June 7, 2010 to December 31, 2027). Loading the same edition again changes nothing; loading it for a different range is refused, so load the full range. The files stay the source of truth. The tables are for queries and the UI.
 
 ## What is stored and how it was checked
 
@@ -65,7 +65,7 @@ Evidence labels: **document** means an exchange or publisher document states it.
 
 Regular hours come from CME notices and archived specification pages. The [regime table](event-calendar-plan.md#cme-group-sessions-settlement-and-limits) lists each change. Two checks against the bars of all 15 products, June 2010 to August 2026:
 
-- **No bar falls inside a scheduled closure** in any of the five groups.
+- **No group traded inside a scheduled closure.** The check took the no-record gaps of ten minutes or more in each product and intersected them per group (6L and PL, the thinnest markets, were left out). Every scheduled closure lies inside that group-wide silence, apart from slivers under a minute. Single bars inside a closure are not ruled out by this check.
 - **Every silent stretch of 30 minutes or more inside a scheduled session** was classified. Those next to a US holiday became dated exceptions, with halt and reopening times read from the bars. All boundaries fell on five-minute marks. Those on days the vendor marks degraded are data or exchange outages and stay out of the schedule. The few left over are recorded as unscheduled halts.
 
 Holiday schedules were then transcribed from CME's own Globex holiday documents for 2010 to 2027 (about 300 archived PDFs and workbooks, plus CME's trading-hours data for 2024 on) and compared with the bars:
@@ -88,7 +88,7 @@ Special settlement times on shortened days come from CME's holiday settlement no
 
 ### Contracts and ticks
 
-Last-trade dates and times are computed from each product's rule. For every delivery month in the archive, no bar occurs after the computed last-trade instant. The files hold 2,185 delivery months. For 1,572 of them the last bar falls on the computed last-trade day. The first observed bar is not a listing date: listing dates remain open.
+Last-trade dates and times are computed from each product's rule. The files hold 2,185 delivery months. No contract has a bar after its computed last-trade date. For 1,572 of them the last bar falls on that day, and in all but two it comes at or before the computed time (a bar starting exactly at the cutoff counts). The two exceptions are 6L June and September 2011, whose last bars came 2.7 and 4.5 hours after the computed 09:15 Chicago. The first observed bar is not a listing date: listing dates remain open.
 
 Outright tick sizes were confirmed month by month from the share of traded volume on each price grid. The yen tick halved in June 2015, the euro in January 2016 and the franc in May 2022, as the filings say. No other product changed. Spread legs print on finer grids, so a price's own grid is not the outright tick.
 
@@ -118,7 +118,8 @@ About 19,000 dated rows are stored. Of the scheduled ones, 89% have a documented
 - **Not collected.** Euro-area, UK, Japanese, Swiss, Brazilian and Chinese data releases. VIX settlement. Fed speeches. Treasury refunding announcements and Fed purchase schedules. Platts windows, gas bidweek, weather-model cycles. Exchange holidays for B3, SGE and LME beyond what the library calendars give.
 - **Missing pieces of collected series.** Two 2025 OPEC meetings. IEA reports before 2019. ISM and Conference Board dates for 2027. Treasury auctions after October 22, 2026. Notation-vote FOMC statements whose release time is not on the Fed's pages.
 - **Contract terms.** Listing dates, and source documents for each product's last-trade rule beyond crude oil. Price-limit regimes are not stored.
-- **Unscheduled halts.** Only halts seen as group-wide silence of 30 minutes or more are recorded. Limit-up and limit-down locks and short halts are not.
+- **Unscheduled halts.** Only halts seen as group-wide silence of 30 minutes or more are recorded. Limit-up and limit-down locks and short halts are not. The 2019 and 2025 outages are marked at the first product's last bar, so a few minutes of other products' trading follow the recorded halt.
+- **FOMC.** The press conferences after the unscheduled actions of March 3 and March 15, 2020 are not recorded: the Fed's pages give no start time.
 - **Columbus and Veterans Day 2018–2021.** No Globex schedule was archived. The bars show regular hours.
 - **Consumers.** The session builder, the dated JSON editions and `venue_clock` do not read this calendar yet. Wiring them is the next step, and it changes the fingerprints of sealed datasets.
 

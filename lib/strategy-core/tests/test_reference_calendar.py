@@ -96,7 +96,7 @@ def test_an_event_follows_the_zone_it_is_tied_to():
         return [rc.occurrences(event, d, d)[0].at.hour for d in days]
 
     # The real settles at 16:00 Sao Paulo: three Chicago hours while Brazil kept summer time.
-    days = (date(2012, 1, 16), date(2012, 3, 12), date(2012, 7, 16))
+    days = (date(2012, 1, 17), date(2012, 3, 12), date(2012, 7, 16))
     assert utc_hours("settle_6l", *days) == [18, 19, 19]
     chicago = [
         rc.occurrences("settle_6l", d, d)[0].at.astimezone(rc.zone("America/Chicago")).hour
@@ -120,6 +120,35 @@ def test_venue_calendars_gate_recurring_events_and_early_closes():
     # A dated row replaces the rule that day: no reference rate on a TARGET closing day.
     assert rc.occurrences("ecb_reference_rate", date(2021, 4, 2), date(2021, 4, 5)) == ()
     assert len(rc.occurrences("ecb_reference_rate", date(2021, 4, 6), date(2021, 4, 6))) == 1
+
+
+def test_a_documented_friday_closure_has_no_session_and_no_settlement_without_clearing():
+    # New Year's Day 2027 is a Friday: closed, and the next session opens Sunday evening.
+    assert spans("ES", date(2026, 12, 31), date(2027, 1, 4)) == [
+        ("2026-12-31", "12-30 17:00", "12-31 16:00"),
+        ("2027-01-04", "01-03 17:00", "01-04 16:00"),
+    ]
+    assert rc.segments("GC", date(2027, 3, 26), date(2027, 3, 26)) == ()
+    # Thanksgiving 2026: metals trade until 13:30 Chicago but nothing settles that Thursday.
+    # Friday follows the normal metals schedule.
+    gold = rc.occurrences("settle_gold", date(2026, 11, 25), date(2026, 11, 27))
+    assert [f"{o.local:%m-%d %H:%M}" for o in gold] == ["11-25 13:30", "11-27 13:30"]
+    # Independence Day observed Friday July 3, 2020: Globex FX traded for Monday's date.
+    fx = rc.occurrences("settle_fx", date(2020, 7, 2), date(2020, 7, 6))
+    assert [o.local.date() for o in fx] == [date(2020, 7, 2), date(2020, 7, 6)]
+
+
+def test_a_fixed_time_after_the_usual_close_only_needs_an_open_day():
+    night = rc.occurrences("shfe_night_open", date(2025, 1, 6), date(2025, 1, 10))
+    assert [o.local.day for o in night] == [6, 7, 8, 9, 10]
+    # A time inside the usual hours still disappears after an early close.
+    assert rc.occurrences("cot_report", date(2025, 11, 28), date(2025, 11, 28)) == ()
+
+
+def test_an_unknown_gate_is_refused():
+    rule = {"calendar": "glboex:metals", "local_time": "13:30", "zone": "America/New_York"}
+    with pytest.raises(ValueError, match="unknown gate"):
+        rc._rule_occurrence("settle_gold", rule, date(2021, 11, 24))
 
 
 def test_dated_series_keep_their_published_local_times():
@@ -153,6 +182,31 @@ def test_distances_count_from_any_occurrence_but_only_to_a_scheduled_one():
     # Outside the covered range both distances are missing rather than carried.
     since, until = rc.distances(np.array([ns(2009, 1, 5, 15)]), "fomc_statement")
     assert np.isnan(since[0]) and np.isnan(until[0])
+    # The range is in local dates: the evening of the last covered New York day is inside.
+    last = rc.coverage("fomc_minutes")[1]
+    evening = (
+        int(
+            rc.to_utc(datetime(last.year, last.month, last.day, 20), "America/New_York").timestamp()
+        )
+        * rc.NS
+    )
+    assert not np.isnan(rc.distances(np.array([evening]), "fomc_minutes")[0][0])
+
+
+def test_a_sparse_event_gives_the_same_distance_alone_or_in_a_long_batch():
+    june_2022 = ns(2022, 6, 15, 12)
+    alone = rc.distances(np.array([june_2022]), "globex_halt")[0][0]
+    batch = rc.distances(np.array([ns(2019, 1, 1), june_2022]), "globex_halt")[0][1]
+    assert alone == batch == (june_2022 - ns(2019, 2, 27, 0, 40)) / rc.NS
+
+
+def test_an_unscheduled_halt_counts_only_from_its_recorded_second():
+    # The March 12, 2020 circuit breaker tripped at 09:35:44 New York (13:35:44 UTC).
+    since, _ = rc.distances(
+        np.array([ns(2020, 3, 12, 13, 35, 43), ns(2020, 3, 12, 13, 35, 44)]),
+        "us_circuit_breaker",
+    )
+    assert since[0] > 86400 and since[1] == 0
 
 
 def test_a_category_gives_the_nearest_event_and_a_session_gives_its_open_and_close():

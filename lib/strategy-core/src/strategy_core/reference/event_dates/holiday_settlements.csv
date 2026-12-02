@@ -303,4 +303,4 @@ settle_gold,2027-12-23,12:30,America/New_York,scheduled,exact,cme-holiday-files,
 settle_platinum,2027-12-23,12:05,America/New_York,scheduled,exact,cme-holiday-files,Holiday settlement time: christmas-holiday-settlement-times-2027.pdf
 settle_rates,2027-12-23,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: christmas-holiday-settlement-times-2027.pdf
 settle_silver,2027-12-23,12:25,America/New_York,scheduled,exact,cme-holiday-files,Holiday settlement time: christmas-holiday-settlement-times-2027.pdf
-settle_rates,2027-12-31,10:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: new-years-eve-holiday-settlement-times-2027.pdf
+settle_rates,2027-12-31,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: new-years-eve-holiday-settlement-times-2027.pdf

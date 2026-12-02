@@ -84,8 +84,12 @@ def main() -> None:
     )
     calendar.add_argument("action", choices=("check", "sessions", "events", "load"))
     calendar.add_argument("--product", help="Product root, required for sessions")
-    calendar.add_argument("--start", type=date.fromisoformat, default=date(2010, 6, 7))
-    calendar.add_argument("--end", type=date.fromisoformat, default=date(2026, 12, 31))
+    calendar.add_argument(
+        "--start", type=date.fromisoformat, help="First trade date (default: the files' first)"
+    )
+    calendar.add_argument(
+        "--end", type=date.fromisoformat, help="Last trade date (default: the files' last)"
+    )
     calendar.add_argument("--event", action="append", default=[], help="Limit events by name")
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
@@ -102,6 +106,10 @@ def main() -> None:
         if args.command == "serve":
             serve_json(args.port, BarHandler)
             return
+        if args.command == "calendar":
+            from strategy_core.reference_calendar import FIRST, LAST
+
+            args.start, args.end = args.start or FIRST, args.end or LAST
         if args.command == "calendar" and args.action in ("sessions", "events"):
             from . import calendar_store
 
@@ -120,6 +128,11 @@ def main() -> None:
 
             if args.action == "check":
                 result = calendar_store.summary(args.start, args.end)
+                if result["problems"]:
+                    print(json.dumps(result, indent=2))
+                    raise ValueError(
+                        f"The reference calendar has {len(result['problems'])} problems"
+                    )
             else:
                 from .db import connect, migrate
 

@@ -597,7 +597,7 @@ U = [
     [
         "globex_halt",
         "2026-02-25",
-        "12:00",
+        "12:00:02",
         CH,
         "unscheduled",
         "approx",
@@ -608,7 +608,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-09",
-        "09:34",
+        "09:34:13",
         NY,
         "unscheduled",
         "exact",
@@ -618,7 +618,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-12",
-        "09:35",
+        "09:35:44",
         NY,
         "unscheduled",
         "exact",
@@ -628,7 +628,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-16",
-        "09:30",
+        "09:30:01",
         NY,
         "unscheduled",
         "exact",
@@ -638,7 +638,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-18",
-        "12:56",
+        "12:56:17",
         NY,
         "unscheduled",
         "exact",
@@ -677,6 +677,8 @@ for path in sorted(glob.glob(str(BASE / "collected/cme-holidays/settlements-*.cs
             ]
             events = events or ["settle_gold", "settle_silver", "settle_platinum"]
         elif r["group"] == "rates":
+            if "not the 10-year note" in product:  # e.g. Yield futures on 2027-12-31
+                continue
             if (
                 any(k in note for k in ("2yr", "2-yr", "5yr", "5-yr", "3-yr", "3yr"))
                 and "10" not in note

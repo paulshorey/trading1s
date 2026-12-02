@@ -19,6 +19,8 @@ def summary(start: date, end: date) -> dict:
     events = {}
     for event in rc.event_types():
         span = rc.coverage(event)
+        if span is None:
+            continue  # reported by problems()
         found = rc.occurrences(event, max(span[0], start), min(span[1], end))
         events[event] = {
             "occurrences": len(found),
@@ -64,7 +66,7 @@ def event_rows(start: date, end: date, product: str | None = None, events=()):
                     "event": event,
                     "category": kind["category"],
                     "at_utc": item.at.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "local": item.local.isoformat(timespec="minutes"),
+                    "local": item.local.isoformat(timespec="seconds"),
                     "zone": item.zone,
                     "status": item.status,
                     "precision": item.precision,
