@@ -861,8 +861,12 @@ HORIZON = {
 }
 # Every listed delivery month with a last trade through 2027-12-31 is present; later rows
 # are contracts that already trade, and are not a complete series.
-# They start with the product's sessions, so the countdown to its first expiry counts.
-starts = {r["product"]: r["sessions_from"] for r in read(REF / "products.csv")}
+# They start on the local date of the product's first session open (the Sunday evening
+# before its first trade date), so the countdown to its first expiry counts from the open.
+starts = {
+    r["product"]: (date.fromisoformat(r["sessions_from"]) - timedelta(days=1)).isoformat()
+    for r in read(REF / "products.csv")
+}
 for row in expiry:
     start = min(r[1] for r in expiry if r[0] == row[0])
     product = next(p for p in starts if row[0].endswith("_" + p.lower()))
