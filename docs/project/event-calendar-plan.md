@@ -9,14 +9,14 @@ Bars carry UTC timestamps. A market's schedule is fixed in its own wall-clock ti
 - **Rule**: event, venue, IANA zone, local time, effective start and end dates, source. This is the existing [`rules.csv`](../../lib/strategy-core/src/strategy_core/schedules/rules.csv) format. A change of hours ends one rule and starts another. Where a rule's anchor names a calendar time field, as `globex_open` and `globex_close` do with `market_open` and `market_close`, `venue_clock` takes the time from the calendar library rather than the row's local time, so a dated row alone does not move those instants and the change belongs in the calendar resolver. Anchors that only select the date, such as SGE's `night`, use the row's local time. Rules carry no `known_at` today, so every rule occurrence is visible from its effective date. Rule records need the source's verified availability time, with fields and loader semantics defined before historical regimes are collected, and a replay check for a rule whose evidence postdates its effective start.
 - **Dated occurrence**: event, local date and time, source and `known_at`, the earliest verified time the schedule was public. This is the existing [`published.csv`](../../lib/strategy-core/src/strategy_core/schedules/published.csv) format. A reschedule or cancellation must retire the earlier row from the notice's `known_at` while keeping it visible before then. Record the actual release time and its source separately where available, as [Step 3](plan.md#3-causal-structure-and-clocks) requires, since a delayed release moves the market reaction. The format has no occurrence identifier, actual-release field or supersede and cancel field yet, and `venue_clock` uses every row, so a design for those fields comes before any reschedule is recorded. Its planned tests replay decisions before and after the notice, at the abandoned time and after a cancellation.
 - **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end, the first public notice, and separately the notice that announced the reopening. A decision can use each fact only after its own notice. It never supplies a countdown. Keep it in its own timed record, outside the session edition. No schema or consumer exists yet: `venue_clock` and the edition loader read no halt intervals, so the format, availability fields and how it marks built coverage unknown are defined before section F collection.
-- **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format. Its single `known_at` must precede every segment open, and the feature archive uses it for the countdown to the close. A schedule amendment announced in advance becomes a new edition visible only from its notice. Cutting a surprise halt into an edition would give earlier decisions a countdown to that halt. A notice issued during an open session, such as a 10:00 notice moving that day's close to noon, cannot be represented: the edition validator rejects a `known_at` after the open, and backdating it leaks the new close. How to model it is an open design decision. Until then, keep the originally announced countdown up to the notice and suppress it from the notice onward. Replay with and without the notice must give identical values and missingness before it.
+- **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format, which stores segment ends as UTC instants with no zone, so the source's local times and zone go into the edition's evidence (or new fields) to keep each conversion auditable. Its single `known_at` must precede every segment open, and the feature archive uses it for the countdown to the close. A schedule amendment announced in advance becomes a new edition visible only from its notice. Cutting a surprise halt into an edition would give earlier decisions a countdown to that halt. A notice issued during an open session, such as a 10:00 notice moving that day's close to noon, cannot be represented: the edition validator rejects a `known_at` after the open, and backdating it leaks the new close. How to model it is an open design decision. Until then, keep the originally announced countdown up to the notice and suppress it from the notice onward. Replay with and without the notice must give identical values and missingness before it.
 
 Rules for every record:
 
 1. Use the zone the event follows, which is usually the one its source states. CME ties the 6L settlement to São Paulo time and ICE keeps the Brent settlement on New York time, so neither belongs in the exchange's home zone. Never store a UTC offset or a "winter/summer" pair. Resolve instants with the pinned tzdata wheel, as `venue_clock.instant` does, and fail on a nonexistent or ambiguous local time.
 2. Keep the source URL, retrieval date and a SHA-256 of the retrieved document. The CSV and edition formats hold only the URL today, so this needs a content-addressed source manifest that every record references, defined before bulk collection. Prefer the exchange or publisher, then an archived copy of its page, then a secondary source marked as such.
 3. Keep unknown periods unknown. A rule with no evidence for a date yields a missing clock, never a carried-forward time.
-4. Set `known_at` from a publication stamp. Where none exists, use the retrieval date and accept the coverage gap.
+4. Set `known_at` from a publication stamp. Where none exists, use the retrieval date and accept the coverage gap. For a session edition this cannot work today: the loader rejects a `known_at` after any segment open, and backdating leaks the close countdown. Sessions known only from later evidence need separate semantics for the factual schedule (used to build partitions) and its causal availability (gating the countdown), an open design decision that precedes such editions.
 
 ### Zones and clock changes
 
@@ -82,7 +82,7 @@ The shared US set is the US series among the 44 published event series in `rules
 
 ## Checklist
 
-Each item is done when its records exist in the formats above with sources, and the acceptance check in [validation](#validation) passes. Bar-based checks run only on authorized periods. For the reserved holdout, gather documents only.
+Each item is done when its records exist in the formats above with sources, and the acceptance check in [validation](#validation) passes. Every input named in the product tables is in scope even if no item below names it. Prerequisites for section A beyond 2022: extend and test the JSON edition loader, which rejects later trade dates. Bar-based checks run only on authorized periods. For the reserved holdout, gather documents only.
 
 ### A. Exchange sessions and trade dates (gates Step 1)
 
@@ -119,7 +119,8 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 
 - [ ] NYSE regular hours, early closes and closures before 2016, and its closing-imbalance time before November 2025.
 - [ ] Nasdaq for the whole period: regular hours, early closes, closures, closing-cross and imbalance times.
-- [ ] Frankfurt (Xetra, Eurex), London (LSE, LME, ICE), Zurich (SIX) sessions and holidays, 2010–2026.
+- [ ] Frankfurt (Xetra, Eurex), London (LSE, LME, ICE), Zurich (SIX) sessions and holidays, 2010–2026. TARGET closing days.
+- [ ] Henry Hub cash trading hours and bidweek dates, and ICE gas sessions, for NG.
 - [ ] Tokyo before 2016 and Osaka before 2026, including lunch-break and closing-time changes and the 2020 metals transfer.
 - [ ] Shanghai SGE and SHFE before November 2025, including the start of night sessions and holiday closures of the night session. INE crude hours, session changes and holidays from its 2018 launch.
 - [ ] Hong Kong and Shanghai cash equities.
@@ -132,10 +133,10 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] ECB reference rate fixing and publication times.
 - [ ] Tokyo fixing and the New York and Tokyo option cuts.
 - [ ] PTAX windows and publication, with methodology changes.
-- [ ] London gold, silver and platinum fixes and the auctions that replaced them.
+- [ ] London gold, silver and platinum fixes and the auctions that replaced them. Shanghai Gold Benchmark auction times from April 2016, resolving the 14:15 versus 15:00 afternoon conflict.
 - [ ] ICE Brent settlement and the Platts window.
-- [ ] Treasury auction calendar: announcement, bid deadline and result times per auction.
-- [ ] Index rebalance and option expiry dates.
+- [ ] Treasury auction calendar: announcement, bid deadline and result times per auction. Month-end index extension dates, quarterly refunding announcements and Fed purchase schedules.
+- [ ] Index rebalance and option expiry dates. VIX settlement instants and their changes.
 
 ### F. Scheduled releases and unscheduled events
 
