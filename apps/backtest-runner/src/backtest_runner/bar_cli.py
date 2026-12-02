@@ -106,6 +106,8 @@ def main() -> None:
     )
     structure.add_argument("output", type=Path)
     structure.add_argument("--data-root", type=Path, default=ROOT / "data/research")
+    load = sub.add_parser("load-structure", help="Load a sealed annual dataset into trading1s")
+    load.add_argument("manifest", type=Path)
     simulation.add_argument(
         "--structure", type=Path, help="Compare breach and RSI timeframe filters"
     )
@@ -186,6 +188,10 @@ def main() -> None:
             from .structure_archive import publish
 
             result = publish(args.data_root, args.output)
+        elif args.command == "load-structure":
+            from .structure_store import load
+
+            result = load(args.manifest)
         elif args.command == "simulate-gc-2021":
             from strategy_core.bar_simulator import Assumptions
 
