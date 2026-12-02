@@ -426,7 +426,7 @@ def build_sessions(
                 or index.read_bytes() != (dest / "manifest.json").read_bytes()
                 or any(digest(dest / p["path"]) != p["sha256"] for p in parts)
             ):
-                raise ValueError(f"Existing partition set differs: {dest}")
+                raise ValueError(f"Existing partition set differs: {dest}") from None
         if reference and verify_replay:
             receipt = Path(tmp) / "window-parity.json"
             receipt.write_text(
