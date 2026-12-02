@@ -367,3 +367,41 @@ def test_simulator_requires_matching_decisions_but_no_outcome_files(
     (decisions / (dates[-1] + ".npz")).write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="Decision or feature source"):
         runner.simulate(*args)
+
+
+def test_signal_viewport_matches_delivery_and_asof_clock(tmp_path, decision_source):
+    from backtest_runner.feature_archive import build_features
+    from backtest_runner.signal_chart import ChartArchive
+
+    source, days, _ = decision_source
+    published = tmp_path / "gc-history-v4/GC-2021"
+    published.parent.mkdir()
+    published.symlink_to(source)
+    build_features([source], tmp_path / "delivery-features-test")
+    chart = ChartArchive(tmp_path)
+    assert chart.catalog() == {"GC": days}
+    session = chart.session("GC", days[2])[0]
+    start, end = session["start"], session["end"]
+    symbol = session["front"]
+    assert symbol == "GCJ1"
+    middle = chart.viewport("GC", days[2], symbol, start, end)
+    assert middle["resolution"] == "10m@10s"
+    assert all(len(p["points"]) == 360 for p in middle["panes"])
+    fine = chart.viewport("GC", days[2], symbol, start + 2, start + 5)
+    p, fast, mid, slow = fine["panes"]
+    assert p["points"][0][1::2] == [0, 2]  # The first print was two seconds ago.
+    assert [row[0] for row in fast["points"]] == list(range(start + 2, start + 5))
+    # First seconds use the actual previous session's completed middle and slow emissions.
+    assert (
+        mid["points"][0][3] == slow["points"][0][3] == start + 2 - (to_ns(days[1]) // SECOND + 1800)
+    )
+    with pytest.raises(ValueError, match="inside the selected session"):
+        chart.viewport("GC", days[2], symbol, start - 1, end)
+    with pytest.raises(ValueError, match="published outright"):
+        chart.viewport("GC", days[2], "../unknown", start, end)
+    degraded = chart.session("GC", days[3])[0]
+    blank = chart.viewport("GC", days[3], symbol, degraded["start"], degraded["start"] + 1)
+    assert all(p["points"][0][1:3] == [None, None] for p in blank["panes"])
+    (tmp_path / "delivery-features-test/GC" / days[2] / (symbol + ".npz")).write_bytes(b"bad")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        chart.viewport("GC", days[2], symbol, start, end)
