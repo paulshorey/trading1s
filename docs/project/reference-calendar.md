@@ -156,7 +156,7 @@ The third query returns the unscheduled March 15, 2020 action as the previous st
 
 ### Changing the data
 
-1. Most packaged files are written by the scripts in `scripts/calendar/`: `assemble.py` writes `sources.csv`, `contracts.csv`, `product_terms.csv`, `session_exceptions.csv`, `event_types.csv` and most of `event_dates/`. Change the script or its input rather than its output, rerun it and every script after it through `assemble.py`, and check that every packaged file the change touches moved (an expiry is both a `contracts.csv` row and a `last_trade_*` occurrence). A new document gets a row in the `sources` list in `assemble.py`.
+1. Edit `products.csv` and `session_templates.csv` by hand. Every other file is written by the scripts in `scripts/calendar/`: `assemble.py` writes `sources.csv`, `contracts.csv`, `product_terms.csv`, `session_exceptions.csv` and `event_dates/`, and runs `build_events.py`, which writes `event_rules.csv` and `event_types.csv` before `assemble.py` finishes the latter. Change the script or its input rather than its output, so the next rebuild keeps the change; rerun it and every script after it through `assemble.py`, and check that every packaged file the change touches moved (an expiry is both a `contracts.csv` row and a `last_trade_*` occurrence). A new document gets a row in the `sources` list in `assemble.py`.
 2. Run `uv run research calendar check` and the tests in `lib/strategy-core/tests/test_reference_calendar.py`.
 3. Open a PR. After it merges, run `uv run research calendar load` from the primary checkout. It stores a new edition beside the earlier ones, which stay for datasets that recorded them.
 
@@ -228,4 +228,4 @@ About 19,000 dated rows are stored. Of the scheduled ones, 89% have a documented
 
 ## Rebuilding
 
-The collection and derivation scripts are in [`scripts/calendar/`](../../scripts/calendar). They read saved documents, collected CSVs and bar-scan outputs under `~/tmp_trading/calendar-build/` and write the reference files with `assemble.py`. That working folder is outside git, so a full rebuild needs it or a fresh collection. Edit a CSV by hand for a correction and name its source. Run `uv run research calendar check` before committing.
+The collection and derivation scripts are in [`scripts/calendar/`](../../scripts/calendar). They read saved documents, collected CSVs and bar-scan outputs under `~/tmp_trading/calendar-build/` and write the reference files with `assemble.py`. That working folder is outside git, so a full rebuild needs it or a fresh collection. Make corrections as described in [Changing the data](#changing-the-data).
