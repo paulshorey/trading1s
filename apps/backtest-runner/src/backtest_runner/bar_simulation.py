@@ -91,18 +91,25 @@ def simulate(data_root, output, start, end, spec, *, every_second=False):
         info = m["sessions"][day]
         chosen = row["selected"]
         selected = (chosen["symbol"], chosen["delivery"]) if chosen else None
-        ends, features = dataset_day(seal, day, decisions=decisions)
-        if chosen != dec["sessions"][day]["selected"] or not np.array_equal(
-            ends, session_clock(info)
+        ends, features = dataset_day(seal, day)
+        feature_day = json.loads((seal.parent.parent / day / "manifest.json").read_text())
+        decision_day = dec["sessions"][day]
+        decision_file = decisions / f"{day}.npz"
+        if (
+            feature_day["source_manifest"] != source_id
+            or feature_day["selection"]["selected"] != chosen
+            or decision_day["selected"] != chosen
+            or digest(decision_file) != decision_day["sha256"]
+            or not np.array_equal(ends, session_clock(info))
         ):
-            raise ValueError(f"Selection or feature clock mismatch on {day}")
+            raise ValueError(f"Decision or feature source, selection or clock mismatch on {day}")
         keys = {selected} if selected else set()
         for portfolio in portfolios.values():
             if portfolio.position:
                 order = portfolio.position.order
                 keys.add((order.symbol, order.delivery))
         tapes = day_tapes(source, parts, mappings, day, info, ends, keys, selected)
-        with np.load(decisions / f"{day}.npz", allow_pickle=False) as base:
+        with np.load(decision_file, allow_pickle=False) as base:
             if not np.array_equal(ends, base["end_ns"]):
                 raise ValueError(f"Decision clock mismatch on {day}")
             eligible = base["eligible"]
