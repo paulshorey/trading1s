@@ -33,6 +33,8 @@ uv run research simulate-gc-2021 data/research/gc-structure-simulations --struct
 
 Set `structure_manifest` to the manifest path printed by the first command. Its filename stem is the dataset ID. The seal fingerprints the builder, feature definitions, source partitions' manifest, decision and feature datasets, dates, selection and daily file digests. The loader uses the project's `TRADING1S_DATABASE_URL`, requires database `trading1s`, and applies the additive structure migration when earlier migrations are current. Each day is a transaction. The loader verifies the bytes of every SQL value in decision order by binary COPY read-back, including on retry. The training view exposes a dataset after all dates are registered. Pin the dataset ID when querying.
 
+The sealed annual files and manifest totaled 396,139,714 bytes. In a fresh PostgreSQL 18 rehearsal, loading and reading back all values took 139 seconds. The second table and its index occupied 3,840,598,016 bytes, about 181 bytes per scheduled decision. These sizes exclude source bars, the original indicator archive, WAL and backups.
+
 ```sql
 SELECT end_ns, symbol, middle_price_trend, middle_agree_rsi_fast,
        middle_agree_rsi_middle, middle_agree_rsi_slow,
