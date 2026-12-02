@@ -2,6 +2,16 @@ import { defineConfig } from "vite";
 import { fileURLToPath, URL } from "node:url";
 export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
+  build: {
+    rollupOptions: {
+      input: {
+        catalog: fileURLToPath(new URL("./index.html", import.meta.url)),
+        signals: fileURLToPath(
+          new URL("./signals/index.html", import.meta.url),
+        ),
+      },
+    },
+  },
   server: {
     port: 4400,
     strictPort: true,
