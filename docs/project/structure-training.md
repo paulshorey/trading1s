@@ -113,3 +113,15 @@ The extra price-structure requirements left the common sample at 108,452 eligibl
 Every-second replay also reproduced both follow-up ledgers. Across the four annual runs an independent audit checked 142,169 trade records, including the repeated controls. The follow-up base run is `254fdf452ed1319821fcc10983608ef529c05a32ebd07cbaeccf26439c667d58` and the stress run is `9260d2a287ff7e1b7f97631edd93ff6ff443c35db503b522039dec2a96e3c198`.
 
 All four simulations above used the structure dataset in the artifact table. The reader also accepts the earlier v1 edition `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a`, whose 252 daily files match that dataset byte for byte. Each manifest records its own builder identity.
+
+### Forward direction at 15 minutes
+
+A separate diagnostic measured all qualifying signals, including those a portfolio would skip while holding a position. The comparison fixed the 900 scheduled-open-second horizon, three policies and evaluation rule before reading endpoint returns. It used the common 108,452 decision minutes above. A signal contributed only when the corresponding [decision horizon mask](decision-view.md) was zero, which requires observed endpoint closes on the same delivery and trade date with known intervening coverage. The target was direction times the difference in closes, divided by the verified GC tick size. This is a price-movement measure with no fill or fee assumptions.
+
+| Signal | Usable signals | Long / short | Favorable / flat / adverse | Mean signed move, ticks | 95% interval for difference from price control, ticks |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Price control | 10,653 | 5,298 / 5,355 | 5,315 / 237 / 5,101 | +1.43 | Reference |
+| All three RSI | 418 | 214 / 204 | 207 / 4 / 207 | +3.72 | −4.02 to +8.90 |
+| All three price and RSI trends | 163 | 96 / 67 | 71 / 0 / 92 | −1.58 | −12.51 to +5.95 |
+
+The comparison resampled the same 252 whole trade dates with replacement for all policies, 20,000 times with NumPy seed 2021. Each sampled mean divides total signed ticks by the number of usable signals. The prespecified improvement criterion required the lower 95% percentile bounds for both mean movement and improvement over the price control to exceed zero. Neither confirmation rule met it. The intervals for mean movement were +0.17 to +2.69 ticks for price, −2.96 to +10.60 for all RSI and −11.48 to +7.70 for all price and RSI. Requiring a print exactly at the horizon selects a more actively traded sample. Keep these retrospective labels separate from decision-time features.
