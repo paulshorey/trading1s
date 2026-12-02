@@ -71,7 +71,7 @@ for o in rc.occurrences("fomc_statement", date(2021, 11, 1), date(2021, 12, 31))
 
 # Model inputs for decision times given as UTC nanoseconds.
 ends = np.array([int(datetime(2021, 11, 3, 13, tzinfo=UTC).timestamp()) * rc.NS])
-since, until = rc.distances(ends, "fomc_statement")                # 3,610,800 s and 18,000 s
+since, until = rc.distances(ends, "fomc_statement")  # 3,610,800 s and 18,000 s
 since, until = rc.category_distances(ends, "macro_release", "ZN")  # 2,700 s and 3,600 s
 clocks = rc.session_distances("ZN", ends)  # open_since, open_until, close_since, close_until
 ```
