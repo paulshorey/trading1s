@@ -25,6 +25,7 @@ class Unit(StrEnum):
     ATR = "atr"  # price distance divided by the same window's ATR
     RATIO = "ratio"  # dimensionless, such as close location 0..1 or delta -1..1
     INDEX = "index_0_100"  # bounded oscillator such as RSI
+    RSI_POINTS = "rsi_points"  # Signed changes in oscillator points.
     LOG_RATIO = "log_ratio"  # log of a quantity relative to its own trailing average
     SECONDS = "seconds"  # elapsed time
     FLAG = "flag"  # 0 or 1
