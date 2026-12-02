@@ -40,6 +40,8 @@ NS = 1_000_000_000
 GROUPS = ("equity", "fx", "energy", "metals", "rates")
 STATUSES = ("scheduled", "unscheduled", "cancelled")
 ANCHOR = re.compile(r"^(open|close)(?:([+-])(\d+)m)?$")
+GATES = ("weekdays", "mcal", "globex", "clearing")
+FIRST, LAST = date(2010, 6, 7), date(2027, 12, 31)  # trade dates the files cover
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,11 @@ def to_utc(local: datetime, name: str) -> datetime:
     if instant.astimezone(tz).replace(tzinfo=None) != local:
         raise ValueError(f"Nonexistent local time {local} in {name}")
     return instant
+
+
+def midnight_utc(day: date, name: str) -> datetime:
+    """The first instant of a local date. Unlike `to_utc` it accepts a skipped midnight."""
+    return datetime.combine(day, time(), tzinfo=zone(name)).astimezone(UTC)
 
 
 def clock(text: str) -> time:
@@ -253,21 +260,30 @@ def _dated() -> dict[str, dict[date, tuple[dict, ...]]]:
 
 
 @cache
-def _venue_days(name: str, year: int) -> dict[date, tuple[datetime, datetime]]:
-    """Open days of a library calendar with their wall-clock open and close."""
+def _venue_days(
+    name: str, year: int
+) -> tuple[dict[date, tuple[datetime, datetime]], dict[date, datetime]]:
+    """Open days of a library calendar with their wall-clock open and close, and the night
+    opens by the local date of the evening they start (a session that opens on an earlier
+    date than its venue day, as SHFE's does)."""
     calendar = mcal.get_calendar(name)
-    schedule = calendar.schedule(f"{year}-01-01", f"{year}-12-31")
-    found = {}
+    schedule = calendar.schedule(f"{year}-01-01", f"{year + 1}-01-15")
+    found, nights = {}, {}
     for day, row in schedule.iterrows():
         opened = row["market_open"].tz_convert(calendar.tz).tz_localize(None).to_pydatetime()
         closed = row["market_close"].tz_convert(calendar.tz).tz_localize(None).to_pydatetime()
         found[day.date()] = (opened, closed)
-    return found
+        if opened.date() < day.date():
+            nights[opened.date()] = opened
+    return found, nights
 
 
 @cache
-def _scope_segments(scope: str, year: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
-    """Open and close instants of a group's or product's sessions around one year."""
+def _scope_segments(
+    scope: str, year: int
+) -> tuple[tuple[int, ...], tuple[int, ...], tuple[date, ...]]:
+    """Open and close instants and trade dates of a group's or product's sessions around
+    one year."""
     members = [p for p in products() if scope in scopes(p)]
     if not members:
         raise ValueError(f"No product in session scope {scope}")
@@ -275,21 +291,29 @@ def _scope_segments(scope: str, year: int) -> tuple[tuple[int, ...], tuple[int, 
     return (
         tuple(int(s.open.timestamp()) for s in found),
         tuple(int(s.close.timestamp()) for s in found),
+        tuple(s.trade_date for s in found),
     )
 
 
-def _in_session(scope: str, instant: datetime) -> bool:
-    opens, closes = _scope_segments(scope, instant.year)
+def _session_trade_date(scope: str, instant: datetime) -> date | None:
+    """The trade date of the scope's segment holding the instant, or None when closed."""
+    opens, closes, days = _scope_segments(scope, instant.year)
     stamp = int(instant.timestamp())
     index = bisect_right(opens, stamp) - 1
-    return index >= 0 and stamp <= closes[index]
+    return days[index] if index >= 0 and stamp <= closes[index] else None
 
 
 def _rule_occurrence(event: str, rule: dict, day: date) -> Occurrence | None:
     gate, _, name = rule["calendar"].partition(":")
+    if gate not in GATES or bool(name) == (gate == "weekdays"):
+        raise ValueError(f"{event}: unknown gate {rule['calendar']!r}")
     anchor = ANCHOR.match(rule["local_time"])
-    if gate == "mcal":
-        session = _venue_days(name, day.year).get(day)
+    if gate == "mcal" and rule["local_time"] == "night":
+        local = _venue_days(name, day.year)[1].get(day)
+        if local is None:
+            return None  # no night session starts this evening
+    elif gate == "mcal":
+        session = _venue_days(name, day.year)[0].get(day)
         if session is None:
             return None
         if anchor:
@@ -300,13 +324,17 @@ def _rule_occurrence(event: str, rule: dict, day: date) -> Occurrence | None:
             local = datetime.combine(day, clock(rule["local_time"]))
             if local > session[1]:
                 return None  # after an early close
-    elif anchor:
-        raise ValueError(f"{event}: an open or close anchor needs a venue calendar")
+    elif anchor or rule["local_time"] == "night":
+        raise ValueError(f"{event}: an open, close or night anchor needs a venue calendar")
     else:
         local = datetime.combine(day, clock(rule["local_time"]))
     instant = to_utc(local, rule["zone"])
-    if gate == "globex" and not _in_session(name, instant):
-        return None
+    if gate in ("globex", "clearing"):
+        # `clearing` also needs the segment to clear on this date: no settlement or pit
+        # session on a bank holiday whose Globex hours belong to the next trade date.
+        trade = _session_trade_date(name, instant)
+        if trade is None or (gate == "clearing" and trade != day):
+            return None
     return Occurrence(event, instant, local, rule["zone"], "scheduled", "exact", rule["source"])
 
 
@@ -386,6 +414,23 @@ def _nearest(ends, earlier, later, inside):
     return since, until
 
 
+@cache
+def _instants(event: str) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """Every occurrence and the scheduled ones in the covered range, in UTC nanoseconds,
+    and the covered range as [lo, hi) in nanoseconds, from local midnights in the event's
+    zone."""
+    span = coverage(event)
+    items = occurrences(event, *span)
+    every = np.array([int(i.at.timestamp()) * NS for i in items], dtype=np.int64)
+    planned = np.array(
+        [int(i.at.timestamp()) * NS for i in items if i.status == "scheduled"], dtype=np.int64
+    )
+    name = event_types()[event]["zone"]
+    lo = int(midnight_utc(span[0], name).timestamp()) * NS
+    hi = int(midnight_utc(span[1] + DAY, name).timestamp()) * NS
+    return every, planned, lo, hi
+
+
 def distances(ends_ns: np.ndarray, event: str) -> tuple[np.ndarray, np.ndarray]:
     """One event type as two model inputs: seconds since its previous occurrence and
     seconds until its next scheduled one.
@@ -395,18 +440,9 @@ def distances(ends_ns: np.ndarray, event: str) -> tuple[np.ndarray, np.ndarray]:
     have counted down to; the elapsed time includes them.
     """
     ends = np.asarray(ends_ns, dtype=np.int64)
-    span = coverage(event)
-    if span is None or not len(ends):
+    if coverage(event) is None or not len(ends):
         return np.full(len(ends), np.nan), np.full(len(ends), np.nan)
-    first = pd.Timestamp(int(ends.min()), tz="UTC").date() - 2 * DAY
-    last = pd.Timestamp(int(ends.max()), tz="UTC").date() + 2 * DAY
-    items = occurrences(event, max(span[0], first - 400 * DAY), min(span[1], last + 400 * DAY))
-    every = np.array([int(i.at.timestamp()) * NS for i in items], dtype=np.int64)
-    planned = np.array(
-        [int(i.at.timestamp()) * NS for i in items if i.status == "scheduled"], dtype=np.int64
-    )
-    lo = int(to_utc(datetime.combine(span[0], time()), "UTC").timestamp()) * NS
-    hi = int(to_utc(datetime.combine(span[1] + DAY, time()), "UTC").timestamp()) * NS
+    every, planned, lo, hi = _instants(event)
     return _nearest(ends, every, planned, (ends >= lo) & (ends < hi))
 
 
@@ -463,8 +499,10 @@ def edition() -> str:
     return digest.hexdigest()
 
 
-def problems(start: date = date(2010, 6, 6), end: date = date(2026, 12, 31)) -> list[str]:
+def problems(start: date = FIRST, end: date = LAST) -> list[str]:
     """Check every file against the others and resolve every row. An empty list passes."""
+    if start > end:
+        raise ValueError(f"The range {start}..{end} is reversed")
     found: list[str] = []
     known = {row["source"] for row in rows("sources.csv")}
 
@@ -495,7 +533,7 @@ def problems(start: date = date(2010, 6, 6), end: date = date(2026, 12, 31)) -> 
     for product in products():
         try:
             segments(product, start, end)
-        except ValueError as error:
+        except (OSError, ValueError) as error:
             found.append(f"sessions {product}: {error}")
     for event, kind in event_types().items():
         if kind["scheduled"] not in ("0", "1"):
@@ -523,6 +561,12 @@ def problems(start: date = date(2010, 6, 6), end: date = date(2026, 12, 31)) -> 
                 found.append(f"event_rules: overlapping {event} rules from {later['valid_from']}")
         for rule in rules:
             source(rule["source"], f"event_rules {event}")
+            gate, _, name = rule["calendar"].partition(":")
+            if gate not in GATES or bool(name) == (gate == "weekdays"):
+                found.append(f"event_rules: {event} has unknown gate {rule['calendar']!r}")
+            text = rule["local_time"]
+            if not (ANCHOR.match(text) or text == "night" or re.fullmatch(r"\d\d:\d\d", text)):
+                found.append(f"event_rules: {event} has invalid local time {text!r}")
     for event, days in _dated().items():
         if event not in event_types():
             found.append(f"event_dates: unknown event {event}")
@@ -538,7 +582,7 @@ def problems(start: date = date(2010, 6, 6), end: date = date(2026, 12, 31)) -> 
                 span = coverage(event)
                 if span:
                     occurrences(event, max(span[0], start), min(span[1], end))
-            except (ValueError, KeyError, RuntimeError) as error:
+            except (OSError, ValueError, KeyError, RuntimeError) as error:
                 found.append(f"occurrences {event}: {error}")
     seen = set()
     for row in contracts():

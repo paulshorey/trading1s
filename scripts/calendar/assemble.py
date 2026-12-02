@@ -302,23 +302,22 @@ write(
 )
 
 # ---------------------------------------------------------------- contracts
+NOTES = {
+    "match": "Last bar within the hour before the last-trade time",
+    "same_day": "Last bar on the last-trade day",
+    "early": "Last bar before the last-trade day (thin trading)",
+    "open": "Not expired at the end of the scanned bars",
+    "none_past": "Listed by the product's month cycle; no bars in the archive",
+    "none_future": "Listed by the product's month cycle; no bars by the end of the scan",
+}
 rows, expiry = [], []
-for r in read(BASE / "contract-compare.csv"):
+for r in read(BASE / "contract-compare.csv"):  # written by contract_terms.py
     root = r["product"]
     y, m = map(int, r["delivery"].split("-"))
     clock = r["rule_time_ct"]
-    if root == "6L" and (y, m) < (2011, 10):
-        clock = "14:00"
     fn = terms.first_notice(root, y, m)
-    seen = r["class"] in ("match", "same_day")
-    basis = "rule+observed" if seen else "rule"
-    note = {
-        "match": "Last bar within the hour before the last-trade time",
-        "same_day": "Last bar on the last-trade day",
-        "early": "Last bar before the last-trade day (thin trading)",
-        "open": "Not expired at the end of the scanned bars",
-    }[r["class"]]
-    last_obs = r["last_bar_utc"][:10] if r["class"] != "open" else ""
+    basis = "rule+observed" if r["class"] in ("match", "same_day") else "rule"
+    last_obs = r["last_bar_utc"][:10] if r["class"] in ("match", "same_day", "early") else ""
     source = "cl-rule-2018" if root == "CL" else "contract-rules"
     rows.append(
         [
@@ -333,7 +332,7 @@ for r in read(BASE / "contract-compare.csv"):
             fn.isoformat() if fn else "",
             basis,
             source,
-            note,
+            NOTES[r["class"]],
         ]
     )
     expiry.append(
@@ -361,6 +360,7 @@ for r in read(BASE / "contract-compare.csv"):
                 f"{r['symbol']} {r['delivery']}: first notice day (date-level event, marked at midnight)",
             ]
         )
+rows.sort(key=lambda r: (r[0], r[1]))
 write(
     REF / "contracts.csv",
     [
@@ -597,7 +597,7 @@ U = [
     [
         "globex_halt",
         "2026-02-25",
-        "12:00",
+        "12:00:02",
         CH,
         "unscheduled",
         "approx",
@@ -608,7 +608,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-09",
-        "09:34",
+        "09:34:13",
         NY,
         "unscheduled",
         "exact",
@@ -618,7 +618,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-12",
-        "09:35",
+        "09:35:44",
         NY,
         "unscheduled",
         "exact",
@@ -628,7 +628,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-16",
-        "09:30",
+        "09:30:01",
         NY,
         "unscheduled",
         "exact",
@@ -638,7 +638,7 @@ U = [
     [
         "us_circuit_breaker",
         "2020-03-18",
-        "12:56",
+        "12:56:17",
         NY,
         "unscheduled",
         "exact",
@@ -677,14 +677,13 @@ for path in sorted(glob.glob(str(BASE / "collected/cme-holidays/settlements-*.cs
             ]
             events = events or ["settle_gold", "settle_silver", "settle_platinum"]
         elif r["group"] == "rates":
-            if (
-                any(k in note for k in ("2yr", "2-yr", "5yr", "5-yr", "3-yr", "3yr"))
-                and "10" not in note
-            ):
+            # Rows for other contracts (2-, 3- and 5-year notes, Yield futures) name them in
+            # `product`; a footnote about them in `note` leaves the group's own time.
+            if "not the 10-year note" in product:
                 continue
             events = ["settle_rates"]
         elif r["group"] == "fx":
-            events = ["settle_fx"]
+            events = ["settle_fx", "settle_6l"]  # the notices' "FX Products" include 6L
         else:
             continue
         for e in events:
@@ -860,6 +859,18 @@ HORIZON = {
     "russell_reconstitution": ("2010-06-07", "2026-12-31"),
     "nasdaq100_reconstitution": ("2010-06-07", "2027-12-31"),
 }
+# Every listed delivery month with a last trade through 2027-12-31 is present; later rows
+# are contracts that already trade, and are not a complete series.
+# They start on the local date of the product's first session open (the Sunday evening
+# before its first trade date), so the countdown to its first expiry counts from the open.
+starts = {
+    r["product"]: (date.fromisoformat(r["sessions_from"]) - timedelta(days=1)).isoformat()
+    for r in read(REF / "products.csv")
+}
+for row in expiry:
+    start = min(r[1] for r in expiry if r[0] == row[0])
+    product = next(p for p in starts if row[0].endswith("_" + p.lower()))
+    HORIZON[row[0]] = (min(start, starts[product]), "2027-12-31")
 spans = collections.defaultdict(lambda: ["9999", "0000"])
 for path in sorted((REF / "event_dates").glob("*.csv")):
     for r in read(path):

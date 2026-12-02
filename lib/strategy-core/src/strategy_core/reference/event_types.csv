@@ -69,25 +69,25 @@ russell_reconstitution,index_event,FTSE Russell,America/New_York,RTY equity,1,20
 globex_halt,market_halt,CME Globex,America/Chicago,all,0,2010-06-07,2026-08-30,Start of an unscheduled Globex halt or delayed open
 globex_resume,market_halt,CME Globex,America/Chicago,all,0,2010-06-07,2026-08-30,End of an unscheduled Globex halt
 us_circuit_breaker,market_halt,US equity markets,America/New_York,equity,0,2010-06-07,2026-11-30,Market-wide circuit breaker halt
-last_trade_6b,contract_expiry,CME Group,America/Chicago,6B,1,2010-06-14,2027-12-13,Last trade of each 6B delivery month
-last_trade_6e,contract_expiry,CME Group,America/Chicago,6E,1,2010-06-14,2027-12-13,Last trade of each 6E delivery month
-last_trade_6j,contract_expiry,CME Group,America/Chicago,6J,1,2010-06-14,2027-12-13,Last trade of each 6J delivery month
-last_trade_6l,contract_expiry,CME Group,America/Chicago,6L,1,2010-06-30,2027-01-29,Last trade of each 6L delivery month
-last_trade_6s,contract_expiry,CME Group,America/Chicago,6S,1,2010-06-14,2028-06-16,Last trade of each 6S delivery month
-last_trade_cl,contract_expiry,CME Group,America/Chicago,CL,1,2010-06-22,2032-12-28,Last trade of each CL delivery month
-last_trade_es,contract_expiry,CME Group,America/Chicago,ES,1,2010-06-18,2027-09-17,Last trade of each ES delivery month
-last_trade_gc,contract_expiry,CME Group,America/Chicago,GC,1,2010-06-28,2029-12-27,Last trade of each GC delivery month
-first_notice_gc,first_notice,CME Group,America/Chicago,GC,1,2010-05-28,2029-11-30,First notice day of each GC delivery month
-last_trade_ng,contract_expiry,CME Group,America/Chicago,NG,1,2010-06-28,2032-12-29,Last trade of each NG delivery month
-last_trade_nq,contract_expiry,CME Group,America/Chicago,NQ,1,2010-06-18,2029-12-21,Last trade of each NQ delivery month
-last_trade_pl,contract_expiry,CME Group,America/Chicago,PL,1,2010-06-28,2028-10-27,Last trade of each PL delivery month
-first_notice_pl,first_notice,CME Group,America/Chicago,PL,1,2010-05-28,2028-09-29,First notice day of each PL delivery month
-last_trade_rty,contract_expiry,CME Group,America/Chicago,RTY,1,2017-09-15,2027-03-19,Last trade of each RTY delivery month
-last_trade_si,contract_expiry,CME Group,America/Chicago,SI,1,2010-06-28,2030-07-29,Last trade of each SI delivery month
-first_notice_si,first_notice,CME Group,America/Chicago,SI,1,2010-05-28,2030-06-28,First notice day of each SI delivery month
-last_trade_ym,contract_expiry,CME Group,America/Chicago,YM,1,2010-06-18,2027-03-19,Last trade of each YM delivery month
-last_trade_zn,contract_expiry,CME Group,America/Chicago,ZN,1,2010-06-21,2027-03-19,Last trade of each ZN delivery month
-first_notice_zn,first_notice,CME Group,America/Chicago,ZN,1,2010-05-28,2027-02-26,First notice day of each ZN delivery month
+last_trade_6b,contract_expiry,CME Group,America/Chicago,6B,1,2010-06-06,2027-12-31,Last trade of each 6B delivery month
+last_trade_6e,contract_expiry,CME Group,America/Chicago,6E,1,2010-06-06,2027-12-31,Last trade of each 6E delivery month
+last_trade_6j,contract_expiry,CME Group,America/Chicago,6J,1,2010-06-06,2027-12-31,Last trade of each 6J delivery month
+last_trade_6l,contract_expiry,CME Group,America/Chicago,6L,1,2010-06-06,2027-12-31,Last trade of each 6L delivery month
+last_trade_6s,contract_expiry,CME Group,America/Chicago,6S,1,2010-06-06,2027-12-31,Last trade of each 6S delivery month
+last_trade_cl,contract_expiry,CME Group,America/Chicago,CL,1,2010-06-06,2027-12-31,Last trade of each CL delivery month
+last_trade_es,contract_expiry,CME Group,America/Chicago,ES,1,2010-06-06,2027-12-31,Last trade of each ES delivery month
+last_trade_gc,contract_expiry,CME Group,America/Chicago,GC,1,2010-06-06,2027-12-31,Last trade of each GC delivery month
+first_notice_gc,first_notice,CME Group,America/Chicago,GC,1,2010-05-28,2027-12-31,First notice day of each GC delivery month
+last_trade_ng,contract_expiry,CME Group,America/Chicago,NG,1,2010-06-06,2027-12-31,Last trade of each NG delivery month
+last_trade_nq,contract_expiry,CME Group,America/Chicago,NQ,1,2010-06-06,2027-12-31,Last trade of each NQ delivery month
+last_trade_pl,contract_expiry,CME Group,America/Chicago,PL,1,2010-06-06,2027-12-31,Last trade of each PL delivery month
+first_notice_pl,first_notice,CME Group,America/Chicago,PL,1,2010-05-28,2027-12-31,First notice day of each PL delivery month
+last_trade_rty,contract_expiry,CME Group,America/Chicago,RTY,1,2017-07-09,2027-12-31,Last trade of each RTY delivery month
+last_trade_si,contract_expiry,CME Group,America/Chicago,SI,1,2010-06-06,2027-12-31,Last trade of each SI delivery month
+first_notice_si,first_notice,CME Group,America/Chicago,SI,1,2010-05-28,2027-12-31,First notice day of each SI delivery month
+last_trade_ym,contract_expiry,CME Group,America/Chicago,YM,1,2010-06-06,2027-12-31,Last trade of each YM delivery month
+last_trade_zn,contract_expiry,CME Group,America/Chicago,ZN,1,2010-06-06,2027-12-31,Last trade of each ZN delivery month
+first_notice_zn,first_notice,CME Group,America/Chicago,ZN,1,2010-05-28,2027-12-31,First notice day of each ZN delivery month
 eia_petroleum,energy_report,EIA,America/New_York,energy,1,2010-06-03,2027-12-29,EIA Weekly Petroleum Status Report
 eia_natgas_storage,energy_report,EIA,America/New_York,NG,1,2010-06-03,2027-12-30,EIA Weekly Natural Gas Storage Report
 api_petroleum,energy_report,API,America/New_York,CL,1,2010-06-02,2027-12-28,API Weekly Statistical Bulletin

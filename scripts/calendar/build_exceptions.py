@@ -345,6 +345,31 @@ for group, rep in REP.items():
                         "No schedule document transcribed for this date",
                     ]
                 )
+    # A document's closed weekday with no open/close pair of its own (a Friday holiday, say)
+    # never forms a window above, so record it here.
+    written = {r[1] for r in rows_out if r[0] == group}
+    for (g, document, _year, _holiday), items in docs.items():
+        for r in items:
+            day = r["local_date"]
+            if g != group or r["action"] != "closed" or day in written:
+                continue
+            if date.fromisoformat(day).isoweekday() > 5:
+                continue
+            written.add(day)
+            rows_out.append(
+                [
+                    group,
+                    day,
+                    0,
+                    "",
+                    "",
+                    "America/Chicago",
+                    "closed",
+                    "document",
+                    "cme-holiday-files",
+                    document,
+                ]
+            )
 rows_out.sort(key=lambda r: (r[0], r[1], int(r[2])))
 with open(BASE / "exceptions-final.csv", "w", newline="") as f:
     w = csv.writer(f, lineterminator="\n")
