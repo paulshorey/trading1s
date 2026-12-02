@@ -69,12 +69,24 @@ The annual development dataset contains 21,264,300 decisions. An independent fil
 
 | Artifact | Content ID |
 | --- | --- |
-| Structure dataset | `ca40c7d5fa446ae86f604d369e4d00222dd162c2597b6264e83b5f2c3e9722aa` |
-| Base-cost simulation | `055434098af5b3c1777d83a2006ce2d16cce0ecf2da6afde14b980b3cba6cf9a` |
-| Doubled-cost simulation | `542480456ee8f6c4d3ef27347a74425dff12e17de228367376720bef79e1c208` |
+| Structure dataset | `61d5600357e63b1f79473366dd232cdc4f1e12f668270ab8899a7cdf3f80b88a` |
+| Base-cost simulation | `e0c7b7d852c82f3d007d188862d588fb14812e12f08674c163c01cf1ab752a13` |
+| Doubled-cost simulation | `de071a0efae8ccde29440ee7ede0416800eacfc424e5de0b2dceca898246c22d` |
 
 The price control produced 22,236 qualifying minute signals and unanimity produced 891. Position state and execution reduced those to the trade counts above. Across all variants, a separate replay processing every scheduled second reproduced both annual summaries, all daily results and all 110,096 base and stress trades byte for byte. An independent ledger audit reconstructed the common eligible minutes and all signed filter decisions, then checked each executed trade’s direction, selected delivery and entry latency. All portfolios ended flat, with zero ambiguous exits or trades interrupted by unknown coverage.
 
 ### Requiring price structure on all three frames
 
 A follow-up comparison asks whether all three **price** trends must also match the proposed trade. Run the simulator with both `--structure "$structure_manifest"` and `--frame-prices`. Repeat at doubled costs. The four fixed variants are the price control, all RSI, all price, and all price plus all RSI. Each receives the original comparison’s eligible minutes restricted to known fast and slow price trends. Compare net P&L against the control and zero and report gross and net per trade. This follow-up was specified after the nine-policy comparison. It uses the same development year.
+
+
+The extra price-structure requirements left the common sample at 108,452 eligible minutes. The RSI-only and price controls reproduced their original trades. Price plus RSI unanimity retained 231 trades and increased the base net loss per trade to $31.58.
+
+| Confirmation | Base trades | Base gross | Base net | Net/trade | Closed-trade drawdown | Stress net |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Price control | 13,168 | −24,100 | −353,300 | −26.83 | 353,435 | −690,870 |
+| All three RSI | 578 | −1,300 | −15,750 | −27.25 | 16,100 | −30,080 |
+| All three price trends | 1,976 | −950 | −50,350 | −25.48 | 50,675 | −102,390 |
+| All three price and RSI trends | 231 | −1,520 | −7,295 | −31.58 | 7,645 | −13,230 |
+
+The follow-up base run is `753afb0ee6a819b09634fab2698ffbfeb3e2fb8005a930d11c41e1ad5896c869` and the stress run is `1fc2e45f87604805e47594a5ef1465460a06de8e189cdd1bd2ceb4c3bcae5ebe`.
