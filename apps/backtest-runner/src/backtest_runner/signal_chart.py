@@ -9,11 +9,12 @@ from strategy_core.delivery_features import FEATURES
 from strategy_core.market import SECOND
 from strategy_core.native_windows import FRAMES
 
-from .feature_archive import fingerprint
+from .feature_archive import fingerprint, schema
 from .session_pilot import digest
 
-# A whole regular session fits at 60s. Each finer pane opens at its native cadence.
+# Split holiday sessions need more minute emissions than a regular 23-hour session.
 POINT_LIMIT = 1600
+OVERVIEW_POINT_LIMIT = 3200
 COLUMNS = [name for name, _ in FEATURES]
 
 
@@ -82,27 +83,36 @@ class ChartArchive:
 
     @cached_property
     def datasets(self):
-        result = {}
+        current = fingerprint(schema())
+        candidates = {}
         for path in sorted(self.root.glob("delivery-features-*/*/datasets/*.json")):
             bundle = json.loads(path.read_text())
             if (
                 bundle["format"] != "ohlcv-1s.feature-dataset.v1"
                 or path.stem != fingerprint(bundle)
                 or fingerprint(bundle["contract"]) != bundle["schema"]
-                or bundle["contract"]["features"] != [list(item) for item in FEATURES]
-                or bundle["contract"]["frames"] != [f.name for f in FRAMES]
             ):
                 raise ValueError("Unsupported or modified chart dataset seal")
-            # Prefix seals from interrupted builds have identical published days.
+            if bundle["contract"]["features"] != [list(item) for item in FEATURES] or bundle[
+                "contract"
+            ]["frames"] != [f.name for f in FRAMES]:
+                continue
             product = bundle["product"]
-            days = result.setdefault(product, {})
             for day, sha in bundle["days"].items():
                 if day >= "2023-01-01":
                     continue  # Only development dates are open for exploratory review.
                 folder = path.parent.parent / day
-                if day in days and days[day][1] != sha:
-                    raise ValueError("Conflicting dataset seals for the same product and date")
-                days[day] = folder, sha, bundle["schema"]
+                candidates.setdefault((product, day), []).append((folder, sha, bundle["schema"]))
+        result = {}
+        for (product, day), choices in candidates.items():
+            # Prefer the current builder's seal. Older compatible days stay readable.
+            preferred = [entry for entry in choices if entry[2] == current] or choices
+            hashes = {sha for _, sha, _ in preferred}
+            if len(hashes) > 1:
+                raise ValueError(
+                    f"Conflicting dataset seals for {product} {day}: {', '.join(sorted(hashes))}"
+                )
+            result.setdefault(product, {})[day] = preferred[0]
         return result
 
     @cached_property
@@ -144,12 +154,12 @@ class ChartArchive:
             raise ValueError("Choose a published outright for this session")
         if not session["start"] <= start < end <= session["end"]:
             raise ValueError("Range must be inside the selected session, end exclusive")
-        frames = [f for f in FRAMES if end - start <= POINT_LIMIT * f.seconds]
-        if not frames:
-            raise ValueError("Narrow the date range to fit the native chart resolution")
         part = next(
-            p for p in source["partitions"] if p["trade_date"] == day and p["symbol"] == symbol
+            (p for p in source["partitions"] if p["trade_date"] == day and p["symbol"] == symbol),
+            None,
         )
+        if part is None:
+            raise ValueError("Missing native price partition for this delivery")
         if meta["deliveries"][symbol] != part["delivery_month"]:
             raise ValueError("Price and indicator delivery identities differ")
         bars = np.load(checked(source_dir / part["path"], part["sha256"]), mmap_mode="r")
@@ -160,24 +170,30 @@ class ChartArchive:
         with np.load(checked(folder / name, meta["hashes"][name])) as values:
             known = values["coverage_known"]
             observed = values["observed"]
-            cadence = frames[0]
-            native = values[cadence.name + ".end_ns"][1:]
-            lo, hi = native.searchsorted([start * SECOND, end * SECOND])
-            at = native[lo:hi]
+            bounds = [start * SECOND, end * SECOND]
+            for i, cadence in enumerate(FRAMES):
+                native = values[cadence.name + ".end_ns"]
+                lo, hi = native[1:].searchsorted(bounds)
+                limit = OVERVIEW_POINT_LIMIT if i == len(FRAMES) - 1 else POINT_LIMIT
+                if hi - lo <= limit:
+                    at = native[1 + lo : 1 + hi]
+                    break
+            else:
+                raise ValueError("Narrow the date range to fit the native chart resolution")
             idx = clock.searchsorted(at)
-            if len(at) > POINT_LIMIT or not np.array_equal(clock[idx], at):
+            if (idx == len(clock)).any() or not np.array_equal(clock[idx], at):
                 raise ValueError("Invalid chart emission clock")
             seconds = (at // SECOND).tolist()
-            for frame in frames:
+            for frame in FRAMES[i:]:
                 prefix = frame.name + "."
-                times = values[prefix + "end_ns"]
+                times = native if frame == cadence else values[prefix + "end_ns"]
                 # Same join as the decision view, including the previous session's seed.
                 rows = times.searchsorted(at, side="right") - 1
                 if (rows < 0).any():
                     raise ValueError("Missing as-of seed for the viewport")
                 matrix = values[prefix + "features"][rows]
                 matrix[~known[idx]] = np.nan
-                if frame == frames[0]:
+                if frame == cadence:
                     prices, ages, normalize = price_samples(
                         bars, clock, known, observed, idx, meta["tick_size_fixed"]
                     )
@@ -213,4 +229,4 @@ class ChartArchive:
                         ),
                     )
                 )
-        return dict(start=start, end=end, resolution=frames[0].name, panes=panes)
+        return dict(start=start, end=end, resolution=cadence.name, panes=panes)

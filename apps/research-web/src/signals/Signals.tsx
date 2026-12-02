@@ -26,7 +26,12 @@ function useArchive<T>(path: string, delay = 0) {
           if (!controller.signal.aborted) setResult({ path, data });
         })
         .catch((e: Error) => {
-          if (!controller.signal.aborted) setResult({ path, error: e.message });
+          if (!controller.signal.aborted)
+            setResult((previous) => ({
+              path,
+              data: previous?.data,
+              error: e.message,
+            }));
         });
     }, delay);
     return () => {
@@ -34,7 +39,12 @@ function useArchive<T>(path: string, delay = 0) {
       controller.abort();
     };
   }, [path, delay]);
-  return result?.path === path ? result : undefined;
+  const pending = result?.path !== path;
+  return {
+    data: result?.data,
+    error: pending ? undefined : result.error,
+    pending,
+  };
 }
 
 function Status({
@@ -42,7 +52,7 @@ function Status({
   children,
 }: {
   error?: string;
-  children: React.ReactNode;
+  children?: React.ReactNode;
 }) {
   return (
     <div className="message" role={error ? "alert" : "status"}>
@@ -72,7 +82,7 @@ function Viewport({
   });
   const [cursor, setCursor] = useState<number | null>(null);
   const span = range.end - range.start;
-  const response = useArchive<View>(
+  const { data, error, pending } = useArchive<View>(
     "window?" +
       query +
       "&" +
@@ -83,8 +93,12 @@ function Viewport({
       }),
     90,
   );
-  const data = response?.data;
-  function change(start: number, width: number) {
+  const displayed = data ?? range;
+  const visibleCursor =
+    cursor !== null && cursor >= displayed.start && cursor < displayed.end
+      ? cursor
+      : null;
+  function bounded(start: number, width: number) {
     const size = Math.min(
       session.end - session.start,
       Math.max(1, Math.round(width)),
@@ -93,15 +107,25 @@ function Viewport({
       session.start,
       Math.min(Math.round(start), session.end - size),
     );
-    setRange({ start, end: start + size });
+    return { start, end: start + size };
+  }
+  function change(start: number, width: number) {
+    setRange(bounded(start, width));
     setCursor(null);
   }
   function zoom(factor: number, anchor: number) {
-    const width = Math.min(
-      session.end - session.start,
-      Math.max(1, Math.round(span * factor)),
-    );
-    change(anchor - ((anchor - range.start) * width) / span, width);
+    const fraction =
+      (anchor - displayed.start) /
+      Math.max(1, displayed.end - displayed.start - 1);
+    setRange((current) => {
+      const size = current.end - current.start;
+      const width = Math.min(
+        session.end - session.start,
+        Math.max(1, Math.round(size * factor)),
+      );
+      return bounded(current.start + fraction * (size - width), width);
+    });
+    setCursor(null);
   }
   return (
     <>
@@ -145,19 +169,21 @@ function Viewport({
         </div>
         <div className="window-info">
           <span>
-            {fullStamp(range.start)} — {fullStamp(range.end - 1)} UTC
+            {fullStamp(displayed.start)} — {fullStamp(displayed.end - 1)} UTC
           </span>
-          <strong>
+          <strong role="status">
             {data ? data.resolution + " resolution" : "Loading range…"}
+            {data && pending && " · Updating range…"}
           </strong>
         </div>
+        {data && error && <Status error={error} />}
         {data ? (
           data.panes.map((p) => (
             <SignalPane
-              key={p.kind + p.frame}
+              key={`${p.kind}:${p.frame}:${data.start}:${data.end}`}
               pane={p}
-              range={range}
-              cursor={cursor}
+              range={displayed}
+              cursor={visibleCursor}
               setCursor={setCursor}
               select={(r) => change(r.start, r.end - r.start)}
               zoom={zoom}
@@ -173,7 +199,7 @@ function Viewport({
             />
           ))
         ) : (
-          <Status error={response?.error}>Loading native observations…</Status>
+          <Status error={error}>Loading native observations…</Status>
         )}
         <div className="chart-foot">
           <span>
@@ -225,8 +251,8 @@ function Viewport({
 function SessionChart({ query }: { query: string }) {
   const result = useArchive<Session>("session?" + query);
   const [choice, setChoice] = useState("");
-  if (!result?.data)
-    return <Status error={result?.error}>Loading session…</Status>;
+  if (!result.data)
+    return <Status error={result.error}>Loading session…</Status>;
   const session = result.data;
   const symbol = choice || session.front || session.contracts[0];
   if (!symbol) return <Status>No outright partitions in this session.</Status>;
@@ -256,7 +282,7 @@ function SessionChart({ query }: { query: string }) {
 
 function Signals() {
   const result = useArchive<Catalog>("catalog");
-  const catalog = result?.data;
+  const catalog = result.data;
   const [choice, setChoice] = useState("");
   const [date, setDate] = useState("");
   const product =
@@ -318,7 +344,7 @@ function Signals() {
         {day ? (
           <SessionChart key={query} query={query} />
         ) : (
-          <Status error={result?.error}>
+          <Status error={result.error}>
             {catalog
               ? "No sealed delivery feature sessions found. Publish a feature-view edition to open a chart."
               : "Loading the historical catalog…"}

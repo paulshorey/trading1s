@@ -50,6 +50,8 @@ export function SignalPane({
   const [activePivot, setActivePivot] = useState<
     SignalPaneData["pivots"][number] | null
   >(null);
+  const crossesDate =
+    Math.floor(range.start / 86400) !== Math.floor((range.end - 1) / 86400);
   function describePoint(point: SignalPoint) {
     const [time, value, trend, age] = point;
     const state =
@@ -60,7 +62,11 @@ export function SignalPane({
           : trend === -1
             ? "down"
             : "mixed / flat";
-    const parts = [utc(time), value === null ? "—" : label(value), state];
+    const parts = [
+      crossesDate ? stamp(time) : utc(time),
+      value === null ? "—" : label(value),
+      state,
+    ];
     if (age != null)
       parts.push(
         pane.kind === "rsi"
@@ -266,9 +272,14 @@ export function SignalPane({
         </div>
       </div>
       <div className="x-axis">
-        {[0, 0.25, 0.5, 0.75, 1].map((q) => (
-          <span key={q}>{utc(range.start + Math.round((span - 1) * q))}</span>
-        ))}
+        {[0, 0.25, 0.5, 0.75, 1].map((q) => {
+          const tick = range.start + Math.round((span - 1) * q);
+          return (
+            <span key={q}>
+              {crossesDate ? stamp(tick).slice(5, 16) : utc(tick)}
+            </span>
+          );
+        })}
       </div>
     </section>
   );

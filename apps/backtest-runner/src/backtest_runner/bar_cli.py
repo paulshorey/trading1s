@@ -23,27 +23,31 @@ def chart_archive():
 
 class BarHandler(JsonHandler):
     def route(self):
-        path = urlparse(self.path).path
+        url = urlparse(self.path)
+        path = url.path
         if self.command == "GET" and path == "/api/catalog":
             return jobs()
         if self.command == "GET" and path == "/api/health":
             return {"status": "ok", "schema": "ohlcv-1s"}
-        if self.command == "GET" and path.startswith("/api/signals/"):
-            params = parse_qs(urlparse(self.path).query, max_num_fields=6)
+        if self.command == "GET" and path in (
+            "/api/signals/catalog",
+            "/api/signals/session",
+            "/api/signals/window",
+        ):
             chart = chart_archive()
             if path == "/api/signals/catalog":
                 return chart.catalog()
+            params = parse_qs(url.query, max_num_fields=6)
             product, day = params["product"][0], params["day"][0]
             if path == "/api/signals/session":
                 return chart.session(product, day)[0]
-            if path == "/api/signals/window":
-                return chart.viewport(
-                    product,
-                    day,
-                    params["symbol"][0],
-                    int(params["start"][0]),
-                    int(params["end"][0]),
-                )
+            return chart.viewport(
+                product,
+                day,
+                params["symbol"][0],
+                int(params["start"][0]),
+                int(params["end"][0]),
+            )
         raise FileNotFoundError("Unknown OHLCV route")
 
 
