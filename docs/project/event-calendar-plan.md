@@ -8,7 +8,7 @@ Bars carry UTC timestamps. A market's schedule is fixed in its own wall-clock ti
 
 - **Rule**: event, venue, IANA zone, local time, effective start and end dates, source. This is the existing [`rules.csv`](../../lib/strategy-core/src/strategy_core/schedules/rules.csv) format. A change of hours ends one rule and starts another. Where a rule's anchor names a calendar time field, as `globex_open` and `globex_close` do with `market_open` and `market_close`, `venue_clock` takes the time from the calendar library rather than the row's local time, so a dated row alone does not move those instants and the change belongs in the calendar resolver. Anchors that only select the date, such as SGE's `night`, use the row's local time. Rules carry no `known_at` today, so every rule occurrence is visible from its effective date. Rule records need the source's verified availability time, with fields and loader semantics defined before historical regimes are collected, and a replay check for a rule whose evidence postdates its effective start.
 - **Dated occurrence**: event, local date and time, source and `known_at`, the earliest verified time the schedule was public. This is the existing [`published.csv`](../../lib/strategy-core/src/strategy_core/schedules/published.csv) format. A reschedule or cancellation must retire the earlier row from the notice's `known_at` while keeping it visible before then. Record the actual release time and its source separately where available, as [Step 3](plan.md#3-causal-structure-and-clocks) requires, since a delayed release moves the market reaction. The format has no occurrence identifier, actual-release field or supersede and cancel field yet, and `venue_clock` uses every row, so a design for those fields comes before any reschedule is recorded. Its planned tests replay decisions before and after the notice, at the abandoned time and after a cancellation.
-- **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end, the first public notice, and separately the notice that announced the reopening. A decision can use each fact only after its own notice. It never supplies a countdown. Keep it in its own timed record, outside the session edition.
+- **Unscheduled event**: a halt, outage, emergency announcement or closure. Record the actual start and end, the first public notice, and separately the notice that announced the reopening. A decision can use each fact only after its own notice. It never supplies a countdown. Keep it in its own timed record, outside the session edition. No schema or consumer exists yet: `venue_clock` and the edition loader read no halt intervals, so the format, availability fields and how it marks built coverage unknown are defined before section F collection.
 - **Session edition**: per product and trade date, the open and close of every segment and the trade date each segment belongs to. This is the existing [dated edition](editions) format. Its single `known_at` must precede every segment open, and the feature archive uses it for the countdown to the close. A schedule amendment announced in advance becomes a new edition visible only from its notice. Cutting a surprise halt into an edition would give earlier decisions a countdown to that halt. A notice issued during an open session, such as a 10:00 notice moving that day's close to noon, cannot be represented: the edition validator rejects a `known_at` after the open, and backdating it leaks the new close. How to model it is an open design decision. Until then, keep the originally announced countdown up to the notice and suppress it from the notice onward. Replay with and without the notice must give identical values and missingness before it.
 
 Rules for every record:
@@ -58,7 +58,7 @@ All are CME Group contracts traded on Globex. Session times are published in Chi
 | Trade-date labeling of holiday segments | Partition identity | Edition, with the June 19, 2026 change |
 | Daily settlement window | Clock event. Volume concentrates there | Rule per product and era |
 | Former pit (floor) hours | Reference "main hours" for early years | Rule per product, ending when the pit closed |
-| Listing date, last trade day and time, first notice, first intent, delivery period | Eligibility, roll cutoffs, expiry-day early close | Dated occurrence per delivery month |
+| Listing date, last trade day and time, first notice, first intent, delivery period | Eligibility, roll cutoffs, expiry-day early close | Contract-term record per delivery. Front selection reads the edition's `deliveries` entries, and `published.csv` carries clock timing only, so a versioned contract-term schema and loader come before section B collection |
 | Tick size and multiplier regimes | Tick floors, costs | Dated regime per product |
 | Price limits and circuit-breaker rules | Explains scheduled and triggered halts | Rule per product and era |
 | Unscheduled halts and outages | Marks unknown seconds | Unscheduled event |
@@ -121,7 +121,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Nasdaq for the whole period: regular hours, early closes, closures, closing-cross and imbalance times.
 - [ ] Frankfurt (Xetra, Eurex), London (LSE, LME, ICE), Zurich (SIX) sessions and holidays, 2010–2026.
 - [ ] Tokyo before 2016 and Osaka before 2026, including lunch-break and closing-time changes and the 2020 metals transfer.
-- [ ] Shanghai SGE and SHFE before November 2025, including the start of night sessions and holiday closures of the night session.
+- [ ] Shanghai SGE and SHFE before November 2025, including the start of night sessions and holiday closures of the night session. INE crude hours, session changes and holidays from its 2018 launch.
 - [ ] Hong Kong and Shanghai cash equities.
 - [ ] B3 hours and Brazilian holidays.
 - [ ] SIFMA recommended bond-market holidays and early closes.
@@ -143,7 +143,7 @@ Work by product group, since hours are set per group: equity index (ES, NQ, RTY,
 - [ ] Government shutdown postponements and cancellations, recorded as reschedules once the supersede and cancel fields exist.
 - [ ] FOMC: statement, projections, press conference and minutes for every meeting, plus unscheduled actions.
 - [ ] ECB, BoE, BoJ, SNB and Copom decision dates and times, with changes of time.
-- [ ] Energy: EIA petroleum and storage reports with holiday shifts, API, Baker Hughes, OPEC meetings.
+- [ ] Energy: EIA petroleum and storage reports with holiday shifts, API, Baker Hughes, OPEC meetings. EIA, OPEC and IEA monthly reports, the EIA monthly outlook, NOAA outlooks and the UTC weather-model cycles.
 - [ ] Regional data for each currency (table above).
 - [ ] China data for metals before November 2025.
 - [ ] Unscheduled events: Globex outages, market-wide circuit-breaker halts, limit-up and limit-down episodes, weather and mourning closures, emergency central-bank actions.
@@ -186,12 +186,13 @@ CME publishes in Chicago time. NYMEX and COMEX documents use New York time. Date
 
 Current settlement windows, from CME's [daily settlement table](https://cmegroupclientsite.atlassian.net/wiki/spaces/EPICSANDBOX/pages/457085528/Daily+Settlement+Time+Details): CL and NG 14:28:00–14:30:00, GC 13:29:00–13:30:00, SI 13:24:00–13:25:00 and PL 13:03:00–13:05:00 New York. ZN and the FX majors 13:59:30–14:00:00 Chicago. Windows for metals and energy before 2015 and for ZN and FX before 2020 are unverified.
 
-Closures and halts found. Those announced before the affected session opened, such as the 2018 and 2025 days of mourning, become new editions visible from their notice, as section A requires. The rest are recorded as timed events:
+Closures and halts found. Those announced before the affected session opened, such as the October 30, 2012 Sandy close and the 2018 and 2025 days of mourning, become new editions visible from their notice, as section A requires. The rest are recorded as timed events:
 
 | Date | Products | What happened | Status |
 | --- | --- | --- | --- |
 | February 13, 2012 | Crude complex | Halted about 14:00–15:15 New York | Press report |
-| October 29–30, 2012 | Equity index, rates | Hurricane Sandy. Equity index closed 08:15 Chicago on both days, with an overnight session from 17:00 on October 29. Rates closed 11:00 on October 29, reopened 17:00 and stayed open on October 30. Globex energy and metals stayed open | Verified. [Advisory 12-464](https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-464.html) |
+| October 29, 2012 | Equity index, rates | Hurricane Sandy. Equity index closed 08:15 Chicago. Rates closed 11:00. Both reopened 17:00. Globex energy and metals stayed open | Verified. [Advisory 12-464](https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-464.html) |
+| October 30, 2012 | Equity index | Announced on October 29 before the 17:00 reopening: equity index closes 08:15 Chicago, so this session is a new edition, not an event. Rates stayed open | Verified. [Advisory 12-464](https://www.cmegroup.com/tools-information/lookups/advisories/clearing/Chadv12-464.html) |
 | August 24, 2014 | All | Sunday open delayed from 17:00 to 21:00 Chicago | Press report |
 | December 5, 2018 | Equity index, rates | Day of mourning. Equity index closed 08:30 Chicago. Rates closed from the December 4 close. Both reopened 17:00 | Verified. [SER 8289](https://www.cmegroup.com/notices/ser/2018/12/SER-8289.pdf) |
 | February 26, 2019 | All | Globex halted 18:39–21:45 Chicago | Press report |
