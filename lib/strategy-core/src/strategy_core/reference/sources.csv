@@ -26,3 +26,4 @@ bars,,,2026-12-01,,Observed one-second outright bars in the Databento GLBX.MDP3 
 cme-holiday-files,https://www.cmegroup.com/tools-information/holiday-calendar/,https://web.archive.org/web/2020/https://www.cmegroup.com/tools-information/holiday-calendar/,2026-12-01,,CME Globex holiday schedule documents; each exception row names its file in the note
 press,,,2026-12-01,,Press reports of exchange outages; times are approximate
 sec-mwcb-2020,https://www.sec.gov/files/rules/sro/nyse/2021/34-92428-ex3.pdf,,2026-12-01,,Market-wide circuit breaker halts of March 2020
+native-contract-identities,https://databento.com/docs/schemas/ohlcv,,2026-12-02,477ad51e4555a8cc29ec8abf8266f0cbf7123ba0ddc5b3779e7e24e12549f110,"Additional GLBX.MDP3 native contract identities through archive end; input lists source job IDs, UTC first and last prints."

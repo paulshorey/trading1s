@@ -3,6 +3,7 @@
 import calendar as month_calendar
 import hashlib
 import json
+import os
 import tempfile
 from collections import Counter, defaultdict
 from datetime import UTC, date, datetime
@@ -45,6 +46,8 @@ def day_batches(store, job, start, end):
 def mark_unobserved(dense, ends, part):
     if first := part.get("unproven_before_ns"):
         dense[ends <= first, 5] = 1
+    if expiry := part.get("last_observable_end_ns"):
+        dense[ends > expiry, 5] = 1
     for lo, hi in part.get("unknown_intervals", ()):
         dense[(ends > lo) & (ends <= hi), 5] = 1
 
@@ -120,7 +123,9 @@ def build_edition(path, output):
     return build_sessions(period, output, product, cal, sessions, True, edition)
 
 
-def build_sessions(month, output, product, cal, sessions, annual, edition=None):
+def build_sessions(
+    month, output, product, cal, sessions, annual, edition=None, *, native=None, verify_replay=True
+):
     trade_date_overrides = {
         str(session.holiday_segment_date): str(session.trade_date)
         for session in sessions
@@ -130,30 +135,34 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
     scan_start = (
         to_ns(edition["previous_close"]) if edition and edition.get("previous_close") else start
     )
-    matches = [
-        j
-        for j in jobs()
-        if j["product"] == product.root
-        and to_ns(j["start"]) < end
-        and to_ns(j["end_exclusive"]) > start
-    ]
-    if (
-        len(matches) != 1
-        or to_ns(matches[0]["start"]) > scan_start
-        or to_ns(matches[0]["end_exclusive"]) < end
-    ):
-        raise ValueError("Expected one complete, nonoverlapping product source")
-    job = matches[0]
-    path = Path(job["file"])
-    from .bar_archive import read_job
+    if native is None:
+        matches = [
+            j
+            for j in jobs()
+            if j["product"] == product.root
+            and to_ns(j["start"]) < end
+            and to_ns(j["end_exclusive"]) > start
+        ]
+        if (
+            len(matches) != 1
+            or to_ns(matches[0]["start"]) > scan_start
+            or to_ns(matches[0]["end_exclusive"]) < end
+        ):
+            raise ValueError("Expected one complete, nonoverlapping product source")
+        job = matches[0]
+        from .bar_archive import read_job
 
-    read_job(path.parent, verify=True)
+        read_job(Path(job["file"]).parent, verify=True)
+        store = open_job(job)
+        mappings = store.mappings
+    else:
+        job = native.job
+        mappings = native.mappings
+    path = Path(job["file"])
     manifest = json.loads((path.parent / "manifest.json").read_text())
     conditions = {
         r["date"]: r["condition"] for r in json.loads((path.parent / "condition.json").read_text())
     }
-    store = open_job(job)
-    mappings = store.mappings
     schedule = {}
     for session in sessions:
         ends = cal.slot_ends(session.open, session.close, SECOND)
@@ -184,12 +193,15 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
         )
         total = excluded = 0
         record_dtype = np.dtype(OHLCVMsg._dtypes)
+        if native is not None:
+            from .native_shards import staged_days
+
+            files = native.stage(Path(tmp), scan_start, end)
+            batches = staged_days(files, scan_start)
+        else:
+            batches = day_batches(store, job, scan_start, end)
         # Write each UTC slice into its venue trade date and dated outright.
-        for day, rows in day_batches(store, job, scan_start, end):
-            if rows["ts_event"][0] < start:
-                raise ValueError(
-                    "Source contains observations during the declared inter-shard closure"
-                )
+        for day, rows in batches:
             total += len(rows)
             record_dtype = rows.dtype
             names = {}
@@ -207,6 +219,10 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                 if not product.is_outright(symbol):
                     excluded += len(raw)
                     continue
+                if raw["ts_event"][0] < start:
+                    raise ValueError(
+                        "Source contains observations during the declared inter-shard closure"
+                    )
                 if any(
                     np.any(raw[k] % product.tick_size) for k in ("open", "high", "low", "close")
                 ) or np.any(raw["volume"] == 0):
@@ -292,9 +308,22 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
             day: [[lo, hi] for lo, hi in pairs if (day, lo) not in printed]
             for day, pairs in intervals.items()
         }
+        if native is not None:
+            for day, pairs in intervals.items():
+                for lo, hi in pairs:
+                    if [lo, hi] in missing[day]:
+                        continue
+                    if native.lo > lo:
+                        missing[day].append([lo, min(native.lo, hi)])
+                    if native.hi < hi:
+                        missing[day].append([max(native.hi, lo), hi])
+                missing[day].sort()
         for part in parts:
             if reference:
                 ref = edition["deliveries"].get(part["symbol"], {})
+                expiry = to_ns(edition["last_trade_instants"][part["symbol"]]) + SECOND
+                if schedule[part["trade_date"]][0][-1] > expiry:
+                    part["last_observable_end_ns"] = expiry
                 if ref.get("listing_basis") == "listed_by_first_observed_utc_date":
                     cutoff = to_ns(ref["listed"]) + DAY_NS
                     ends = schedule[part["trade_date"]][0]
@@ -308,7 +337,12 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
             raise ValueError("Incomplete partition build")
         # Compare each native UTC day against the overlapping venue sessions.
         compared = 0
-        for day, raw in day_batches(open_job(job), job, start, end):
+        check_days = (
+            staged_days(files, start)
+            if native is not None
+            else day_batches(open_job(job), job, start, end)
+        )
+        for day, raw in check_days:
             lo = to_ns(str(day))
             hi = lo + DAY_NS
             by_symbol = defaultdict(list)
@@ -329,7 +363,9 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                 compared += len(actual)
         if compared != total - excluded:
             raise ValueError("Native reconciliation count mismatch")
-        windows = verify_windows(folder, parts, schedule, conditions, mappings)
+        windows = (
+            verify_windows(folder, parts, schedule, conditions, mappings) if verify_replay else {}
+        )
         report = dict(
             version=4,
             month=month,
@@ -340,7 +376,7 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
             parent_rows=total,
             non_outright_rows=excluded,
             reconciled=compared,
-            windows=windows,
+            windows={} if reference else windows,
             sessions={
                 key: dict(
                     first_ordinal=o,
@@ -359,6 +395,7 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
             partitions=parts,
         )
         if reference:
+            report["window_parity"] = "see_optional_window_parity_receipt"
             for day, gaps in missing.items():
                 report["sessions"][day]["unknown_intervals"] = gaps
         if edition:
@@ -372,7 +409,11 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
             report["front_selection_sha256"] = digest(rolls)
         index = folder / "manifest.json"
         index.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
-        if dest.exists():
+        try:
+            folder.rename(dest)
+        except OSError:
+            if not dest.is_dir():
+                raise
             existing_rolls = dest / "front-selection.json"
             if (
                 (
@@ -386,8 +427,20 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                 or any(digest(dest / p["path"]) != p["sha256"] for p in parts)
             ):
                 raise ValueError(f"Existing partition set differs: {dest}")
-        else:
-            folder.rename(dest)
+        if reference and verify_replay:
+            receipt = Path(tmp) / "window-parity.json"
+            receipt.write_text(
+                json.dumps(
+                    dict(source=digest(dest / "manifest.json"), windows=windows), sort_keys=True
+                )
+                + "\n"
+            )
+            target = dest / receipt.name
+            try:
+                os.link(receipt, target)
+            except FileExistsError:
+                if receipt.read_bytes() != target.read_bytes():
+                    raise ValueError("Existing window parity receipt differs") from None
     return dict(
         path=str(dest),
         sessions=len(sessions),

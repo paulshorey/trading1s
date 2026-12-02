@@ -19,3 +19,9 @@ def check_period(start: date, end: date) -> None:
         raise ValueError(f"The development period starts {DEV_START}; start is before it")
     if start > end:
         raise ValueError("end is before start")
+
+
+def check_bar_dates(days, through=None):
+    """Reserve the holdout in all native feature/label builders; raw audit remains available."""
+    if any(day >= HOLDOUT.isoformat() and (through is None or day <= through) for day in days):
+        raise ValueError(f"Native research dates from {HOLDOUT} are reserved")

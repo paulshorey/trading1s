@@ -10,7 +10,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 REF = Path(sys.argv[1])
@@ -258,6 +258,17 @@ sources = [
         "Market-wide circuit breaker halts of March 2020",
     ],
 ]
+observations = Path(__file__).with_name("contract_observations.csv")
+sources.append(
+    [
+        "native-contract-identities",
+        "https://databento.com/docs/schemas/ohlcv",
+        "",
+        "2026-12-02",
+        hashlib.sha256(observations.read_bytes()).hexdigest(),
+        "Additional GLBX.MDP3 native contract identities through archive end; input lists source job IDs, UTC first and last prints.",
+    ]
+)
 write(REF / "sources.csv", ["source", "url", "archive_url", "retrieved", "sha256", "note"], sources)
 
 # ---------------------------------------------------------------- product terms (ticks checked against the bars)
@@ -319,8 +330,30 @@ NOTES = {
     "none_past": "Listed by the product's month cycle; no bars in the archive",
     "none_future": "Listed by the product's month cycle; no bars by the end of the scan",
 }
+from strategy_core import reference_calendar as rc
+
+comparison = {(r["product"], r["delivery"]): r for r in read(BASE / "contract-compare.csv")}
+for observation in read(observations):
+    root, delivery_month = observation["product"], observation["delivery"]
+    key = (root, delivery_month)
+    if comparison.get(key, {}).get("first_bar_utc"):
+        sys.exit(f"Duplicate supplemental observation for {key}")
+    y, m = map(int, delivery_month.split("-"))
+    lt, tm = terms.last_trade(root, y, m)
+    if lt <= terms.HORIZON:
+        tm = terms.clamp(rc, root, lt, tm)
+    end = rc.to_utc(datetime.fromisoformat(f"{lt}T{tm}"), CH)
+    last = datetime.fromisoformat(observation["last_bar_utc"])
+    if last > end:
+        sys.exit(f"Supplemental observation after expiration: {key}")
+    comparison[key] = dict(
+        observation,
+        rule_last_trade=str(lt),
+        rule_time_ct=tm,
+        **{"class": "early" if str(lt) < "2026-11-30" else "open"},
+    )
 rows, expiry = [], []
-for r in read(BASE / "contract-compare.csv"):  # written by contract_terms.py
+for r in comparison.values():
     root = r["product"]
     y, m = map(int, r["delivery"].split("-"))
     clock = r["rule_time_ct"]

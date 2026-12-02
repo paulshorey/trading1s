@@ -3,6 +3,7 @@
 import json
 import tempfile
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -12,6 +13,7 @@ from strategy_core.native_windows import FRAMES, GAP, VALID
 
 from .bar_archive import jobs, open_job
 from .databento_common import DAY_NS, instrument_id
+from .periods import check_bar_dates
 from .session_pilot import digest, mark_unobserved, utc_day
 
 
@@ -57,6 +59,23 @@ def native_seconds(folder, part, symbol, ends, conditions, mappings):
     return dense, ids
 
 
+@lru_cache(maxsize=32)
+def _payload_digest(path, identity):
+    return digest(path)
+
+
+def payload_digest(path):
+    def identity():
+        item = path.stat()
+        return item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns, item.st_ctime_ns
+
+    before = identity()
+    result = _payload_digest(path, before)
+    if identity() != before:
+        raise ValueError("Native payload changed during verification")
+    return result
+
+
 def verified_source(source: Path):
     manifest_path = source / "manifest.json"
     manifest = json.loads(manifest_path.read_text())
@@ -65,6 +84,14 @@ def verified_source(source: Path):
         from .source_edition import validate_edition
 
         edition, product, cal, scheduled = validate_edition(manifest["reference"])
+        if edition.get("reference_edition"):
+            from .reference_source import source_editions
+
+            canonical = list(
+                source_editions(product.root, scheduled[0].trade_date, scheduled[-1].trade_date)
+            )
+            if canonical != [edition]:
+                raise ValueError("Source does not match the current pinned reference edition")
         if product.root != manifest["product"] or sorted(manifest["sessions"]) != [
             str(s.trade_date) for s in scheduled
         ]:
@@ -98,7 +125,8 @@ def verified_source(source: Path):
         for (day, symbol), part in parts.items():
             missing = sessions[day].get("unknown_intervals", [])
             if part.get("unknown_intervals", []) != missing or any(
-                gap not in sessions[day]["intervals"] for gap in missing
+                not any(lo <= gap[0] < gap[1] <= hi for lo, hi in sessions[day]["intervals"])
+                for gap in missing
             ):
                 raise ValueError("Partition unknown coverage differs from scheduled segments")
             ref = edition["deliveries"].get(symbol)
@@ -116,7 +144,7 @@ def verified_source(source: Path):
         raise ValueError("Expected one source matching the partition manifest")
     job = matches[0]
     payload = Path(job["file"])
-    if manifest["source_files"][payload.name] != "sha256:" + digest(payload):
+    if manifest["source_files"][payload.name] != "sha256:" + payload_digest(payload):
         raise ValueError("Mapping source checksum mismatch")
     mappings = open_job(job).mappings
     return manifest, table, parts, mappings
@@ -124,6 +152,7 @@ def verified_source(source: Path):
 
 def build_view(source: Path, destination: Path):
     manifest, table, parts, mappings = verified_source(source)
+    check_bar_dates(manifest["sessions"])
     sessions = manifest["sessions"]
     days = sorted(sessions)
     manifest_path = source / "manifest.json"

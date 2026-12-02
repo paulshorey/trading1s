@@ -1,5 +1,6 @@
 """Verified GC 2021 OHLCV-only replay and immutable run artifacts."""
 
+import hashlib
 import json
 import tempfile
 from dataclasses import asdict
@@ -236,11 +237,34 @@ def simulate(
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp) / "run"
         stage.mkdir()
+        control_hash = hashlib.sha256()
         with (stage / "trades.jsonl").open("w") as stream:
             for name, p in portfolios.items():
                 for trade in p.trades:
-                    print(json.dumps(dict(variant=name, **trade), sort_keys=True), file=stream)
+                    line = json.dumps(dict(variant=name, **trade), sort_keys=True) + "\n"
+                    stream.write(line)
+                    if calendar and name in sim.VARIANTS:
+                        control_hash.update(line.encode())
         (stage / "daily.json").write_text(json.dumps(daily, indent=2, sort_keys=True) + "\n")
+        if (
+            calendar
+            and not structure_bundle
+            and spec == sim.Assumptions()
+            and (start, end) == (date(2021, 1, 1), date(2021, 12, 31))
+            and source_id == "6d17f932d30857be798ccbe22670093c0e60e3925b66c384d10219872ed8f3bd"
+        ):
+            control_daily = [
+                row | {"portfolios": {v: row["portfolios"][v] for v in sim.VARIANTS}}
+                for row in daily
+            ]
+            encoded = (json.dumps(control_daily, indent=2, sort_keys=True) + "\n").encode()
+            if (
+                control_hash.hexdigest()
+                != "df8e2f11647ed652b7bb211a55da18a48576db0c17d1b77d27d99038a8d9f1a6"
+                or hashlib.sha256(encoded).hexdigest()
+                != "c3714da2627f1957f4bb25a1165fad5b509c8269993ef6375ccbb967fabf17bc"
+            ):
+                raise ValueError("Calendar replay changed the published GC 2021 base control")
         summary = dict(
             run_id=run_id,
             contract=contract,

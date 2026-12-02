@@ -112,3 +112,76 @@ def test_clock_dataset_pins_source_sessions_and_rejects_mutation(tmp_path, monke
     path.with_name("events.npz").write_text("corrupt")
     with pytest.raises(ValueError, match="modified"):
         reference_clocks.ClockDataset(path, digest(source / "manifest.json"), "GC")
+
+
+def test_stream_splits_one_utc_day_and_preserves_the_native_reconciliation_input(tmp_path):
+    from backtest_runner.native_shards import NativeShards, staged_days
+
+    reader = NativeShards.__new__(NativeShards)
+    dtype = [("ts_event", "i8"), ("volume", "i8")]
+    rows = np.array([(2, 1), (5, 4), (8, 9)], dtype=dtype)
+    d = date(2021, 1, 4)
+    reader.days = iter([(date(2021, 1, 5), np.array([(12, 3)], dtype=dtype))])
+    reader.pending = (d, rows)
+    reader.through = 0
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    first = reader.stage(one, 0, 5)
+    second = reader.stage(two, 5, 15)
+    assert [p["volume"].tolist() for _, p in staged_days(first, 0)] == [[1]]
+    assert [p["volume"].tolist() for _, p in staged_days(second, 6)] == [[9], [3]]
+    assert sum(len(p) for _, p in staged_days(second, 5)) == 3
+    with pytest.raises(ValueError, match="Nonconsecutive"):
+        reader.stage(two, 5, 15)
+
+
+def test_prior_listing_coverage_gates_positive_volume():
+    one, two = "2021-01-04", "2021-01-05"
+    lo = ns("2021-01-04T00:00:00Z")
+    sessions = {
+        d: dict(intervals=[[start, start + 60 * rc.NS]], utc_conditions={d: "available"})
+        for d, start in ((one, lo), (two, lo + 86400 * rc.NS))
+    }
+    month = "2021-02-01"
+    edition = {
+        "product": "GC",
+        "deliveries": {
+            "GCG1": {"delivery_month": month, "listed": one, "exclude_from": "2021-01-25"}
+        },
+    }
+    parts = [
+        {
+            "trade_date": one,
+            "delivery_month": month,
+            "symbol": "GCG1",
+            "volume": 200,
+            "unproven_before_ns": lo + rc.NS,
+        }
+    ]
+    mapping = {
+        "GCG1": [{"start_date": date(2020, 12, 1), "end_date": date(2021, 2, 2), "symbol": "42"}]
+    }
+    result = front_table(sessions, parts, mapping, edition=edition)["sessions"][-1]
+    assert result["selected"] is None and result["reason"] == "incomplete_prior_listing_coverage"
+
+
+def test_late_delivery_identity_is_resolved_independently_of_formal_listing():
+    edition = next(source_editions("6L", date(2026, 11, 30), date(2026, 11, 30)))
+    delivery = edition["deliveries"]["6LF7"]
+    assert delivery["delivery_month"] == "2027-01-01"
+    assert delivery["listed"] == "2026-10-28"
+    assert delivery["listing_basis"] == "listed_by_first_observed_utc_date"
+    assert edition["last_trade_instants"]["6LF7"].startswith("2026-12-30T")
+    launch = next(source_editions("RTY", date(2017, 7, 10), date(2017, 7, 10)))
+    assert len(launch["deliveries"]) == 5
+    assert {v["listing_basis"] for v in launch["deliveries"].values()} == {"cme-rty-launch"}
+
+
+def test_native_research_reserves_holdout_even_for_mixed_shards():
+    from backtest_runner.periods import check_bar_dates
+
+    days = ["2026-08-31", "2026-09-01"]
+    check_bar_dates(days, through=days[0])
+    with pytest.raises(ValueError, match="reserved"):
+        check_bar_dates(days)

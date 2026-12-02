@@ -121,10 +121,37 @@ def source_editions(product, start, end):
         yield ref
 
 
-def build_reference(product, start, end, output):
+def build_reference(product, start, end, output, verify_replay=False):
+    from .databento_common import to_ns
+    from .native_shards import NativeShards
+
+    editions = list(source_editions(product, start, end))
+    first, last = editions[0], editions[-1]
+    lo = first.get("previous_close") or next(iter(first["sessions"].values()))[0][0]
+    hi = list(last["sessions"].values())[-1][-1][1]
+    stream = NativeShards(product, to_ns(lo), to_ns(hi))
+    # A clearing date can intersect an archive boundary. Do not publish wholly
+    # future sessions merely because an earlier month intersects the native data.
+    if (
+        to_ns(next(iter(first["sessions"].values()))[-1][1]) <= stream.lo
+        or to_ns(list(last["sessions"].values())[-1][0][0]) >= stream.hi
+    ):
+        raise ValueError("Requested clearing dates extend beyond native archive coverage")
     results = []
-    for ref in source_editions(product, start, end):
+    for ref in editions:
         _, terms, cal, sessions = validate_edition(ref)
         period = f"{sessions[0].trade_date}_{sessions[-1].trade_date}"
-        results.append(build_sessions(period, output, terms, cal, sessions, True, ref))
+        results.append(
+            build_sessions(
+                period,
+                output,
+                terms,
+                cal,
+                sessions,
+                True,
+                ref,
+                native=stream,
+                verify_replay=verify_replay,
+            )
+        )
     return results

@@ -14,6 +14,11 @@ from strategy_core.native_windows import FRAMES, GAP, WARMUP
 
 @pytest.fixture
 def decision_source(tmp_path, monkeypatch):
+    # These deliberately short synthetic days exercise indicator and selection paths.
+    # Full calendar/source agreement is tested separately using real resolver segments.
+    from backtest_runner import reference_clocks
+
+    monkeypatch.setattr(reference_clocks, "checked_segments", lambda product, days: ([], {}))
     source = tmp_path / "source"
     source.mkdir()
     payload = source / "payload"

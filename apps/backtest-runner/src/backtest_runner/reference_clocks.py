@@ -14,6 +14,22 @@ from .feature_archive import fingerprint
 from .session_pilot import digest
 
 
+def checked_segments(product, days):
+    segments = rc.segments(product, rc.FIRST, rc.LAST)
+    intervals = defaultdict(list)
+    pairs = []
+    for segment in segments:
+        pair = [int(t.timestamp()) * rc.NS for t in (segment.open, segment.close)]
+        intervals[str(segment.trade_date)].append(pair)
+        pairs.append(pair)
+    low, high = min(days), max(days)
+    if {d: v for d, v in intervals.items() if low <= d <= high} != {
+        d: info["intervals"] for d, info in days.items()
+    }:
+        raise ValueError("Source clearing dates or scheduled segments differ from reference")
+    return pairs, intervals
+
+
 def publish(source, output):
     manifest, front, _, _ = verified_source(source)
     product = front["product"]
@@ -22,17 +38,7 @@ def publish(source, output):
     if pinned and pinned != edition:
         raise ValueError("Partition and clock calendar editions differ")
     days = manifest["sessions"]
-    segments = rc.segments(product, rc.FIRST, rc.LAST)
-    intervals = defaultdict(list)
-    pairs = []
-    for segment in segments:
-        pair = [int(t.timestamp()) * rc.NS for t in (segment.open, segment.close)]
-        intervals[str(segment.trade_date)].append(pair)
-        pairs.append(pair)
-    if {d: v for d, v in intervals.items() if min(days) <= d <= max(days)} != {
-        d: info["intervals"] for d, info in days.items()
-    }:
-        raise ValueError("Source clearing dates or scheduled segments differ from reference")
+    pairs, intervals = checked_segments(product, days)
     bounds = {}
     tables = {"segments": np.array(pairs, dtype=np.int64)}
     events = sorted(e for e in rc.event_types() if rc.applies(e, product))

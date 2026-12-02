@@ -30,6 +30,7 @@ from . import databento_common, decision_view, gc_roll, session_pilot, source_ed
 from .databento_common import to_ns
 from .decision_view import native_seconds, session_clock, verified_source
 from .gc_roll import front_table
+from .periods import check_bar_dates
 from .session_pilot import digest
 
 
@@ -170,6 +171,7 @@ def _build(sources, destination, through):
     sealed_days = {}
     for source in sources:
         m, table, parts, mappings = verified_source(source)
+        check_bar_dates(m["sessions"], through)
         product = table["product"]
         edition = m.get("reference")
         if (
@@ -189,6 +191,9 @@ def _build(sources, destination, through):
                 for day, sha in bundle["days"].items():
                     if sealed_days.setdefault(day, sha) != sha:
                         raise ValueError("Conflicting sealed feature days")
+        from .reference_clocks import checked_segments
+
+        checked_segments(product, m["sessions"])
         by_day = defaultdict(list)
         for part in parts.values():
             by_day[part["trade_date"]].append(part)
@@ -326,6 +331,7 @@ def feature_order():
 
 
 def dataset_day(manifest_path, day, *, decisions=None):
+    check_bar_dates([day])
     bundle = json.loads(manifest_path.read_text())
     if (
         bundle.get("format") != "ohlcv-1s.feature-dataset.v1"

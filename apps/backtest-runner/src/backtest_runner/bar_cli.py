@@ -100,6 +100,11 @@ def main() -> None:
     reference.add_argument("start", type=date.fromisoformat)
     reference.add_argument("end", type=date.fromisoformat)
     reference.add_argument("output", type=Path)
+    reference.add_argument(
+        "--verify-windows",
+        action="store_true",
+        help="Check every bulk window against per-second replay",
+    )
     clocks = sub.add_parser(
         "reference-clocks", help="Publish edition-pinned clocks for a verified source"
     )
@@ -233,7 +238,9 @@ def main() -> None:
         elif args.command == "reference-sessions":
             from .reference_source import build_reference
 
-            result = build_reference(args.product, args.start, args.end, args.output)
+            result = build_reference(
+                args.product, args.start, args.end, args.output, args.verify_windows
+            )
         elif args.command == "session-edition":
             from .session_pilot import build_edition
 

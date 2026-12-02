@@ -609,4 +609,20 @@ def problems(start: date = FIRST, end: date = LAST) -> list[str]:
         if row["last_observed"] and row["last_observed"] > row["last_trade"]:
             found.append(f"contracts: {key} traded after its last-trade date")
         source(row["source"], f"contracts {key}")
+    contract_by_month = {(r["product"], r["delivery_month"]): r for r in contracts()}
+    listings = set()
+    for row in rows("listings.csv"):
+        key = (row["product"], row["delivery_month"])
+        if key in listings or key not in contract_by_month:
+            found.append(f"listings: duplicate or unknown delivery {key}")
+        listings.add(key)
+        source(row["source"], f"listings {key}")
+        try:
+            listed = date.fromisoformat(row["listed"])
+            if listed.isoformat() != row["listed"] or (
+                key in contract_by_month and row["listed"] > contract_by_month[key]["last_trade"]
+            ):
+                raise ValueError
+        except ValueError:
+            found.append(f"listings: invalid listed date for {key}")
     return found
