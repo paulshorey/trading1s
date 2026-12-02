@@ -74,3 +74,7 @@ The annual development dataset contains 21,264,300 decisions. An independent fil
 | Doubled-cost simulation | `542480456ee8f6c4d3ef27347a74425dff12e17de228367376720bef79e1c208` |
 
 The price control produced 22,236 qualifying minute signals and unanimity produced 891. Position state and execution reduced those to the trade counts above. Across all variants, a separate replay processing every scheduled second reproduced both annual summaries, all daily results and all 110,096 base and stress trades byte for byte. An independent ledger audit reconstructed the common eligible minutes and all signed filter decisions, then checked each executed trade’s direction, selected delivery and entry latency. All portfolios ended flat, with zero ambiguous exits or trades interrupted by unknown coverage.
+
+### Requiring price structure on all three frames
+
+A follow-up comparison asks whether all three **price** trends must also match the proposed trade. Run the simulator with both `--structure "$structure_manifest"` and `--frame-prices`. Repeat at doubled costs. The four fixed variants are the price control, all RSI, all price, and all price plus all RSI. Each receives the original comparison’s eligible minutes restricted to known fast and slow price trends. Compare net P&L against the control and zero and report gross and net per trade. This follow-up was specified after the nine-policy comparison. It uses the same development year.

@@ -8,9 +8,9 @@ import numpy as np
 from strategy_core import decision_structure as structure
 from strategy_core.native_windows import FRAMES
 
-from .bar_simulation import GC_2021_DECISIONS, GC_2021_SEAL
 from .decision_view import native_seconds, session_clock, verified_source
 from .feature_archive import fingerprint
+from .gc_benchmark import GC_2021_DECISIONS, GC_2021_SEAL, GC_2021_SOURCE
 from .session_pilot import digest
 
 
@@ -32,7 +32,12 @@ def open_dataset(path):
     if (
         fingerprint(bundle) != path.stem
         or bundle["contract"] != json.loads(json.dumps(contract()))
+        or bundle["source"] != GC_2021_SOURCE
         or len(bundle["days"]) != 252
+        or any(
+            not day.startswith("2021-") or entry["file"] != day + ".npz"
+            for day, entry in bundle["days"].items()
+        )
     ):
         raise ValueError("Unsupported or modified structure dataset")
     return bundle

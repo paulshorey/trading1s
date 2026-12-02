@@ -83,6 +83,11 @@ def main() -> None:
     simulation.add_argument(
         "--structure", type=Path, help="Compare breach and RSI timeframe filters"
     )
+    simulation.add_argument(
+        "--frame-prices",
+        action="store_true",
+        help="Compare unanimity of price, RSI and both on every timeframe",
+    )
     simulation.add_argument("output", type=Path)
     simulation.add_argument("--data-root", type=Path, default=ROOT / "data/research")
     simulation.add_argument("--start", type=date.fromisoformat, default=date(2021, 1, 1))
@@ -156,6 +161,7 @@ def main() -> None:
                 args.end,
                 Assumptions(slippage_ticks=args.slippage_ticks, fee_cents=args.fee_cents),
                 structure_manifest=args.structure,
+                frame_prices=args.frame_prices,
             )
         elif args.command == "session-edition":
             from .session_pilot import build_edition

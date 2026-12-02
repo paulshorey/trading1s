@@ -8,18 +8,15 @@ from pathlib import Path
 
 import numpy as np
 from strategy_core import bar_simulator as sim
-from strategy_core import decision_structure
+from strategy_core import structure_policy
 from strategy_core.market import PRODUCTS
 
 from .databento_common import ROOT
 from .decision_view import native_seconds, session_clock, verified_source
 from .feature_archive import dataset_day, fingerprint
+from .gc_benchmark import GC_2021_DECISIONS, GC_2021_SEAL
 from .session_pilot import digest
-
-GC_2021_SEAL = "d364d848e7bb9b7176b08d40a5b1f0952f348c7feac5defaf3af650dd74800b3"
-
-
-GC_2021_DECISIONS = "7edd1778fdb6acb61d70bff6f56f7db1cb8cc6aee37a4b6dd495f0a0dc9c4cdf"
+from .structure_archive import open_dataset, read_day
 
 
 def day_tapes(source, parts, mappings, day, info, ends, keys, selected):
@@ -43,7 +40,19 @@ def day_tapes(source, parts, mappings, day, info, ends, keys, selected):
     return tapes
 
 
-def simulate(data_root, output, start, end, spec, *, every_second=False, structure_manifest=None):
+def simulate(
+    data_root,
+    output,
+    start,
+    end,
+    spec,
+    *,
+    every_second=False,
+    structure_manifest=None,
+    frame_prices=False,
+):
+    if frame_prices and structure_manifest is None:
+        raise ValueError("Comparing price on every frame requires a structure dataset")
     if not date(2021, 1, 1) <= start <= end <= date(2021, 12, 31):
         raise ValueError("GC simulator requires an inclusive range within 2021")
     if spec.tick_value_cents != round(PRODUCTS["GC"].tick_value * 100):
@@ -84,23 +93,18 @@ def simulate(data_root, output, start, end, spec, *, every_second=False, structu
     )
     structure_bundle = None
     if structure_manifest is not None:
-        from .structure_archive import open_dataset, read_day
-
         structure_bundle = open_dataset(structure_manifest)
         if structure_bundle["source"] != source_id:
             raise ValueError("Structure source differs from the replay")
         contract.update(
             format="ohlcv-1s.gc-structure-simulator.v1",
             structure_dataset=structure_manifest.stem,
-            variants=list(decision_structure.VARIANTS),
-            inputs=[
-                "1m@1s.ret_atr",
-                "1h@1m.ret_atr",
-                "middle_price_trend",
-                "middle_opposing_breach",
-                "middle_trend_invalidated",
-                *["middle_agree_rsi_" + k for k in decision_structure.NAMES],
-            ],
+            policy_sha256=digest(Path(structure_policy.__file__)),
+            variants=list(
+                structure_policy.FRAME_PRICE_VARIANTS if frame_prices else structure_policy.VARIANTS
+            ),
+            inputs=list(structure_policy.INPUTS)
+            + (list(structure_policy.FRAME_PRICE_INPUTS) if frame_prices else []),
         )
     portfolios = {v: sim.Portfolio(spec) for v in contract["variants"]}
     daily = []
@@ -155,8 +159,11 @@ def simulate(data_root, output, start, end, spec, *, every_second=False, structu
             ):
                 raise ValueError("Structure and simulation decision disagree")
             # Compare an observed current close across all policies, including neutral minutes.
-            signals, ready = decision_structure.signals(
-                ends, eligible & structure["observed"], features | structure
+            signals, ready = structure_policy.signals(
+                ends,
+                eligible & structure["observed"],
+                features | structure,
+                frame_prices=frame_prices,
             )
         else:
             signals, ready = sim.signals(ends, eligible, features)

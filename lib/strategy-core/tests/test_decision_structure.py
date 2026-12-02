@@ -1,5 +1,6 @@
 import numpy as np
 from strategy_core import decision_structure as ds
+from strategy_core import structure_policy
 from strategy_core.delivery_features import FEATURES
 from strategy_core.market import MINUTE, PX, SECOND
 from strategy_core.native_pivots import RECORD
@@ -80,9 +81,15 @@ def test_all_frame_and_invalidation_ablation_on_common_rows():
     values["middle_opposing_breach"] = np.array([0, 0, 1, 0, 0])
     values["middle_trend_invalidated"] = np.array([0, 0, 1, 1, 0])
     values["middle_agree_rsi_slow"] = np.array([1, 0, 1, 1, np.nan])
-    sig, count = ds.signals(ends, np.ones(5, bool), values)
+    sig, count = structure_policy.signals(ends, np.ones(5, bool), values)
     assert count == 4
     np.testing.assert_equal(sig["price"], [1, 1, 1, 1, 0])
     np.testing.assert_equal(sig["rsi_all"], [1, 0, 1, 1, 0])
     np.testing.assert_equal(sig["rsi_all_no_breach"], [1, 0, 0, 1, 0])
     np.testing.assert_equal(sig["rsi_all_valid"], [1, 0, 0, 0, 0])
+    values.update(fast_price_trend=np.array([-1, 1, 1, np.nan, 1]), slow_price_trend=np.ones(5))
+    cross, count = structure_policy.signals(ends, np.ones(5, bool), values, frame_prices=True)
+    assert count == 3
+    np.testing.assert_equal(cross["rsi_all"], [1, 0, 1, 0, 0])
+    np.testing.assert_equal(cross["price_all"], [0, 1, 1, 0, 0])
+    np.testing.assert_equal(cross["price_rsi_all"], [0, 0, 1, 0, 0])

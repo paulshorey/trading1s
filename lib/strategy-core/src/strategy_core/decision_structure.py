@@ -5,7 +5,7 @@ from numba import njit
 
 from .delivery_features import FEATURES
 from .features import Unit
-from .market import MINUTE, PX
+from .market import PX
 from .native_pivots import asof
 from .native_windows import FRAMES
 from .timeframes import SLOTS
@@ -127,47 +127,3 @@ def structure_day(states, data, ends, close, known, observed, eligible, tick):
         for name, fields in frames.items()
         for field in FIELDS
     }
-
-
-VARIANTS = (
-    "price",
-    "no_breach",
-    "valid_structure",
-    "rsi_fast",
-    "rsi_middle",
-    "rsi_slow",
-    "rsi_all",
-    "rsi_all_no_breach",
-    "rsi_all_valid",
-)
-
-
-def signals(ends, eligible, features):
-    """Frozen minute-entry opportunity set. A neutral middle trend is a known non-entry."""
-    price = features["middle_price_trend"]
-    fast, slow = (features[k + ".ret_atr"] for k in ("1m@1s", "1h@1m"))
-    rsi = [features[f"middle_agree_rsi_{name}"] for name in NAMES]
-    breach, invalid = (
-        features["middle_" + name] for name in ("opposing_breach", "trend_invalidated")
-    )
-    ready = (
-        eligible
-        & (ends % MINUTE == 0)
-        & np.isfinite(price + fast + slow)
-        & np.isfinite(np.sum(rsi, axis=0))
-        & ((price == 0) | np.isfinite(breach + invalid))
-    )
-    direction = np.where(ready & (price == np.sign(fast)) & (price == np.sign(slow)), price, 0)
-    all_rsi = np.all(np.asarray(rsi) == 1, axis=0)
-    filters = [
-        True,
-        breach == 0,
-        invalid == 0,
-        *(x == 1 for x in rsi),
-        all_rsi,
-        all_rsi & (breach == 0),
-        all_rsi & (invalid == 0),
-    ]
-    return {
-        k: (direction * keep).astype(np.int8) for k, keep in zip(VARIANTS, filters, strict=True)
-    }, int(ready.sum())
