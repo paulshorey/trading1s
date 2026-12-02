@@ -78,9 +78,19 @@ def prev_month(y, m):
     return (y, m - 1) if m > 1 else (y - 1, 12)
 
 
+# Dates CME's own contract calendar lists that differ from the rule below. The Brazilian
+# real page (retrieved 2026-12-02) ends June 2027 on the Friday before US Memorial Day and
+# January 2028 on December 31, 2027. CME has moved earlier year-end dates one day forward
+# once the central bank announced its last PTAX of the year.
+CME_LISTED = {("6L", 2027, 6): date(2027, 5, 28), ("6L", 2028, 1): date(2027, 12, 31)}
+
+
 def last_trade(root, y, m):
     def ok(day):
         return us(day, root)
+
+    if (root, y, m) in CME_LISTED:
+        return CME_LISTED[(root, y, m)], "09:15"
 
     if root in ("ES", "NQ", "YM", "RTY"):
         d = nth_weekday(y, m, 4, 3)

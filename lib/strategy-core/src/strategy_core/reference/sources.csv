@@ -15,6 +15,7 @@ wmr-2015,https://ECB.eu/paym/groups/pdf/fxcg/2015/1211/2015-11-12_WM_presentatio
 cme-tick-6j,https://www.cftc.gov/filings/ptc/ptc060515cmedcm001.pdf,,2026-12-01,,Japanese yen futures minimum tick halved from 2015-06-22
 cme-tick-6e,https://www.cftc.gov/filings/orgrules/rule122315cmedcm001.pdf,,2026-12-01,,Euro FX futures minimum tick halved from 2016-01-11
 cme-tick-6s,https://www.cftc.gov/filings/ptc/ptc051022cmedcm002.pdf,,2026-12-01,,Swiss franc futures minimum tick halved from 2022-05-02
+cme-brl-calendar,https://www.cmegroup.com/markets/fx/emerging-market/brazilian-real/calendar,,2026-12-02,86d31b962ab7c1d51e4c57723193cb37d1a18c843d35618511cf719e0ae4d981,CME Brazilian real futures calendar: first and last trade date of each listed month (hash of the page text as retrieved)
 contract-rules,https://www.cmegroup.com/rulebook/,,2026-12-01,,"Last-trade and notice rules from CME, CBOT, NYMEX and COMEX rulebook chapters as restated in CFTC filings; each computed date was compared with the contract's last traded bar"
 cl-rule-2018,https://www.cftc.gov/sites/default/files/filings/ptc/18/10/ptc102018nymexdcm002.pdf,,2026-12-01,,Crude oil termination of trading rule
 index-rules,https://www.lseg.com/content/dam/ftse-russell/en_us/documents/ground-rules/russell-us-equity-indexes-history-of-ground-rule-updates.pdf,,2026-12-01,,Russell reconstitution after the close on the fourth Friday of June; December reconstitution from 2026

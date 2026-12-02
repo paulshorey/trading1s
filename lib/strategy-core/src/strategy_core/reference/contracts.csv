@@ -673,14 +673,14 @@ product,delivery_month,symbol,first_observed,last_observed,last_trade,last_trade
 6L,2027-03,6LH7,,,2027-02-26,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-04,6LJ7,,,2027-03-31,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-05,6LK7,,,2027-04-30,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
-6L,2027-06,6LM7,,,2027-05-31,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
+6L,2027-06,6LM7,,,2027-05-28,09:15,America/Chicago,,document,cme-brl-calendar,"Date listed on CME's contract calendar, which differs from the month-end rule"
 6L,2027-07,6LN7,,,2027-06-30,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-08,6LQ7,,,2027-07-30,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-09,6LU7,,,2027-08-31,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-10,6LV7,,,2027-09-30,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-11,6LX7,,,2027-10-29,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
 6L,2027-12,6LZ7,,,2027-11-30,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
-6L,2028-01,6LF8,,,2027-12-30,09:15,America/Chicago,,rule,contract-rules,Listed by the product's month cycle; no bars by the end of the scan
+6L,2028-01,6LF8,,,2027-12-31,09:15,America/Chicago,,document,cme-brl-calendar,"Date listed on CME's contract calendar, which differs from the month-end rule"
 6S,2010-06,6SM0,2010-06-06,2010-06-14,2010-06-14,09:16,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 6S,2010-09,6SU0,2010-06-06,2010-09-13,2010-09-13,09:16,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
 6S,2010-12,6SZ0,2010-06-14,2010-12-13,2010-12-13,09:16,America/Chicago,,rule+observed,contract-rules,Last bar within the hour before the last-trade time
