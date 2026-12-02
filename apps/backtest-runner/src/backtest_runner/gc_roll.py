@@ -87,7 +87,9 @@ def front_table(
             sessions[previous].get("date_status"),
         ):
             reason = "unverified_trade_date"
-        elif set(sessions[previous]["utc_conditions"].values()) != {"available"}:
+        elif sessions[previous].get("unknown_intervals") or set(
+            sessions[previous]["utc_conditions"].values()
+        ) != {"available"}:
             reason = "incomplete_prior_coverage"
         elif incomplete_candidate:
             reason = "incomplete_prior_mapping"

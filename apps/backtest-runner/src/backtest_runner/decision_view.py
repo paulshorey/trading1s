@@ -12,7 +12,7 @@ from strategy_core.native_windows import FRAMES, GAP, VALID
 
 from .bar_archive import jobs, open_job
 from .databento_common import DAY_NS, instrument_id
-from .session_pilot import digest, utc_day
+from .session_pilot import digest, mark_unobserved, utc_day
 
 
 def session_clock(info):
@@ -39,6 +39,7 @@ def native_seconds(folder, part, symbol, ends, conditions, mappings):
             ids[mask] = iid
         if iid is None or conditions.get(str(day)) != "available":
             dense[mask, 5] = 1
+    mark_unobserved(dense, ends, part)
     path = folder / part["path"]
     if digest(path) != part["sha256"]:
         raise ValueError(f"Partition checksum mismatch: {path.name}")
@@ -95,6 +96,11 @@ def verified_source(source: Path):
         raise ValueError("Duplicate or unscheduled source partition")
     if manifest["version"] == 5:
         for (day, symbol), part in parts.items():
+            missing = sessions[day].get("unknown_intervals", [])
+            if part.get("unknown_intervals", []) != missing or any(
+                gap not in sessions[day]["intervals"] for gap in missing
+            ):
+                raise ValueError("Partition unknown coverage differs from scheduled segments")
             ref = edition["deliveries"].get(symbol)
             expected = (
                 ref["delivery_month"] if ref else edition["observed_delivery_months"].get(symbol)

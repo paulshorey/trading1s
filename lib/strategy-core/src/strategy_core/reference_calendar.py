@@ -23,6 +23,7 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 from functools import cache
 from importlib.metadata import version
 from importlib.resources import files
@@ -108,6 +109,21 @@ def clock(text: str) -> time:
 @cache
 def products() -> dict[str, dict]:
     return {row["product"]: row for row in rows("products.csv")}
+
+
+@cache
+def product_term(product: str, day: date):
+    """Effective term row and native DBN fixed-point tick for one clearing date."""
+    matches = [
+        row
+        for row in rows("product_terms.csv")
+        if row["product"] == product
+        and row["valid_from"] <= day.isoformat() <= row["valid_through"]
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"Expected one tick regime for {product} on {day}")
+    term = matches[0]
+    return term, int(Decimal(term["tick_size"]) * NS)
 
 
 def scopes(product: str) -> tuple[str, str]:

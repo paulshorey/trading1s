@@ -16,11 +16,12 @@ from strategy_core import (
     native_indicators,
     native_pivots,
     native_windows,
+    reference_calendar,
     state,
     swings,
     timeframes,
 )
-from strategy_core.delivery_features import CLOCKS, FEATURES, DeliveryFrame, clock_rows
+from strategy_core.delivery_features import CLOCKS, FEATURES, DeliveryFrame
 from strategy_core.market import PRODUCTS
 from strategy_core.native_windows import FRAMES
 from strategy_core.state import export_state, import_state
@@ -38,21 +39,8 @@ def fingerprint(value):
     ).hexdigest()
 
 
-FOMC = dict(
-    known_at="2020-07-02T14:00Z",
-    date_source="https://www.federalreserve.gov/newsevents/pressreleases/monetary20200702a.htm",
-    time_source="https://www.federalreserve.gov/newsevents/pressreleases/monetary20130313a.htm",
-    dates=[
-        "2021-01-27T19:00Z",
-        "2021-03-17T18:00Z",
-        "2021-04-28T18:00Z",
-        "2021-06-16T18:00Z",
-        "2021-07-28T18:00Z",
-        "2021-09-22T18:00Z",
-        "2021-11-03T18:00Z",
-        "2021-12-15T19:00Z",
-    ],
-)
+# Read the previously published v1 archive with its exact original schema and checksums.
+LEGACY_SCHEMA = "3838d25c12cfcf65d32eccb912f07afae40f9fc019776aeeaf0074b448ff9fef"
 
 
 def schema():
@@ -78,7 +66,7 @@ def schema():
         frames=[f.name for f in FRAMES],
         features=[list(item) for item in FEATURES],
         clocks=[list(item) for item in CLOCKS],
-        releases=FOMC,
+        reference_edition=reference_calendar.edition(),
         execution_costs="unmodeled",
         builders={m.__name__: digest(Path(m.__file__)) for m in modules},
     )
@@ -138,15 +126,9 @@ def publish_day(path, source, parts, header, states, info, ends, mappings, editi
             active[key] = streams
 
         np.savez_compressed(staged / "checkpoint.npz", **ck)
-        intervals = info["intervals"]
-        releases = (
-            [(to_ns(FOMC["known_at"]), to_ns(at)) for at in FOMC["dates"]]
-            if header["day"].startswith("2021-")
-            else []
-        )
-        clocks = clock_rows(
-            ends, intervals, to_ns(edition["known_at"]) if edition else None, releases
-        )
+        session = reference_calendar.session_distances(header["product"], ends)
+        since, until = reference_calendar.distances(ends, "fomc_statement")
+        clocks = np.column_stack((session["open_since"], session["close_until"], since, until))
         np.savez_compressed(staged / "clock.npz", end_ns=ends, features=clocks)
         meta = dict(
             **header,
@@ -190,6 +172,12 @@ def _build(sources, destination, through):
         m, table, parts, mappings = verified_source(source)
         product = table["product"]
         edition = m.get("reference")
+        if (
+            edition
+            and edition.get("reference_edition", spec["reference_edition"])
+            != spec["reference_edition"]
+        ):
+            raise ValueError("Source and feature calendar editions differ")
         tick = edition["tick_size_fixed"] if edition else PRODUCTS[product].tick_size
         if paths and paths[-1].parent.name != product:
             raise ValueError("Supply adjacent sources for one product")
@@ -271,6 +259,7 @@ def _build(sources, destination, through):
                 discontinued=sorted(
                     k for k, v in previous_deliveries.items() if deliveries.get(k) != v
                 ),
+                tick_regime_reset=bool(previous_info and meta["tick_size_fixed"] != tick),
                 absence_policy="reset_missing_partition_classify_scanned_slots",
             )
             if day in sealed_days and (
@@ -288,6 +277,8 @@ def _build(sources, destination, through):
                     raise ValueError("Existing history starts on a different date")
                 if states is None:
                     states = restore_streams(paths[-1], meta)
+                if previous_info and meta["tick_size_fixed"] != tick:
+                    states = {}
                 meta, states = publish_day(
                     path, source, by_day[day], header, states, info, ends, mappings, edition
                 )
@@ -339,7 +330,7 @@ def dataset_day(manifest_path, day, *, decisions=None):
     if (
         bundle.get("format") != "ohlcv-1s.feature-dataset.v1"
         or fingerprint(bundle) != manifest_path.stem
-        or bundle["schema"] != fingerprint(schema())
+        or bundle["schema"] not in (LEGACY_SCHEMA, fingerprint(schema()))
         or fingerprint(bundle["contract"]) != bundle["schema"]
         or bundle["feature_order"] != feature_order()
         or bundle["costs"] != fingerprint(schema()["execution_costs"])
@@ -367,7 +358,7 @@ def decision_features(day_path):
     """Read only normalized columns on the selected decision clock. Abstentions yield NaNs."""
     meta = json.loads((day_path / "manifest.json").read_text())
     if (
-        meta.get("schema") != fingerprint(schema())
+        meta.get("schema") not in (LEGACY_SCHEMA, fingerprint(schema()))
         or fingerprint(meta["contract"]) != meta["schema"]
     ):
         raise ValueError("Unsupported native feature schema")

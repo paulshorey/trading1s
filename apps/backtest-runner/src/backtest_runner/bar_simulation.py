@@ -8,8 +8,8 @@ from pathlib import Path
 
 import numpy as np
 from strategy_core import bar_simulator as sim
-from strategy_core import structure_policy
-from strategy_core.market import PRODUCTS
+from strategy_core import reference_calendar, structure_policy
+from strategy_core.market import MINUTE
 
 from .databento_common import ROOT
 from .decision_view import native_seconds, session_clock, verified_source
@@ -19,9 +19,8 @@ from .session_pilot import digest
 from .structure_archive import open_dataset, read_day
 
 
-def day_tapes(source, parts, mappings, day, info, ends, keys, selected):
+def day_tapes(source, parts, mappings, day, info, ends, keys, selected, tick):
     tapes = {}
-    tick = PRODUCTS["GC"].tick_size
     for symbol, delivery in keys:
         part = parts.get((day, symbol))
         if part is None or part["delivery_month"] != delivery:
@@ -50,12 +49,17 @@ def simulate(
     every_second=False,
     structure_manifest=None,
     frame_prices=False,
+    calendar_manifest=None,
+    calendar_policy=False,
 ):
     if frame_prices and structure_manifest is None:
         raise ValueError("Comparing price on every frame requires a structure dataset")
     if not date(2021, 1, 1) <= start <= end <= date(2021, 12, 31):
         raise ValueError("GC simulator requires an inclusive range within 2021")
-    if spec.tick_value_cents != round(PRODUCTS["GC"].tick_value * 100):
+    term, tick = reference_calendar.product_term("GC", start)
+    if end.isoformat() > term["valid_through"] or spec.tick_value_cents != round(
+        tick * float(term["multiplier"]) / reference_calendar.NS * 100
+    ):
         raise ValueError("Expected the GC tick value")
     source = data_root / "gc-history-v4/GC-2021"
     decisions = data_root / "decision-views/GC-2021-decisions"
@@ -86,11 +90,30 @@ def simulate(
         inputs=list(sim.INPUTS),
         variants=list(sim.VARIANTS),
         assumptions=asdict(spec),
-        tick_size_fixed=PRODUCTS["GC"].tick_size,
+        tick_size_fixed=tick,
+        terms_edition=reference_calendar.edition(),
         simulator_sha256=digest(Path(sim.__file__)),
         runner_sha256=digest(Path(__file__)),
         lock_sha256=digest(ROOT / "uv.lock"),
     )
+    calendar = None
+    if calendar_policy and (calendar_manifest is None or structure_manifest is not None):
+        raise ValueError("The calendar policy requires clocks and the price/RSI/volume baseline")
+    if calendar_manifest is not None:
+        from strategy_core import calendar_features
+
+        from .reference_clocks import ClockDataset
+
+        calendar = ClockDataset(calendar_manifest, source_id, "GC")
+        contract.update(
+            calendar_dataset=calendar_manifest.parent.name,
+            calendar_edition=calendar.contract["edition"],
+        )
+        if calendar_policy:
+            contract["variants"].append(calendar_features.VARIANT)
+            contract["calendar_entry_rule"] = dict(
+                seconds=calendar_features.BUFFER_SECONDS, releases=calendar_features.RELEASES
+            )
     structure_bundle = None
     if structure_manifest is not None:
         structure_bundle = open_dataset(structure_manifest)
@@ -133,7 +156,7 @@ def simulate(
             if portfolio.position:
                 order = portfolio.position.order
                 keys.add((order.symbol, order.delivery))
-        tapes = day_tapes(source, parts, mappings, day, info, ends, keys, selected)
+        tapes = day_tapes(source, parts, mappings, day, info, ends, keys, selected, tick)
         with np.load(decision_file, allow_pickle=False) as base:
             if not np.array_equal(ends, base["end_ns"]):
                 raise ValueError(f"Decision clock mismatch on {day}")
@@ -144,7 +167,7 @@ def simulate(
                     not np.array_equal(bars[:, 4] > 0, base["observed"])
                     or not np.array_equal(bars[:, 5] == 0, base["coverage_known"])
                     or not np.array_equal(ids, base["instrument_id"])
-                    or not np.array_equal(bars[:, 3] * PRODUCTS["GC"].tick_size, base["close"])
+                    or not np.array_equal(bars[:, 3] * tick, base["close"])
                 ):
                     raise ValueError(f"Decision tape disagrees with selected native bars on {day}")
             elif eligible.any():
@@ -167,6 +190,13 @@ def simulate(
             )
         else:
             signals, ready = sim.signals(ends, eligible, features)
+        if calendar is not None:
+            minutes = ends % MINUTE == 0
+            clocks = calendar.at(day, ends[minutes], calendar_features.RELEASES)
+            if calendar_policy:
+                gated = signals["price_rsi_volume"].copy()
+                gated[minutes] *= calendar_features.entry_allowed(clocks)
+                signals[calendar_features.VARIANT] = gated
         ready_total += ready
         results = {}
         for name, portfolio in portfolios.items():

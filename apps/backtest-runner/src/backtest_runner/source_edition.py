@@ -14,6 +14,12 @@ from .databento_common import to_ns
 
 def read_edition(path: Path):
     edition = json.loads(path.read_text())
+    if "reference_edition" in edition:
+        from .reference_source import source_editions
+
+        dates = sorted(map(date.fromisoformat, edition["sessions"]))
+        if not dates or list(source_editions(edition["product"], dates[0], dates[-1])) != [edition]:
+            raise ValueError("Supplied source differs from the pinned reference calendar")
     return validate_edition(edition)
 
 
@@ -38,15 +44,25 @@ def validate_edition(edition):
     sessions = []
     opens = []
     closes = []
-    known = to_ns(edition["known_at"])
+    reference = edition.get("reference_edition")
+    known = None if reference else to_ns(edition["known_at"])
     for day, intervals in sorted(edition["sessions"].items()):
         d = date.fromisoformat(day)
-        if not date(2010, 6, 6) <= d <= date(2022, 12, 31) or not intervals:
-            raise ValueError("Expected development sessions through 2022")
+        if (
+            not date(2010, 6, 6) <= d <= (date(2027, 12, 31) if reference else date(2022, 12, 31))
+            or not intervals
+        ):
+            raise ValueError("Scheduled date outside source edition coverage or empty intervals")
         previous = closes[-1] if closes else None
         for start, end in intervals:
             o, c = to_ns(start), to_ns(end)
-            if o % MINUTE or c % MINUTE or o >= c or (closes and o < closes[-1]) or known > o:
+            if (
+                o % MINUTE
+                or c % MINUTE
+                or o >= c
+                or (closes and o < closes[-1])
+                or (known is not None and known > o)
+            ):
                 raise ValueError("Invalid or unpublished scheduled interval")
             opens.append(o)
             closes.append(c)
@@ -73,8 +89,10 @@ def validate_edition(edition):
         if symbol in identities and identities[symbol] != ref["delivery_month"]:
             raise ValueError("Conflicting delivery identity")
         identities[symbol] = ref["delivery_month"]
-        if edition.get("settlement") != "cash" and not (
-            ref.get("first_notice") or ref.get("first_intent")
+        if (
+            not reference
+            and edition.get("settlement") != "cash"
+            and not (ref.get("first_notice") or ref.get("first_intent"))
         ):
             raise ValueError("Physical delivery needs dated delivery deadline evidence")
         if listed >= exclude or date.fromisoformat(ref["last_trade"]) < exclude:

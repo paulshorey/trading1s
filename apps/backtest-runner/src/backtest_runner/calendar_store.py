@@ -82,7 +82,16 @@ def load(conn, start: date, end: date) -> dict:
     if found:
         raise ValueError(f"Reference calendar has {len(found)} problems, first: {found[0]}")
     edition = rc.edition()
-    tables = ("session", "occurrence", "contract", "event", "product_term", "product", "source")
+    tables = (
+        "listing",
+        "session",
+        "occurrence",
+        "contract",
+        "event",
+        "product_term",
+        "product",
+        "source",
+    )
     with conn.transaction(), conn.cursor() as cur:
         cur.execute(
             "INSERT INTO market.calendar_edition (edition, tzdata_version, library_version, "
@@ -246,4 +255,13 @@ def _copy(cur, edition, start, end):
         "edition, product, delivery_month, symbol, first_observed, last_observed, last_trade_at, "
         "last_trade_local, zone, first_notice, basis, source, note",
         contracts(),
+    )
+
+    copy(
+        "listing",
+        "edition, product, delivery_month, listed, source",
+        (
+            (r["product"], day(r["delivery_month"] + "-01"), day(r["listed"]), r["source"])
+            for r in rc.rows("listings.csv")
+        ),
     )

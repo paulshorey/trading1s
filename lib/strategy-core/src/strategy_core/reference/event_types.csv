@@ -68,6 +68,8 @@ nasdaq100_reconstitution,index_event,Nasdaq,America/New_York,NQ equity,1,2010-06
 russell_reconstitution,index_event,FTSE Russell,America/New_York,RTY equity,1,2010-06-07,2026-12-31,Russell US index reconstitution
 globex_halt,market_halt,CME Globex,America/Chicago,all,0,2010-06-07,2026-08-30,Start of an unscheduled Globex halt or delayed open
 globex_resume,market_halt,CME Globex,America/Chicago,all,0,2010-06-07,2026-08-30,End of an unscheduled Globex halt
+metals_halt,market_halt,CME Globex,America/Chicago,metals,0,2010-06-07,2026-08-30,Start of a metals-only halt
+metals_resume,market_halt,CME Globex,America/Chicago,metals,0,2010-06-07,2026-08-30,End of a metals-only halt
 us_circuit_breaker,market_halt,US equity markets,America/New_York,equity,0,2010-06-07,2026-11-30,Market-wide circuit breaker halt
 last_trade_6b,contract_expiry,CME Group,America/Chicago,6B,1,2010-06-06,2027-12-31,Last trade of each 6B delivery month
 last_trade_6e,contract_expiry,CME Group,America/Chicago,6E,1,2010-06-06,2027-12-31,Last trade of each 6E delivery month

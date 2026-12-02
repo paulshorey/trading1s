@@ -42,6 +42,13 @@ def day_batches(store, job, start, end):
         yield utc_day(previous), np.concatenate(parts)
 
 
+def mark_unobserved(dense, ends, part):
+    if first := part.get("unproven_before_ns"):
+        dense[ends <= first, 5] = 1
+    for lo, hi in part.get("unknown_intervals", ()):
+        dense[(ends > lo) & (ends <= hi), 5] = 1
+
+
 def verify_windows(folder, partitions, schedule, conditions, mappings):
     """Replay every scheduled second of each observed partition from disk."""
     by_contract = defaultdict(list)
@@ -66,6 +73,7 @@ def verify_windows(folder, partitions, schedule, conditions, mappings):
                     or instrument_id(mappings, symbol, day) is None
                 ):
                     dense[(ends - SECOND) // DAY_NS == number, 5] = 1
+            mark_unobserved(dense, ends, part)
             indices = np.searchsorted(ends, records["ts_event"] + SECOND)
             for col, key in enumerate(("open", "high", "low", "close", "volume")):
                 dense[indices, col] = records[key]
@@ -160,6 +168,20 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         folder = Path(tmp) / "month"
         folder.mkdir()
+        reference = edition and edition.get("reference_edition")
+        printed = set()
+        intervals = (
+            {
+                str(s.trade_date): [
+                    (int(lo), int(hi))
+                    for lo, hi in zip(cal.opens, cal.closes, strict=True)
+                    if s.open <= lo < s.close
+                ]
+                for s in sessions
+            }
+            if reference
+            else {}
+        )
         total = excluded = 0
         record_dtype = np.dtype(OHLCVMsg._dtypes)
         # Write each UTC slice into its venue trade date and dated outright.
@@ -197,6 +219,13 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                     ends = schedule[key][0]
                     if not np.isin(block["ts_event"] + SECOND, ends).all():
                         raise ValueError(f"Off-calendar observations for {symbol} {key}")
+                    if reference:
+                        for lo, hi in intervals[key]:
+                            if np.any((block["ts_event"] >= lo) & (block["ts_event"] < hi)):
+                                printed.add((key, lo))
+                        expiry = edition["last_trade_instants"].get(symbol)
+                        if expiry is not None and block["ts_event"].max() > to_ns(expiry):
+                            raise ValueError(f"Print after referenced expiry for {symbol} on {key}")
                     target = folder / key
                     target.mkdir(exist_ok=True)
                     np.save(target / f"{symbol}.{day}.npy", block)
@@ -259,6 +288,22 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
                             absence="no_native_prints_in_source_interval",
                         )
                     )
+        missing = {
+            day: [[lo, hi] for lo, hi in pairs if (day, lo) not in printed]
+            for day, pairs in intervals.items()
+        }
+        for part in parts:
+            if reference:
+                ref = edition["deliveries"].get(part["symbol"], {})
+                if ref.get("listing_basis") == "listed_by_first_observed_utc_date":
+                    cutoff = to_ns(ref["listed"]) + DAY_NS
+                    ends = schedule[part["trade_date"]][0]
+                    if ends[0] <= cutoff:
+                        rows = np.load(folder / part["path"], mmap_mode="r")
+                        proof = min(cutoff, int(rows["ts_event"][0])) if len(rows) else cutoff
+                        part["unproven_before_ns"] = proof
+            if gaps := missing.get(part["trade_date"]):
+                part["unknown_intervals"] = gaps
         if (not parts and not edition) or sum(totals.values()) + excluded != total:
             raise ValueError("Incomplete partition build")
         # Compare each native UTC day against the overlapping venue sessions.
@@ -313,6 +358,9 @@ def build_sessions(month, output, product, cal, sessions, annual, edition=None):
             },
             partitions=parts,
         )
+        if reference:
+            for day, gaps in missing.items():
+                report["sessions"][day]["unknown_intervals"] = gaps
         if edition:
             report.update(version=5, product=product.root, reference=edition)
         if annual:

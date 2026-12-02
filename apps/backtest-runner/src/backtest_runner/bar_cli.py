@@ -93,6 +93,18 @@ def main() -> None:
     )
     edition.add_argument("edition", type=Path)
     edition.add_argument("output", type=Path)
+    reference = sub.add_parser(
+        "reference-sessions", help="Build monthly native partitions on the reference calendar"
+    )
+    reference.add_argument("product")
+    reference.add_argument("start", type=date.fromisoformat)
+    reference.add_argument("end", type=date.fromisoformat)
+    reference.add_argument("output", type=Path)
+    clocks = sub.add_parser(
+        "reference-clocks", help="Publish edition-pinned clocks for a verified source"
+    )
+    clocks.add_argument("source", type=Path)
+    clocks.add_argument("output", type=Path)
     features = sub.add_parser("feature-view", help="Publish or resume per-delivery native features")
     features.add_argument("output", type=Path)
     features.add_argument("sources", type=Path, nargs="+")
@@ -115,6 +127,12 @@ def main() -> None:
         "--frame-prices",
         action="store_true",
         help="Compare unanimity of price, RSI and both on every timeframe",
+    )
+    simulation.add_argument("--calendar-clocks", type=Path, help="Sealed reference clock manifest")
+    simulation.add_argument(
+        "--calendar-policy",
+        action="store_true",
+        help="Compare the fixed release and close entry filter",
     )
     simulation.add_argument("output", type=Path)
     simulation.add_argument("--data-root", type=Path, default=ROOT / "data/research")
@@ -205,7 +223,17 @@ def main() -> None:
                 Assumptions(slippage_ticks=args.slippage_ticks, fee_cents=args.fee_cents),
                 structure_manifest=args.structure,
                 frame_prices=args.frame_prices,
+                calendar_manifest=args.calendar_clocks,
+                calendar_policy=args.calendar_policy,
             )
+        elif args.command == "reference-clocks":
+            from .reference_clocks import publish
+
+            result = publish(args.source, args.output)
+        elif args.command == "reference-sessions":
+            from .reference_source import build_reference
+
+            result = build_reference(args.product, args.start, args.end, args.output)
         elif args.command == "session-edition":
             from .session_pilot import build_edition
 

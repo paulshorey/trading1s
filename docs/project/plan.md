@@ -31,6 +31,8 @@ Compute time before and after opens, closes and publicly scheduled releases from
 
 Build a versioned allowlist and one feature manifest per training dataset. Fingerprint calendar, feature order, units, costs and source hashes. Reject copied tick-model artifacts.
 
+The [calendar engine](calendar-engine.md) implements reference-backed source shards, per-event decision clocks and the frozen GC entry filter. Validate the calendar-only change on the sealed GC year and verify each new product-period before admitting it.
+
 ### Before expanding to the full archive
 
 1. Retain the GC annual roll, early-close, degraded-coverage and historical calendar regressions. The CL negative-price session, ZN fractional-tick/DST pair and RTY launch with silent listed deliveries now have native source and replay checks.

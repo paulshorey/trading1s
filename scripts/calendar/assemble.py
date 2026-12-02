@@ -7,6 +7,7 @@ import collections
 import csv
 import hashlib
 import importlib.util
+import json
 import subprocess
 import sys
 from datetime import date, timedelta
@@ -395,6 +396,20 @@ write(
 )
 write(REF / "event_dates/contract_dates.csv", HEAD, sorted(expiry, key=lambda r: (r[1], r[0])))
 
+# The launch notice in the reviewed RTY source edition names these five expiries,
+# including contracts still silent at launch. This is documentary listing evidence.
+launch = json.loads(
+    (Path(__file__).resolve().parents[2] / "docs/project/editions/rty-launch.json").read_text()
+)
+write(
+    REF / "listings.csv",
+    ["product", "delivery_month", "listed", "source"],
+    [
+        ("RTY", v["delivery_month"][:7], v["listed"], "cme-rty-launch")
+        for v in launch["deliveries"].values()
+    ],
+)
+
 # ---------------------------------------------------------------- computed index and benchmark dates
 import pandas_market_calendars as mcal
 
@@ -609,7 +624,7 @@ U = [
         "End of the outage",
     ],
     [
-        "globex_halt",
+        "metals_halt",
         "2026-02-25",
         "12:00:02",
         CH,
@@ -618,7 +633,7 @@ U = [
         "bars",
         "Metals halted (press: 12:15); gold and silver silent from 12:00:02",
     ],
-    ["globex_resume", "2026-02-25", "13:45", CH, "unscheduled", "exact", "bars", "Metals reopened"],
+    ["metals_resume", "2026-02-25", "13:45", CH, "unscheduled", "exact", "bars", "Metals reopened"],
     [
         "us_circuit_breaker",
         "2020-03-09",
@@ -789,6 +804,8 @@ extra_types = [
         0,
         "End of an unscheduled Globex halt",
     ),
+    ("metals_halt", "market_halt", "CME Globex", CH, "metals", 0, "Start of a metals-only halt"),
+    ("metals_resume", "market_halt", "CME Globex", CH, "metals", 0, "End of a metals-only halt"),
     (
         "us_circuit_breaker",
         "market_halt",
@@ -870,6 +887,8 @@ HORIZON = {
     "us_circuit_breaker": ("2010-06-07", "2026-11-30"),
     "globex_halt": ("2010-06-07", "2026-08-30"),
     "globex_resume": ("2010-06-07", "2026-08-30"),
+    "metals_halt": ("2010-06-07", "2026-08-30"),
+    "metals_resume": ("2010-06-07", "2026-08-30"),
     "russell_reconstitution": ("2010-06-07", "2026-12-31"),
     "nasdaq100_reconstitution": ("2010-06-07", "2027-12-31"),
 }
