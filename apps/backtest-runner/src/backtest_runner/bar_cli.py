@@ -110,6 +110,8 @@ def main() -> None:
             from strategy_core.reference_calendar import FIRST, LAST
 
             args.start, args.end = args.start or FIRST, args.end or LAST
+            if args.start > args.end:
+                raise ValueError(f"The range {args.start}..{args.end} is reversed")
         if args.command == "calendar" and args.action in ("sessions", "events"):
             from . import calendar_store
 

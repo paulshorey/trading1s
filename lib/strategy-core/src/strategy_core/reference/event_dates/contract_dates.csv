@@ -28,12 +28,14 @@ last_trade_si,2010-07-28,12:25,America/Chicago,scheduled,exact,contract-rules,SI
 first_notice_gc,2010-07-30,00:00,America/Chicago,scheduled,approx,contract-rules,"GCQ0 2010-08: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2010-07-30,00:00,America/Chicago,scheduled,approx,contract-rules,"PLQ0 2010-08: first notice day (date-level event, marked at midnight)"
 first_notice_si,2010-07-30,00:00,America/Chicago,scheduled,approx,contract-rules,"SIQ0 2010-08: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2010-07-30,14:00,America/Chicago,scheduled,exact,contract-rules,6LQ0 2010-08
 last_trade_cl,2010-08-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLU0 2010-09
 last_trade_gc,2010-08-27,12:30,America/Chicago,scheduled,exact,contract-rules,GCQ0 2010-08
 last_trade_ng,2010-08-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGU0 2010-09
 last_trade_pl,2010-08-27,12:05,America/Chicago,scheduled,exact,contract-rules,PLQ0 2010-08
 last_trade_si,2010-08-27,12:25,America/Chicago,scheduled,exact,contract-rules,SIQ0 2010-08
 first_notice_gc,2010-08-31,00:00,America/Chicago,scheduled,approx,contract-rules,"GCU0 2010-09: first notice day (date-level event, marked at midnight)"
+first_notice_pl,2010-08-31,00:00,America/Chicago,scheduled,approx,contract-rules,"PLU0 2010-09: first notice day (date-level event, marked at midnight)"
 first_notice_si,2010-08-31,00:00,America/Chicago,scheduled,approx,contract-rules,"SIU0 2010-09: first notice day (date-level event, marked at midnight)"
 first_notice_zn,2010-08-31,00:00,America/Chicago,scheduled,approx,contract-rules,"ZNU0 2010-09: first notice day (date-level event, marked at midnight)"
 last_trade_6l,2010-08-31,14:00,America/Chicago,scheduled,exact,contract-rules,6LU0 2010-09
@@ -48,10 +50,12 @@ last_trade_cl,2010-09-21,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLV0
 last_trade_zn,2010-09-21,12:01,America/Chicago,scheduled,exact,contract-rules,ZNU0 2010-09
 last_trade_gc,2010-09-28,12:30,America/Chicago,scheduled,exact,contract-rules,GCU0 2010-09
 last_trade_ng,2010-09-28,13:30,America/Chicago,scheduled,exact,contract-rules,NGV0 2010-10
+last_trade_pl,2010-09-28,12:05,America/Chicago,scheduled,exact,contract-rules,PLU0 2010-09
 last_trade_si,2010-09-28,12:25,America/Chicago,scheduled,exact,contract-rules,SIU0 2010-09
 first_notice_gc,2010-09-30,00:00,America/Chicago,scheduled,approx,contract-rules,"GCV0 2010-10: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2010-09-30,00:00,America/Chicago,scheduled,approx,contract-rules,"PLV0 2010-10: first notice day (date-level event, marked at midnight)"
 first_notice_si,2010-09-30,00:00,America/Chicago,scheduled,approx,contract-rules,"SIV0 2010-10: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2010-09-30,14:00,America/Chicago,scheduled,exact,contract-rules,6LV0 2010-10
 last_trade_cl,2010-10-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLX0 2010-11
 last_trade_gc,2010-10-27,12:30,America/Chicago,scheduled,exact,contract-rules,GCV0 2010-10
 last_trade_ng,2010-10-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGX0 2010-11
@@ -84,6 +88,7 @@ last_trade_gc,2010-12-29,12:30,America/Chicago,scheduled,exact,contract-rules,GC
 last_trade_ng,2010-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGF1 2011-01
 last_trade_pl,2010-12-29,12:05,America/Chicago,scheduled,exact,contract-rules,PLZ0 2010-12
 last_trade_si,2010-12-29,12:25,America/Chicago,scheduled,exact,contract-rules,SIZ0 2010-12
+last_trade_6l,2010-12-30,14:00,America/Chicago,scheduled,exact,contract-rules,6LF1 2011-01
 first_notice_gc,2010-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"GCF1 2011-01: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2010-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"PLF1 2011-01: first notice day (date-level event, marked at midnight)"
 first_notice_si,2010-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"SIF1 2011-01: first notice day (date-level event, marked at midnight)"
@@ -95,6 +100,7 @@ last_trade_si,2011-01-27,12:25,America/Chicago,scheduled,exact,contract-rules,SI
 first_notice_gc,2011-01-31,00:00,America/Chicago,scheduled,approx,contract-rules,"GCG1 2011-02: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2011-01-31,00:00,America/Chicago,scheduled,approx,contract-rules,"PLG1 2011-02: first notice day (date-level event, marked at midnight)"
 first_notice_si,2011-01-31,00:00,America/Chicago,scheduled,approx,contract-rules,"SIG1 2011-02: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2011-01-31,14:00,America/Chicago,scheduled,exact,contract-rules,6LG1 2011-02
 last_trade_cl,2011-02-22,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLH1 2011-03
 last_trade_gc,2011-02-24,12:30,America/Chicago,scheduled,exact,contract-rules,GCG1 2011-02
 last_trade_ng,2011-02-24,13:30,America/Chicago,scheduled,exact,contract-rules,NGH1 2011-03
@@ -166,6 +172,7 @@ last_trade_si,2011-07-27,12:25,America/Chicago,scheduled,exact,contract-rules,SI
 first_notice_gc,2011-07-29,00:00,America/Chicago,scheduled,approx,contract-rules,"GCQ1 2011-08: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2011-07-29,00:00,America/Chicago,scheduled,approx,contract-rules,"PLQ1 2011-08: first notice day (date-level event, marked at midnight)"
 first_notice_si,2011-07-29,00:00,America/Chicago,scheduled,approx,contract-rules,"SIQ1 2011-08: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2011-07-29,14:00,America/Chicago,scheduled,exact,contract-rules,6LQ1 2011-08
 last_trade_cl,2011-08-22,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLU1 2011-09
 last_trade_gc,2011-08-29,12:30,America/Chicago,scheduled,exact,contract-rules,GCQ1 2011-08
 last_trade_ng,2011-08-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGU1 2011-09
@@ -192,6 +199,7 @@ last_trade_si,2011-09-28,12:25,America/Chicago,scheduled,exact,contract-rules,SI
 first_notice_gc,2011-09-30,00:00,America/Chicago,scheduled,approx,contract-rules,"GCV1 2011-10: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2011-09-30,00:00,America/Chicago,scheduled,approx,contract-rules,"PLV1 2011-10: first notice day (date-level event, marked at midnight)"
 first_notice_si,2011-09-30,00:00,America/Chicago,scheduled,approx,contract-rules,"SIV1 2011-10: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2011-09-30,09:15,America/Chicago,scheduled,exact,contract-rules,6LV1 2011-10
 last_trade_cl,2011-10-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLX1 2011-11
 last_trade_gc,2011-10-27,12:30,America/Chicago,scheduled,exact,contract-rules,GCV1 2011-10
 last_trade_ng,2011-10-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGX1 2011-11
@@ -2036,6 +2044,7 @@ last_trade_ng,2023-05-26,13:30,America/Chicago,scheduled,exact,contract-rules,NG
 last_trade_pl,2023-05-26,12:05,America/Chicago,scheduled,exact,contract-rules,PLK3 2023-05
 last_trade_si,2023-05-26,12:25,America/Chicago,scheduled,exact,contract-rules,SIK3 2023-05
 first_notice_gc,2023-05-31,00:00,America/Chicago,scheduled,approx,contract-rules,"GCM3 2023-06: first notice day (date-level event, marked at midnight)"
+first_notice_pl,2023-05-31,00:00,America/Chicago,scheduled,approx,contract-rules,"PLM3 2023-06: first notice day (date-level event, marked at midnight)"
 first_notice_si,2023-05-31,00:00,America/Chicago,scheduled,approx,contract-rules,"SIM3 2023-06: first notice day (date-level event, marked at midnight)"
 first_notice_zn,2023-05-31,00:00,America/Chicago,scheduled,approx,contract-rules,"ZNM3 2023-06: first notice day (date-level event, marked at midnight)"
 last_trade_6l,2023-05-31,09:15,America/Chicago,scheduled,exact,contract-rules,6LM3 2023-06
@@ -2051,6 +2060,7 @@ last_trade_cl,2023-06-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLN3
 last_trade_zn,2023-06-21,12:01,America/Chicago,scheduled,exact,contract-rules,ZNM3 2023-06
 last_trade_gc,2023-06-28,12:30,America/Chicago,scheduled,exact,contract-rules,GCM3 2023-06
 last_trade_ng,2023-06-28,13:30,America/Chicago,scheduled,exact,contract-rules,NGN3 2023-07
+last_trade_pl,2023-06-28,12:05,America/Chicago,scheduled,exact,contract-rules,PLM3 2023-06
 last_trade_si,2023-06-28,12:25,America/Chicago,scheduled,exact,contract-rules,SIM3 2023-06
 first_notice_gc,2023-06-30,00:00,America/Chicago,scheduled,approx,contract-rules,"GCN3 2023-07: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2023-06-30,00:00,America/Chicago,scheduled,approx,contract-rules,"PLN3 2023-07: first notice day (date-level event, marked at midnight)"
@@ -2636,6 +2646,7 @@ last_trade_si,2026-11-25,12:25,America/Chicago,scheduled,exact,contract-rules,SI
 first_notice_gc,2026-11-30,00:00,America/Chicago,scheduled,approx,contract-rules,"GCZ6 2026-12: first notice day (date-level event, marked at midnight)"
 first_notice_si,2026-11-30,00:00,America/Chicago,scheduled,approx,contract-rules,"SIZ6 2026-12: first notice day (date-level event, marked at midnight)"
 first_notice_zn,2026-11-30,00:00,America/Chicago,scheduled,approx,contract-rules,"ZNZ6 2026-12: first notice day (date-level event, marked at midnight)"
+last_trade_6l,2026-11-30,09:15,America/Chicago,scheduled,exact,contract-rules,6LZ6 2026-12
 last_trade_6b,2026-12-14,09:16,America/Chicago,scheduled,exact,contract-rules,6BZ6 2026-12
 last_trade_6e,2026-12-14,09:16,America/Chicago,scheduled,exact,contract-rules,6EZ6 2026-12
 last_trade_6j,2026-12-14,09:16,America/Chicago,scheduled,exact,contract-rules,6JZ6 2026-12
@@ -2649,6 +2660,7 @@ last_trade_zn,2026-12-21,12:01,America/Chicago,scheduled,exact,contract-rules,ZN
 last_trade_gc,2026-12-29,12:30,America/Chicago,scheduled,exact,contract-rules,GCZ6 2026-12
 last_trade_ng,2026-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGF27 2027-01
 last_trade_si,2026-12-29,12:25,America/Chicago,scheduled,exact,contract-rules,SIZ6 2026-12
+last_trade_6l,2026-12-30,09:15,America/Chicago,scheduled,exact,contract-rules,6LF7 2027-01
 first_notice_gc,2026-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"GCF7 2027-01: first notice day (date-level event, marked at midnight)"
 first_notice_pl,2026-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"PLF7 2027-01: first notice day (date-level event, marked at midnight)"
 first_notice_si,2026-12-31,00:00,America/Chicago,scheduled,approx,contract-rules,"SIF7 2027-01: first notice day (date-level event, marked at midnight)"
@@ -2885,12 +2897,12 @@ last_trade_ng,2032-09-28,13:30,America/Chicago,scheduled,exact,contract-rules,NG
 last_trade_ng,2032-10-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGX32 2032-11
 last_trade_cl,2032-11-19,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ32 2032-12
 last_trade_ng,2032-11-26,13:30,America/Chicago,scheduled,exact,contract-rules,NGZ32 2032-12
-last_trade_cl,2032-12-28,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ33 2033-12
-last_trade_cl,2032-12-28,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ34 2034-12
-last_trade_cl,2032-12-28,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ35 2035-12
-last_trade_cl,2032-12-28,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLG36 2036-02
-last_trade_cl,2032-12-28,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ36 2036-12
-last_trade_ng,2032-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGJ33 2033-04
-last_trade_ng,2032-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGK33 2033-05
-last_trade_ng,2032-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGV33 2033-10
-last_trade_ng,2032-12-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGV34 2034-10
+last_trade_ng,2033-03-29,13:30,America/Chicago,scheduled,exact,contract-rules,NGJ33 2033-04
+last_trade_ng,2033-04-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGK33 2033-05
+last_trade_ng,2033-09-28,13:30,America/Chicago,scheduled,exact,contract-rules,NGV33 2033-10
+last_trade_cl,2033-11-21,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ33 2033-12
+last_trade_ng,2034-09-27,13:30,America/Chicago,scheduled,exact,contract-rules,NGV34 2034-10
+last_trade_cl,2034-11-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ34 2034-12
+last_trade_cl,2035-11-19,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ35 2035-12
+last_trade_cl,2036-01-22,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLG36 2036-02
+last_trade_cl,2036-11-20,13:30,America/Chicago,scheduled,exact,cl-rule-2018,CLZ36 2036-12

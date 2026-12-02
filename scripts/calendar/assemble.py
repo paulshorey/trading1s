@@ -361,6 +361,72 @@ for r in read(BASE / "contract-compare.csv"):
                 f"{r['symbol']} {r['delivery']}: first notice day (date-level event, marked at midnight)",
             ]
         )
+# Listed months with no bars, so the scan above never saw them. Their expiries still
+# belong in each product's series.
+for root, y, m in [
+    ("6L", 2010, 8),
+    ("6L", 2010, 10),
+    ("6L", 2011, 1),
+    ("6L", 2011, 2),
+    ("6L", 2011, 8),
+    ("6L", 2011, 10),
+    ("6L", 2026, 12),
+    ("6L", 2027, 1),
+    ("PL", 2010, 9),
+    ("PL", 2023, 6),
+]:
+    lt, clock = terms.last_trade(root, y, m)
+    if root == "6L" and (y, m) < (2011, 10):
+        clock = "14:00"
+    fn = terms.first_notice(root, y, m)
+    symbol, delivery = f"{root}{terms.CODES[m - 1]}{y % 10}", f"{y}-{m:02d}"
+    note = (
+        "Listed; no bars in the archive"
+        if (y, m) < (2026, 9)
+        else "Listed; not expired at the end of the scanned bars"
+    )
+    rows.append(
+        [
+            root,
+            delivery,
+            symbol,
+            "",
+            "",
+            lt.isoformat(),
+            clock,
+            CH,
+            fn.isoformat() if fn else "",
+            "rule",
+            "contract-rules",
+            note,
+        ]
+    )
+    expiry.append(
+        [
+            f"last_trade_{root.lower()}",
+            lt.isoformat(),
+            clock,
+            CH,
+            "scheduled",
+            "exact",
+            "contract-rules",
+            f"{symbol} {delivery}",
+        ]
+    )
+    if fn:
+        expiry.append(
+            [
+                f"first_notice_{root.lower()}",
+                fn.isoformat(),
+                "00:00",
+                CH,
+                "scheduled",
+                "approx",
+                "contract-rules",
+                f"{symbol} {delivery}: first notice day (date-level event, marked at midnight)",
+            ]
+        )
+rows.sort(key=lambda r: (r[0], r[1]))
 write(
     REF / "contracts.csv",
     [
@@ -677,12 +743,9 @@ for path in sorted(glob.glob(str(BASE / "collected/cme-holidays/settlements-*.cs
             ]
             events = events or ["settle_gold", "settle_silver", "settle_platinum"]
         elif r["group"] == "rates":
-            if "not the 10-year note" in product:  # e.g. Yield futures on 2027-12-31
-                continue
-            if (
-                any(k in note for k in ("2yr", "2-yr", "5yr", "5-yr", "3-yr", "3yr"))
-                and "10" not in note
-            ):
+            # Rows for other contracts (2-, 3- and 5-year notes, Yield futures) name them in
+            # `product`; a footnote about them in `note` leaves the group's own time.
+            if "not the 10-year note" in product:
                 continue
             events = ["settle_rates"]
         elif r["group"] == "fx":

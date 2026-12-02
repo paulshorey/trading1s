@@ -25,6 +25,7 @@ settle_rates,2011-12-23,12:00,America/Chicago,scheduled,exact,cme-holiday-files,
 settle_silver,2011-12-23,12:25,America/New_York,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-Christmas2011.pdf
 settle_6l,2011-12-30,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-NewYears2011.pdf
 settle_fx,2011-12-30,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-NewYears2011.pdf
+settle_rates,2011-12-30,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-NewYears2011.pdf
 settle_6l,2012-05-25,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-Memorial-Day-2012.pdf
 settle_fx,2012-05-25,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-Memorial-Day-2012.pdf
 settle_rates,2012-05-25,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: Holiday-Settlement-Times-Memorial-Day-2012.pdf
@@ -114,6 +115,7 @@ settle_rates,2015-12-24,12:00,America/Chicago,scheduled,exact,cme-holiday-files,
 settle_silver,2015-12-24,11:25,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2015-settlement-times-christmas-holiday.pdf
 settle_6l,2015-12-31,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2015-settlement-times-new-years-holiday.pdf
 settle_fx,2015-12-31,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2015-settlement-times-new-years-holiday.pdf
+settle_rates,2015-12-31,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2015-settlement-times-new-years-holiday.pdf
 settle_6l,2016-03-24,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2016-settlement-times-good-friday.pdf
 settle_fx,2016-03-24,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2016-settlement-times-good-friday.pdf
 settle_rates,2016-03-24,12:00,America/Chicago,scheduled,exact,cme-holiday-files,Holiday settlement time: 2016-settlement-times-good-friday.pdf

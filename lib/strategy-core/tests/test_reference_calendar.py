@@ -254,6 +254,18 @@ def test_every_contract_stopped_trading_by_its_computed_last_trade():
         "2021-12-17",
         "08:30",
     )
+    # A listed month with no bars still expires: July 2010 counts down to 6LQ0, not 6LU0.
+    july = np.array([ns(2010, 7, 15, 15)])
+    assert rc.distances(july, "last_trade_6l")[1][0] == (ns(2010, 7, 30, 19) - july[0]) / rc.NS
+    # Far deliveries use their own year's business days.
+    cl = {r["symbol"]: r["last_trade"] for r in rows if r["product"] == "CL"}
+    assert (cl["CLZ35"], cl["CLZ36"]) == ("2035-11-19", "2036-11-20")
+
+
+def test_a_footnote_about_shorter_notes_keeps_the_ten_year_holiday_settlement():
+    for day in (date(2011, 12, 30), date(2015, 12, 31), date(2027, 12, 31)):
+        (only,) = rc.occurrences("settle_rates", day, day)
+        assert (only.local.hour, only.local.minute, only.zone) == (12, 0, "America/Chicago")
 
 
 @pytest.mark.slow

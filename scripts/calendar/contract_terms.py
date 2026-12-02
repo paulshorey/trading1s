@@ -14,17 +14,21 @@ CT = ZoneInfo("America/Chicago")
 DAY = timedelta(days=1)
 CODES = "FGHJKMNQUVXZ"
 nyse = mcal.get_calendar("NYSE")
-OPEN = {d.date() for d in nyse.valid_days("2009-01-01", "2032-12-31")}
+OPEN = {d.date() for d in nyse.valid_days("2009-01-01", "2040-12-31")}
 SPECIAL = {date(2012, 10, 29), date(2012, 10, 30), date(2018, 12, 5), date(2025, 1, 9)}
 bmf = mcal.get_calendar("BMF")
-BR_OPEN = {d.date() for d in bmf.valid_days("2009-01-01", "2032-12-31")}
+BR_OPEN = {d.date() for d in bmf.valid_days("2009-01-01", "2040-12-31")}
 
 
 def us(day):  # CME business day
+    if day.year > 2040:
+        raise ValueError(f"{day} is beyond the business-day calendar")
     return day.weekday() < 5 and (day in OPEN or day in SPECIAL)
 
 
 def br(day):
+    if day.year > 2040:
+        raise ValueError(f"{day} is beyond the business-day calendar")
     return day in BR_OPEN
 
 
