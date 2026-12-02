@@ -61,12 +61,8 @@ def front_table(
             ):
                 reason = "unmapped_prior_session"
                 incomplete_candidate = True
-            elif (
-                edition
-                and part.get("unproven_before_ns", 0) > sessions[previous]["intervals"][0][0]
-            ):
-                reason = "incomplete_prior_listing_coverage"
-                incomplete_candidate = True
+            # Listing-time uncertainty masks dense price windows. A complete
+            # native source scan still observed every prior-session volume print.
             elif part["volume"] <= 0:
                 reason = "no_prior_observations"
             elif incumbent and delivery < incumbent:
@@ -98,11 +94,7 @@ def front_table(
         ) != {"available"}:
             reason = "incomplete_prior_coverage"
         elif incomplete_candidate:
-            reason = (
-                "incomplete_prior_listing_coverage"
-                if any(c["reason"] == "incomplete_prior_listing_coverage" for c in candidates)
-                else "incomplete_prior_mapping"
-            )
+            reason = "incomplete_prior_mapping"
         elif not eligible:
             reason = "no_eligible_prior_volume"
         else:

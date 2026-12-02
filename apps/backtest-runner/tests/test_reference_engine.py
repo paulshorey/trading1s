@@ -136,7 +136,7 @@ def test_stream_splits_one_utc_day_and_preserves_the_native_reconciliation_input
         reader.stage(two, 5, 15)
 
 
-def test_prior_listing_coverage_gates_positive_volume():
+def test_incomplete_listing_time_does_not_discard_verified_prior_volume():
     one, two = "2021-01-04", "2021-01-05"
     lo = ns("2021-01-04T00:00:00Z")
     sessions = {
@@ -163,7 +163,12 @@ def test_prior_listing_coverage_gates_positive_volume():
         "GCG1": [{"start_date": date(2020, 12, 1), "end_date": date(2021, 2, 2), "symbol": "42"}]
     }
     result = front_table(sessions, parts, mapping, edition=edition)["sessions"][-1]
-    assert result["selected"] is None and result["reason"] == "incomplete_prior_listing_coverage"
+    assert result["selected"]["symbol"] == "GCG1"
+    edition["deliveries"]["GCJ1"] = dict(edition["deliveries"]["GCG1"], delivery_month="2021-04-01")
+    mapping["GCJ1"] = [dict(mapping["GCG1"][0], symbol="43")]
+    parts.append(dict(trade_date=one, delivery_month="2021-04-01", symbol="GCJ1", volume=1000))
+    result = front_table(sessions, parts, mapping, edition=edition)["sessions"][-1]
+    assert result["selected"]["symbol"] == "GCJ1"
 
 
 def test_late_delivery_identity_is_resolved_independently_of_formal_listing():

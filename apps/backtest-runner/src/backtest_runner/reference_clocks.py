@@ -59,6 +59,7 @@ def publish(source, output):
             events=events,
             columns=features.columns(events),
             coverage=bounds,
+            resolver_sha256=digest(Path(rc.__file__)),
             features_sha256=digest(Path(features.__file__)),
             payload=digest(file),
         )
@@ -84,6 +85,7 @@ class ClockDataset:
             or contract["source"] != source_hash
             or contract["product"] != product
             or contract["columns"] != features.columns(contract["events"])
+            or contract["resolver_sha256"] != digest(Path(rc.__file__))
             or contract["features_sha256"] != digest(Path(features.__file__))
             or digest(file) != contract["payload"]
         ):
