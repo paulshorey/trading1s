@@ -4,7 +4,7 @@ This plan lists the dated times and events the backtest needs for each of the 15
 
 ## How a time is recorded
 
-> **Superseded in part, December 1, 2026.** Paul decided that scheduled times count as known in advance, so a decision may read the time until any scheduled event. The `known_at` gating, reschedule history and edition-availability rules in this section no longer apply to new work. Unscheduled events still never supply a countdown. The formats in use are described in the [reference calendar](reference-calendar.md).
+> **Superseded in part, December 1, 2026.** Paul decided against tracking when each schedule became public. Each event type reaches the model as the time since its previous occurrence and the time until its next scheduled one. The `known_at` gating, reschedule history and edition-availability rules in this section no longer apply to new work. Unscheduled events still never supply a countdown. The formats in use are described in the [reference calendar](reference-calendar.md).
 
 Bars carry UTC timestamps. A market's schedule is fixed in its own wall-clock time, so the UTC instant of the same event moves when that market changes its clocks. Each record therefore keeps the local time and the zone, and the UTC instant is derived.
 

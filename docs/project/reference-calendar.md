@@ -2,14 +2,24 @@
 
 The reference calendar stores every time the backtest needs for the 15 products: scheduled Globex sessions, recurring market events, dated releases and meetings, and each contract's last-trade and notice dates. It covers trade dates from June 7, 2010. It implements the storage and most of the collection in the [research checklist](event-calendar-plan.md), and advances Steps 1 and 3 of the [conversion plan](plan.md).
 
-## Scheduled times are known in advance
+## How events reach the model
 
-A scheduled time is an input a trader has before the event: the close, a settlement window, a release date. A decision may read both the time since the previous occurrence and the time until the next scheduled one. Paul set this rule on December 1, 2026. It replaces the earlier requirement that each schedule carry the moment it became public.
+Each event type becomes two inputs at every decision: the time since its previous occurrence and the time until its next scheduled one. The model sees only the nearest occurrence on each side of each type. Nothing tracks when a schedule became public. Paul set this on December 1, 2026, replacing the earlier plan to gate every schedule by its publication time.
 
-Two limits follow from the same rule, because only times obtainable ahead of live trading qualify:
+Two things follow:
 
-- An **unscheduled** occurrence (an outage, an emergency rate cut, a circuit-breaker halt) never supplies a countdown. It counts as the previous occurrence once it has happened.
-- A release that was postponed is recorded at the time it was actually published. The abandoned date is dropped.
+- An **unscheduled** occurrence (an outage, an emergency rate cut, a circuit-breaker halt) never supplies a countdown, since nobody could have counted down to it. It counts as the previous occurrence once it has happened.
+- A release that was postponed is recorded on the date it was actually published. In the days before a postponement was announced, the countdown therefore already points at the later date. This touches the government-shutdown months of 2013, 2018–19 and 2025–26 and is accepted.
+
+Three functions in `reference_calendar` return these inputs for an array of decision times:
+
+| Function | Event type |
+| --- | --- |
+| `distances(ends_ns, event)` | One named event, such as `fomc_statement` or `eia_petroleum` |
+| `category_distances(ends_ns, category, product)` | The nearest event of a category that applies to the product, such as any central-bank decision |
+| `session_distances(product, ends_ns)` | The product's own session open and close |
+
+Values are seconds. They are missing outside an event's covered range and before a product has sessions. Scaling and capping them for the model is not done here.
 
 ## Where the times live
 
@@ -34,7 +44,7 @@ How the pieces combine:
 - **Dated rows override rules.** A dated row replaces the rule for that event and local date. A `cancelled` row removes the occurrence.
 - **Coverage.** Each event has a covered date range. Outside it both distances are missing, so an unknown period never reads as "no event".
 
-`rc.distances(ends_ns, event)` returns, for each decision time, the seconds since the previous occurrence and until the next scheduled one. `rc.edition()` is a digest of every file, the resolver and the calendar packages. A change to any of them is a new edition.
+`rc.edition()` is a digest of every file, the resolver and the calendar packages. A change to any of them is a new edition.
 
 ## Commands
 

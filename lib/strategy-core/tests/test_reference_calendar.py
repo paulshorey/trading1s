@@ -155,6 +155,24 @@ def test_distances_count_from_any_occurrence_but_only_to_a_scheduled_one():
     assert np.isnan(since[0]) and np.isnan(until[0])
 
 
+def test_a_category_gives_the_nearest_event_and_a_session_gives_its_open_and_close():
+    # Wednesday November 3, 2021, 13:00 UTC: the FOMC statement is at 18:00 UTC that day.
+    at = np.array([ns(2021, 11, 3, 13)])
+    since, until = rc.category_distances(at, "central_bank", "ES")
+    assert until[0] == 5 * 3600
+    # The latest one before it was the ECB press conference on October 28, 12:30 UTC.
+    assert since[0] == rc.distances(at, "ecb_press")[0][0] == (6 * 24 + 0.5) * 3600
+    assert until[0] < rc.distances(at, "ecb_decision")[1][0]
+    # ES that day: opened 17:00 Chicago the evening before, closes 16:00 (21:00 UTC).
+    got = rc.session_distances("ES", np.array([ns(2021, 11, 3, 13), ns(2021, 11, 3, 21, 30)]))
+    assert got["open_since"].tolist() == [15 * 3600, 23.5 * 3600]
+    assert got["close_until"].tolist() == [8 * 3600, 23.5 * 3600]  # then Thursday's close
+    assert got["close_since"][1] == 1800 and got["open_until"][1] == 1800
+    # Before the product has sessions every value is missing.
+    early = rc.session_distances("RTY", np.array([ns(2015, 3, 2, 15)]))
+    assert all(np.isnan(v[0]) for v in early.values())
+
+
 def test_every_contract_stopped_trading_by_its_computed_last_trade():
     rows = rc.contracts()
     assert len(rows) > 2000
