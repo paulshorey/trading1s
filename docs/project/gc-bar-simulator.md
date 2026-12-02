@@ -27,3 +27,18 @@ uv run research simulate-gc-2021 data/research/gc-simulations --slippage-ticks 2
 Use inclusive `--start` and `--end` to replay a shorter 2021 range with a fresh flat portfolio and the already warmed feature history. `--data-root` locates the existing research publications. The command pins the annual feature and decision manifests, verifies the underlying bar source, and checks the daily selection, timestamps, data quality, instrument IDs and closes. The strategy consumes completed features. Horizon outcomes are excluded from its inputs.
 
 Each run prints its output directory. `summary.json` identifies the input datasets, code, policy, costs, file hashes and results. `trades.jsonl` records every closed trade by variant and delivery, including signals, bar times, reference and modeled prices in ticks, gross movement, fees, slippage and net P&L in USD cents. `daily.json` includes every processed trade date, front choice or abstention, eligible minutes, signal counts and daily realized results. Repeating the same inputs and configuration verifies the published files.
+
+## GC 2021 results
+
+All four policies shared 334,636 eligible minute closes across 252 trade dates. The table shows realized P&L in dollars for one contract per position. Gross uses the reference prices before fill slippage and fees. The two cost scenarios replay the strategy independently.
+
+| Policy | Base trades | Base gross | Base net | Base net per trade | Stress trades | Stress net |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Price | 22,603 | −$61,570 | −$626,645 | −$27.72 | 23,011 | −$1,215,280 |
+| Price + RSI | 10,892 | −$29,250 | −$301,550 | −$27.69 | 11,079 | −$585,160 |
+| Price + volume | 15,707 | −$39,420 | −$432,095 | −$27.51 | 15,962 | −$843,270 |
+| Price + RSI + volume | 7,593 | −$18,810 | −$208,635 | −$27.48 | 7,703 | −$406,860 |
+
+For the combined policy, 2,443 trades were net winners (32.2%). The base ledger incurred $37,965 in fees and $151,860 in modeled slippage. Maximum closed-trade drawdown was $208,820. Average gross P&L was −$2.48 per trade, compared with −$2.72 for price alone. The confirmation filters reduced total losses mainly by reducing turnover. Each policy lost money before and after modeled costs. Larger entry slippage moves the bracket's reference price, changing exit timing and subsequent trade opportunities in the stress run.
+
+All portfolios ended flat, with zero positions flagged for unknown coverage and zero ambiguous stop/target exits in both scenarios. An independent disk audit reconstructed entry and exit prices and checked all 114,550 closed trades against their original delivery's OHLCV bars, including the 236 trades spanning trade dates across variants and scenarios. It also checked executed signal directions and filters against independently joined per-delivery feature rows. Replaying every scheduled second reproduced both 252-session summaries, daily results and trade ledgers byte for byte. The base run ID is `8f2bdca8b198c728b40e6aeb56fe7df1eaf575a6036c46455955dcc3a5b94471` and the stress run ID is `0ce8eefc23fffe17e59e9d700db4ad0f60b27bdf5e3b20f8b42cf7190bcfd48d`.
