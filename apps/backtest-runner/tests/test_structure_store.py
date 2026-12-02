@@ -53,6 +53,53 @@ def test_lossy_sql_encodings_are_rejected(column, value):
         structure_store.validate_values(data)
 
 
+def test_mid_load_readback_failure_rolls_back_only_the_failed_day(database, tmp_path, monkeypatch):
+    days = {}
+    for day in ("2021-01-04", "2021-01-05"):
+        path = tmp_path / f"{day}.npz"
+        np.savez(path, **sample_day())
+        days[day] = dict(file=path.name, sha256=digest(path), rows=2, selected=None, reason="test")
+    bundle = dict(contract={"product": "GC"}, days=days)
+    monkeypatch.setattr(structure_store, "open_dataset", lambda _: bundle)
+    manifest = tmp_path / "sample.json"
+    database_digest = structure_store.database_digest
+
+    def fail_second_day(conn, day_id):
+        day = conn.execute(
+            "SELECT trade_date FROM research.structure_day WHERE id=%s", (day_id,)
+        ).fetchone()[0]
+        if day.isoformat() == "2021-01-05":
+            return "mismatched read-back"
+        return database_digest(conn, day_id)
+
+    with db.connect(database) as conn:
+        conn.autocommit = True
+        db.migrate(conn)
+        with monkeypatch.context() as patch:
+            patch.setattr(structure_store, "database_digest", fail_second_day)
+            with pytest.raises(ValueError, match="read-back differs on 2021-01-05"):
+                structure_store.store(conn, manifest)
+
+        registered = conn.execute(
+            "SELECT id,trade_date FROM research.structure_day ORDER BY trade_date"
+        ).fetchall()
+        assert [day.isoformat() for _, day in registered] == ["2021-01-04"]
+        first_id = registered[0][0]
+        assert conn.execute("SELECT day_id FROM research.structure_second").fetchall() == [
+            (first_id,),
+            (first_id,),
+        ]
+        assert conn.execute("SELECT count(*) FROM research.structure_training").fetchone() == (0,)
+
+        assert structure_store.store(conn, manifest) == dict(dataset="sample", days=2, rows=4)
+        published = conn.execute(
+            "SELECT day_id,count(*) FROM research.structure_training "
+            "GROUP BY day_id ORDER BY day_id"
+        ).fetchall()
+        assert published[0][0] == first_id
+        assert [rows for _, rows in published] == [2, 2]
+
+
 def test_nullable_features_registration_retry_and_corruption(database, tmp_path, monkeypatch):
     data = sample_day()
     path = tmp_path / "day.npz"
