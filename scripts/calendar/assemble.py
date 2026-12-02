@@ -861,9 +861,12 @@ HORIZON = {
 }
 # Every listed delivery month with a last trade through 2027-12-31 is present; later rows
 # are contracts that already trade, and are not a complete series.
+# They start with the product's sessions, so the countdown to its first expiry counts.
+starts = {r["product"]: r["sessions_from"] for r in read(REF / "products.csv")}
 for row in expiry:
     start = min(r[1] for r in expiry if r[0] == row[0])
-    HORIZON[row[0]] = (start, "2027-12-31")
+    product = next(p for p in starts if row[0].endswith("_" + p.lower()))
+    HORIZON[row[0]] = (min(start, starts[product]), "2027-12-31")
 spans = collections.defaultdict(lambda: ["9999", "0000"])
 for path in sorted((REF / "event_dates").glob("*.csv")):
     for r in read(path):

@@ -274,6 +274,12 @@ def test_every_contract_stopped_trading_by_its_computed_last_trade():
     assert by[("6E", "2027-01")] == by[("6J", "2027-01")] == "2027-01-15"
     for product, months in (("ES", 4), ("ZN", 4), ("6S", 4), ("CL", 12), ("GC", 12), ("6B", 12)):
         assert sum(k[0] == product and k[1].startswith("2027") for k in by) == months
+    # From a product's first session the countdown points at its first expiry, while no
+    # earlier expiry is known.
+    launch = np.array([ns(2017, 7, 10, 15), ns(2017, 8, 15, 15)])
+    since, until = rc.distances(launch, "last_trade_rty")
+    assert np.isnan(since).all()
+    assert until.tolist() == [(ns(2017, 9, 15, 13, 30) - t) / rc.NS for t in launch]
     # A listed month with no bars still expires: July 2010 counts down to 6LQ0, not 6LU0.
     july = np.array([ns(2010, 7, 15, 15)])
     assert rc.distances(july, "last_trade_6l")[1][0] == (ns(2010, 7, 30, 19) - july[0]) / rc.NS
