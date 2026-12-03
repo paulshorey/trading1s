@@ -45,6 +45,8 @@ def record_confirmation_read(purpose: str, detail: dict, log: Path = CONFIRMATIO
     candidate, so repeated reads of the period stay visible."""
     if not purpose.strip():
         raise ValueError("A confirmation-period read needs a stated purpose")
+    if reserved := {"at", "purpose"} & detail.keys():
+        raise ValueError(f"detail may not set {sorted(reserved)}")
     entry = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "purpose": purpose, **detail}
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a") as stream:

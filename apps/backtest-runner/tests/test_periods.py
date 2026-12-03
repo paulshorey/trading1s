@@ -1,4 +1,5 @@
-from datetime import date
+import json
+from datetime import date, datetime
 
 import pytest
 from backtest_runner import periods
@@ -38,5 +39,8 @@ def test_a_confirmation_read_states_its_purpose_and_is_logged(tmp_path):
     assert not log.exists()
     periods.record_confirmation_read("candidate A", {"products": ["ES"]}, log)
     periods.record_confirmation_read("candidate A", {"products": ["ES"]}, log)
-    lines = log.read_text().splitlines()
-    assert len(lines) == 2 and '"purpose": "candidate A"' in lines[0]
+    with pytest.raises(ValueError, match="may not set"):
+        periods.record_confirmation_read("candidate A", {"purpose": "", "at": "x"}, log)
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    assert len(entries) == 2 and entries[0]["purpose"] == "candidate A"
+    assert entries[0]["products"] == ["ES"] and datetime.fromisoformat(entries[0]["at"]).tzinfo
