@@ -10,8 +10,8 @@ How a panel is made:
 
 1. **One pass over the parent archive.** For each clearing date the front contract is chosen before that date's bars are read, from the previous date's volume. A contract may lead until its cutoff from `reference_source.lead_cutoff`, and the front never moves back to an earlier delivery.
 2. **Minute bars from seconds.** The front's one-second bars become UTC minutes with open, high, low, close and volume, plus the number of seconds that traded, the volume of seconds that closed up and down, and the squared one-second changes. The up and down split is a proxy for signed flow. It is not the aggressor side.
-3. **The scheduled grid.** Bars are laid on every scheduled minute from the [reference calendar](reference-calendar.md). A scheduled minute without a trade carries the last close with zero volume. A minute is unknown when no front is chosen, the vendor marks its UTC day degraded, or its whole segment has no print for the product.
-4. **One continuous series.** Each roll's price gap, measured at the previous date's closes, is removed so that multi-day changes are comparable. No feature window or label crosses an unknown gap.
+3. **The scheduled grid.** Bars are laid on every scheduled minute from the [reference calendar](reference-calendar.md). A scheduled minute without a trade carries the last close with zero volume. A minute is unknown when no front is chosen, the vendor marks its UTC day degraded, or its whole segment has no print for the product. The last two are data-quality masks applied in hindsight to a whole day or segment. They read whether data exists and never a price.
+4. **One continuous series.** Each roll's price gap, measured at the previous date's closes, is removed so that multi-day changes are comparable. No label crosses a contract change or an unknown minute. Range and RSI inputs need every minute of their window. A momentum input is the change between two known closes and may span unknown minutes between them. No price input spans a roll whose gap could not be measured, and the six panels have no such roll.
 
 Sessions, clearing dates, expiries, ticks and event times all come from the reference calendar. A panel is built inside one research period: `--period confirmation` needs `--purpose` and appends a line to `data/research/confirmation-reads.jsonl`, and holdout dates are refused.
 
@@ -27,7 +27,7 @@ Each panel holds 74 to 76 inputs, depending on which events apply to the product
 | --- | --- | --- |
 | Volatility | `vol_ticks` (one-minute scale, about one session's half-life), `vol_ratio` (last hour against it) | ticks, log ratio |
 | Momentum | `mom_5`, `mom_15`, `mom_60`, `mom_240`, `mom_1380` over scheduled minutes. `mom_d1`, `mom_d5`, `mom_d20` since earlier clearing dates' closes | volatility units |
-| Levels | `prev_high`, `prev_low` (distance from the previous date's extremes), `from_open` | daily volatility units |
+| Levels | `prev_high`, `prev_low` (distance from the previous date's extremes), `from_open` (since the date's first known open) | daily volatility units |
 | Oscillator | `rsi_1`, `rsi_15`, `rsi_60` (same-phase Wilder RSI) and each one's change over its last step | index, RSI points |
 | Range structure | `range_pos_*` and `range_width_*` over 60, 240 and 1380 minutes. `high_step_*`, `low_step_*`: the window's high and low against the window before | ratio, volatility units |
 | One-second detail | `flow_5`, `flow_15`, `flow_60` (up-second against down-second volume), `activity_5` (share of seconds that traded), `second_vol_5` | ratio, log ratio |
@@ -38,7 +38,7 @@ Each panel holds 74 to 76 inputs, depending on which events apply to the product
 
 `vol_ticks` is the volatility scale divided by the tick. It is the one input that depends on the tick size, and the cost studies need it.
 
-Every input is causal: its value at a minute reads bars completed by that minute's end. Tests change later bars and check that earlier values do not move, and multiply sizes by a constant and check that nothing changes.
+Every input is causal: its value at a minute reads bars completed by that minute's end. Tests change later bars and check that earlier values do not move, multiply sizes by a constant and check that nothing changes, and move the price level across an unmeasured roll and check the same.
 
 ### Labels
 
@@ -71,14 +71,14 @@ A label is missing when its horizon crosses a roll or an unknown minute. `next_o
 
 Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`.
 
-- **Entry.** `close` prices a decision at its own minute close. `next_open` moves the entry to the next minute's first price. The bracket's stop and target stay anchored on the decision close.
-- **Cost.** `base` charges one adverse tick and $2.50 a side. `spread` charges each side the larger of one tick and the product's 2026 ratio of quoted spread to volatility times the minute's volatility, so it is never below the base.
+- **Entry.** `close` prices a decision at its own minute close. `next_open` moves the entry to the next minute's first price, which is the carried last trade when that minute has none. The bracket's stop and target stay anchored on the decision close. An entry already beyond the stop or the target is closed at once for no gain or loss and still pays its cost.
+- **Cost.** `base` charges one adverse tick and $2.50 a side. `spread` is a stress. It charges each side the larger of one tick and the whole quoted spread, twice the half spread a market order crosses, taking the spread as the product's 2026 ratio of spread to volatility times the minute's volatility. It is never below the base. Its ratios come from confirmation-period quotes, so it checks a candidate and does not select one.
 
-Intervals resample whole clearing dates, with every product together, because minutes that share a date are not independent. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned.
+Intervals resample whole clearing dates, with every product together, because minutes that share a date are not independent. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
 
 ## Results on the development period
 
-All numbers are from the final runs on the committed study code, for ES, NQ, CL, GC, ZN and 6E. The same studies were also run while the code was being written, so these are not first looks. Units are the decision's volatility over the horizon unless dollars or ticks are named.
+All numbers are from the final runs on the committed code, for ES, NQ, CL, GC, ZN and 6E. The same studies were run while the code was being written and once more after an independent review changed it, so these are not first looks. Units are the decision's volatility over the horizon unless dollars or ticks are named.
 
 ### Cost against a typical move
 
@@ -86,28 +86,28 @@ Round-trip base cost divided by the typical move over each horizon. Medians over
 
 | Product | One-minute volatility (ticks) | Cost (ticks) | 5 min | 15 min | 60 min | 240 min | 1,380 min |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| ZN | 0.83 | 2.32 | 1.26 | 0.72 | 0.36 | 0.18 | 0.08 |
+| ZN | 0.83 | 2.32 | 1.25 | 0.72 | 0.36 | 0.18 | 0.08 |
 | ES | 1.73 | 2.40 | 0.62 | 0.36 | 0.18 | 0.09 | 0.04 |
 | 6E | 2.95 | 2.80 | 0.41 | 0.24 | 0.12 | 0.06 | 0.03 |
 | CL | 3.43 | 2.50 | 0.33 | 0.19 | 0.09 | 0.05 | 0.02 |
 | NQ | 4.16 | 3.00 | 0.32 | 0.19 | 0.09 | 0.05 | 0.02 |
 | GC | 3.54 | 2.50 | 0.32 | 0.18 | 0.09 | 0.05 | 0.02 |
 
-A five-minute forecast has to be right by a third to more than a whole typical move just to pay for the trade. At 60 minutes the hurdle is a tenth to a third. The earlier fixed-rule experiments traded far inside the range where cost dominates.
+At five minutes the cost is a third to more than the whole of a typical move. At 60 minutes it is a tenth to a third. A rule can trade only its largest forecasts, so the ratio is a hurdle and not a verdict. The earlier fixed-rule experiments traded where the hurdle is highest.
 
 **Spreads.** Nine sampled days from December 2025 to August 2026 in the MBP-1 archive gave median quoted spreads of 1.03 ticks for ES, 1.25 for 6E, 1.58 for CL, 2.54 for NQ and 3.97 for GC. The archive has no ZN. One adverse tick a side matches a two-tick spread, so the base cost covers ES, 6E and CL and understates NQ and GC at 2026 volatility. These days lie in the confirmation period. The read was limited to quotes, has two lines in the confirmation log, and looked at no signal or outcome.
 
 ### Volatility is predictable
 
-The `volatility` study forecasts the log of the next 60 minutes' realized volatility against the current scale, every 15 minutes, from 67 inputs.
+The `volatility` study forecasts the log ratio of the next 60 minutes' realized volatility to the current scale, every 15 minutes, from 67 inputs. Windows with no price change at all have no log and are left out.
 
 | Forecast | Out-of-sample R², mean of 8 test years | Range |
 | --- | ---: | ---: |
 | Mean for the product and Chicago quarter hour (clock baseline) | 0.49 | 0.38 to 0.55 |
-| Model without event and session inputs | 0.56 | 0.52 to 0.61 |
+| Model without clock, session and event inputs | 0.56 | 0.52 to 0.61 |
 | Model with every input | 0.70 | 0.65 to 0.74 |
 
-The full model removes 42% of the squared error the clock baseline leaves. The event and session inputs account for about two thirds of the model's gain over that baseline.
+The full model removes 42% of the squared error the clock baseline leaves. The clock, session and event inputs together lift the model from 0.56 to 0.70. The study does not separate the events from the clock.
 
 ### Events move volatility, not direction
 
@@ -115,7 +115,7 @@ Mean absolute move in the first five minutes after each event, where an ordinary
 
 | Event | ES | NQ | CL | GC | ZN | 6E |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Employment report | 5.4 | 5.0 | 2.8 | 8.6 | 10.4 | 6.3 |
+| Employment report | 5.4 | 5.0 | 2.8 | 8.6 | 10.3 | 6.3 |
 | FOMC statement | 5.0 | 4.7 | 2.1 | 6.0 | 5.5 | 5.6 |
 | CPI | 3.5 | 3.6 | 1.5 | 4.5 | 5.1 | 4.3 |
 | ISM manufacturing | 2.8 | 2.8 | 1.9 | 2.9 | 3.7 | 2.5 |
@@ -123,9 +123,9 @@ Mean absolute move in the first five minutes after each event, where an ordinary
 | GDP | 1.7 | 1.6 | 1.3 | 3.0 | 2.7 | 2.0 |
 | Jobless claims | 1.5 | 1.5 | 1.2 | 2.4 | 2.2 | 1.9 |
 | EIA petroleum | | | 3.9 | | | |
-| NYSE open | 1.8 | 2.4 | 1.4 | 1.3 | 0.9 | 0.9 |
+| NYSE open | 1.8 | 2.3 | 1.4 | 1.3 | 0.9 | 0.9 |
 | NYSE close | 1.0 | 1.1 | 0.4 | 0.5 | 0.6 | 0.4 |
-| London open | 0.9 | 0.9 | 0.9 | 0.9 | 0.8 | 1.1 |
+| London open | 0.9 | 0.9 | 0.9 | 0.9 | 0.8 | 1.0 |
 
 The mean signed move is within about two standard errors of zero for every scheduled release. The largest exceptions are about a tenth of a unit (NQ and ES after the NYSE close, NQ after the London open), well under the five-minute cost.
 
@@ -143,79 +143,83 @@ The `screen` study ranked 66 inputs shared by all six products against forward m
 
 - **Volatility:** 134 pairs pass. The strongest for the next 60 minutes are one-second volatility over the last five minutes (0.68), the 60-minute range width (0.62), the last hour's volatility against the scale (0.61), the share of seconds that traded (0.60) and the time until the next settlement (−0.58).
 - **Direction, priced at the close:** 87 pairs pass and 86 of them are negative. Recent momentum, RSI, position in the range and one-second flow all point against the next move. The strongest is one-minute RSI against the next five minutes (−0.067), and ZN is twice the others (−0.13).
-- **Direction, priced at the next open:** 80 pairs still pass, 79 of them negative. The strongest falls to −0.041 and ZN falls to −0.046, in line with the other products. About 40% of the close-priced relation, and most of ZN's excess, was the last trade bouncing between bid and ask.
+- **Direction, priced at the next open:** 80 pairs still pass, 79 of them negative. The strongest falls to −0.041 and ZN falls to −0.046, in line with the other products. That fall is what the last trade bouncing between bid and ask would produce. Bars of last trades cannot separate bounce from a real one-minute reversal.
 
-So at these horizons the measurable relation is reversal. No input passes with a trend-following sign. A correlation of 0.03 to 0.04 at five and fifteen minutes is far too small to pay the costs in the table above.
+So at these horizons the measurable relation is reversal. No input passes with a trend-following sign. A correlation of 0.03 to 0.04 at five and fifteen minutes is small against the costs in the table above. No policy was tested at those horizons.
 
 ### Direction forecasts do not cover their cost
 
-The `direction` study forecasts the forward move from every input and then trades the tenth of test decisions with the largest forecast.
+The `direction` study forecasts the forward move from every input. It then trades the test decisions whose forecast is at least as large as the largest tenth of the model's forecasts on its training rows. That bar picked 10.6% to 11.0% of test decisions.
 
-| Horizon | Entry | Out-of-sample rank correlation (se) | Strongest tenth, net of base cost (se) | Declared screen |
+| Horizon | Entry | Out-of-sample rank correlation (se) | Strong forecasts, net of base cost (se) | Declared screen |
 | --- | --- | ---: | ---: | --- |
-| 60 min | close | 0.046 (0.002) | −0.056 (0.009) | failed |
-| 60 min | next open | 0.041 (0.002) | −0.041 (0.009) | failed |
-| 240 min | close | 0.039 (0.004) | +0.017 (0.016) | failed |
-| 240 min | next open | 0.035 (0.004) | +0.011 (0.017) | failed |
+| 60 min | close | 0.048 (0.002) | −0.052 (0.008) | failed |
+| 60 min | next open | 0.043 (0.002) | −0.040 (0.008) | failed |
+| 240 min | close | 0.039 (0.004) | +0.018 (0.015) | failed |
+| 240 min | next open | 0.036 (0.004) | +0.002 (0.016) | failed |
 
-The forecast is real and stable: the correlation is positive in every test year. Before costs the strongest tenth averages about 0.08 units in each run, and the cost takes it.
+The forecast is real and stable: the correlation is positive in every test year. Before costs the strong forecasts average 0.07 to 0.09 units, and the cost takes it.
 
 ### A model-filtered trend rule
 
-The `bracket` study keeps direction simple and asks the model a narrower question. The rule takes the side of the 60-minute change when the 240-minute change agrees. Its trade is a bracket with a stop of 1 and a target of 2. A model forecasts that trade's result, and the policy takes the trade only when the forecast exceeds its cost. The declared screen: the policy's mean net result is more than two standard errors above zero.
+The `bracket` study keeps direction simple and asks the model a narrower question. The rule takes the side of the 60-minute change when the 240-minute change agrees. Its trade is a bracket with a stop of 1 and a target of 2. A model forecasts that trade's result, and the policy takes the trade only when the forecast exceeds its cost. The declared screen is on every decision: the policy's mean net result is more than two standard errors above zero.
 
 Per decision, test years 2015 to 2022, decisions every 15 minutes:
 
-| Horizon | Entry | Cost | Rule, every trade, net | Policy trades (share of rule) | Policy net (se) | Policy net (ticks) |
-| --- | --- | --- | ---: | ---: | ---: | ---: |
-| 60 min | close | base | −0.151 | 32,053 (4.6%) | +0.025 (0.009) | 2.5 |
-| 60 min | next open | base | −0.149 | 33,245 (4.8%) | +0.033 (0.009) | 3.1 |
-| 60 min | next open | spread | −0.156 | 29,594 (4.2%) | +0.036 (0.009) | 3.1 |
-| 240 min | close | base | −0.076 | 80,185 (11.5%) | +0.026 (0.009) | 4.6 |
-| 240 min | next open | base | −0.075 | 81,521 (11.7%) | +0.029 (0.009) | 4.2 |
-| 240 min | next open | spread | −0.079 | 77,521 (11.1%) | +0.028 (0.010) | 4.2 |
-
-The rule alone has no edge: its gross result is −0.003 to −0.007 and it loses its cost. The policy passes the declared screen in all six runs. Entering at the next open does not hurt it, which fits the reversal above: a trend entry made one price later is made slightly better.
-
-Those decisions overlap, so the study also replays the policy's trades as a ledger: one contract, one position per product, and a new decision is taken only after the previous trade of that product has ended.
-
-| Horizon | Entry | Cost | Trades | Net | Per trade (se) | Largest drawdown | Losing years |
+| Horizon | Entry | Cost | Rule, every trade, net | Policy trades (share of rule) | Policy net (se) | Policy net (ticks) | Declared screen |
 | --- | --- | --- | ---: | ---: | ---: | ---: | --- |
-| 60 min | close | base | 14,080 | $257,161 | $18.26 (6.70) | $58,224 | none |
-| 60 min | next open | base | 14,562 | $281,203 | $19.31 (6.49) | $73,677 | 2016 |
-| 60 min | next open | spread | 13,156 | $257,727 | $19.59 (6.85) | $68,347 | 2016, 2022 |
-| 240 min | close | base | 14,984 | $61,390 | $4.10 (9.96) | $125,746 | 2016, 2017, 2018, 2020, 2022 |
-| 240 min | next open | base | 15,230 | $189,063 | $12.41 (9.17) | $115,645 | 2016, 2017, 2018, 2020, 2022 |
-| 240 min | next open | spread | 14,521 | $199,353 | $13.73 (10.03) | $112,588 | 2016, 2017, 2018, 2020, 2022 |
+| 60 min | close | base | −0.151 | 31,959 (4.6%) | +0.019 (0.009) | 2.0 | passed |
+| 60 min | next open | base | −0.149 | 31,926 (4.6%) | +0.022 (0.009) | 2.0 | passed |
+| 60 min | next open | spread | −0.156 | 28,430 (4.1%) | +0.026 (0.010) | 2.3 | passed |
+| 240 min | close | base | −0.076 | 80,018 (11.5%) | +0.030 (0.009) | 5.1 | passed |
+| 240 min | next open | base | −0.075 | 81,521 (11.7%) | +0.030 (0.009) | 4.7 | passed |
+| 240 min | next open | spread | −0.079 | 77,527 (11.1%) | +0.029 (0.009) | 4.7 | passed |
 
-**The 240-minute result does not hold.** As non-overlapping trades it is within one and a half standard errors of zero and loses in five of eight years. 2021 alone supplies nearly all of its total, or more.
+The rule alone has no edge: its gross result is −0.003 to −0.007 and it loses its cost. The policy passes in all six runs, by 2.0 to 2.6 standard errors at 60 minutes and by about 3 at 240. The six runs share their data and are not six confirmations. The model's probability of reaching the target beats the prevalence baseline on the Brier score in every test year (0.044 to 0.049 against 0.047 to 0.053 at 60 minutes).
 
-**The 60-minute result holds as a ledger, with heavy concentration.** In the next-open, spread-cost run:
+Those decisions overlap, so the study also replays the policy's trades as a ledger: one contract, one position per product, and a new decision is taken only after the previous trade of that product has ended. The ledger has no pass mark of its own. Its drawdown is on daily totals.
 
-| Product | Trades | Net | Per trade | Note |
-| --- | ---: | ---: | ---: | --- |
-| NQ | 7,391 | $150,011 | $20.30 | $125,380 of it in 2020 and 2021 |
-| ES | 2,279 | $58,072 | $25.48 | $54,671 of it in 2020 and 2021 |
-| 6E | 499 | $39,462 | $79.08 | $43,155 in 2015, from the day of the Swiss franc shock; a loss in the other seven years together |
-| GC | 1,412 | $28,687 | $20.32 | $27,191 of it in 2020 and 2021 |
-| ZN | 42 | $1,780 | $42.37 | too few trades to read |
-| CL | 1,533 | −$20,285 | −$13.23 | loses in all three 60-minute runs |
+| Horizon | Entry | Cost | Trades | Net | Per trade (se) | Largest daily drawdown | Losing years |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| 60 min | close | base | 14,224 | $189,967 | $13.36 (6.84) | $60,258 | 2019, 2022 |
+| 60 min | next open | base | 14,051 | $177,654 | $12.64 (6.45) | $63,207 | none |
+| 60 min | next open | spread | 12,690 | $170,573 | $13.44 (6.87) | $70,521 | none |
+| 240 min | close | base | 15,066 | $173,899 | $11.54 (9.59) | $109,307 | 2016, 2018, 2020, 2022 |
+| 240 min | next open | base | 15,320 | $236,213 | $15.42 (9.59) | $87,161 | 2016, 2018, 2020 |
+| 240 min | next open | spread | 14,675 | $209,899 | $14.30 (9.62) | $96,896 | 2016, 2018, 2020 |
 
-- Per decision, NQ (+0.036, se 0.010) and 6E (+0.143, se 0.059) are more than two standard errors above zero, and 6E's result is that one day. ES and GC are positive and inside their noise.
-- 2020 and 2021 supply $210,179 of the $257,727. With the close entry and base cost they supply about half and every year is positive, so the spread across years depends on the variant.
-- The model's probability of reaching the target beats the prevalence baseline on the Brier score in every test year (0.044 to 0.049 against 0.047 to 0.053).
+As non-overlapping trades the result is weaker. The 60-minute ledger earns about $13 a trade, two standard errors from zero. The 240-minute ledger is 1.2 to 1.6 standard errors from zero, and 2021 supplies two thirds or more of its total.
+
+By product, in the 60-minute run with the close entry and base cost:
+
+| Product | Ledger trades | Net | Per trade | Per decision (se) | Note |
+| --- | ---: | ---: | ---: | ---: | --- |
+| NQ | 7,496 | $143,607 | $19.16 | +0.028 (0.010) | $99,652 of it in 2020 and 2021 |
+| 6E | 896 | $40,720 | $45.45 | +0.075 (0.038) | $51,485 in 2015 and a loss in the other seven years together |
+| GC | 1,618 | $17,657 | $10.91 | +0.021 (0.024) | inside its noise |
+| ES | 2,215 | $8,711 | $3.93 | +0.007 (0.022) | inside its noise |
+| ZN | 49 | $651 | $13.28 | +0.004 (0.126) | too few trades to read |
+| CL | 1,950 | −$21,379 | −$10.96 | −0.030 (0.022) | loses in all three 60-minute runs |
+
+- **The result is NQ.** NQ is the only product more than two standard errors above zero per decision in every run: 2.7 to 3.3 at 60 minutes and 3.7 to 3.9 at 240. Its ledger earns $118,474 to $169,105 across the six runs. Without NQ the 60-minute ledger nets $46,360, and less than nothing once 6E's 2015 is also set aside.
+- **6E is one year.** An earlier run of this study placed nearly all of 6E's 2015 profit on January 15, 2015, the day of the Swiss franc shock. The ledger does not store days, so this run was not re-checked.
+- **Dollars concentrate in volatile years.** 2020 and 2021 supply $121,490 of the $189,967. A unit is worth more dollars when volatility is high, so some of that is arithmetic. In volatility units the pooled policy is positive in five or six of the eight test years in each 60-minute run.
+- **The selection is fragile.** Before the review, the same 60-minute study with the close entry and base cost earned $18.26 a trade on 14,080 trades, with $42,412 from ES. That run differed in how one input, `from_open`, was measured and in a detail of the training cut. The policy trades about one rule decision in twenty, and a small change in the model moved which ones.
 
 ### What this supports
 
-1. Volatility can be forecast, and the calendar is a large part of it. This is the firmest result and it can size brackets and positions whatever the direction signal.
-2. Horizons under an hour are closed to these inputs at base costs. The visible relation there is reversal and it is smaller than the cost.
+1. Volatility can be forecast well beyond the time of day. This is the firmest result, and it can size brackets and positions whatever the direction signal.
+2. At horizons under an hour the visible relation is reversal, and it is small against base costs. No policy was tested there.
 3. Events change the size of moves. Direction after them is a lead in two places (after CPI in ES and NQ, after the FOMC statement in GC and 6E), untested as a rule.
-4. One candidate is worth certifying: the model-filtered trend rule at 60 minutes in NQ, with ES beside it. It is a candidate, not a finding. Six bracket variants and four direction variants were read, the profit sits in two high-volatility years, and nothing here models a fill. Certification must show whether the result survives second-by-second replay, quoted spreads in 2020 and 2021, and the confirmation period.
+4. One lead is worth more work: the model-filtered trend rule in NQ. It is not a finding. Six bracket runs and four direction runs were read on the same data, the pooled ledger is two standard errors from zero, the other five products add nothing reliable, and nothing here models a fill.
+
+The next step is a declared robustness check on development data, before anything is frozen: the NQ policy across model seeds and across the fifteen decision offsets within the quarter hour, fitted with and without the other products. If it holds, certification must then show whether it survives second-by-second replay, quoted spreads in 2020 and 2021, and the confirmation period.
 
 ## What exploration cannot show
 
 - **No fills.** A decision is priced at the minute close or at the next minute's first price, both last trades and not quotes. A stop or target is assumed to fill at its level. The base cost is a fixed charge. The spread cost assumes the 2026 ratio of spread to volatility held in earlier years, which was not measured.
-- **Overlapping decisions.** Decisions are sampled every few minutes and their horizons overlap. The date resampling accounts for the dependence, and a per-decision mean is not a portfolio return. The bracket ledger takes one position per product at a time. It is still one contract with no margin, sizing or portfolio limit.
+- **Overlapping decisions.** Decisions are sampled every few minutes and their horizons overlap. The date resampling accounts for the dependence inside a date, and a per-decision mean is not a portfolio return. A 240-minute label can end on the next clearing date, which single-date resampling does not cover. The bracket ledger takes one position per product at a time. It is still one contract with no margin, sizing or portfolio limit.
+- **Eligibility set in hindsight.** A decision whose horizon reaches a roll or an unknown minute has no outcome and is left out of the studies and the ledger. Whole days and segments are marked unknown from data availability. A live rule needs its own answer for both.
 - **One model, no tuning and no calibration.** The models use one configuration. Probabilities are not calibrated on earlier folds.
 - **Simplified inputs.** RSI and range structure here are computed on scheduled minutes of the front contract. They approximate, and do not reproduce, the engine's same-phase windows and close-confirmed pivots.
-- **Development period only.** Nothing here has read the confirmation period or the holdout.
+- **Development period only, with one logged exception.** No signal, label or outcome from the confirmation period or the holdout has been read. The `spreads` study read quotes from nine confirmation-period days, and the `spread` cost uses its ratios. The base-cost runs depend on the development period alone.
