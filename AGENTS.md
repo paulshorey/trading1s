@@ -68,8 +68,8 @@ changes only documentation or comments needs neither. Mark a new test `@pytest.m
 when it takes more than about ten seconds. To run the whole suite on GitHub, select
 `full` under the workflow's **Run workflow** option.
 
-`pnpm test` runs both Python suites on six parallel workers and takes about 20 minutes
-(about 50 on one worker, `uv run pytest -q`). Each test that needs PostgreSQL creates its own
+`pnpm test` runs both Python suites on six parallel workers. It took 29 to 35 minutes with
+other jobs on the machine, against about 50 on one worker (`uv run pytest -q`). Each test that needs PostgreSQL creates its own
 database, so workers do not share state. Run it in the background with its output in a file,
 and never piped through `tail`, which shows nothing until the end.
 Do not edit Python source while a Python test suite or research job is running. Workers
