@@ -18,7 +18,43 @@ from .json_server import JsonHandler, serve_json
 def chart_archive():
     from .signal_chart import ChartArchive
 
-    return ChartArchive(ROOT / "data/research")
+    return ChartArchive(ROOT / "data/research", warm=True)
+
+
+@cache
+def chart_ledgers():
+    from .chart_overlays import Ledgers
+
+    return Ledgers(ROOT / "data/research")
+
+
+def signals_route(name, params):
+    """Read-only chart data. Every range is UTC seconds."""
+
+    def one(key):
+        return params[key][0]
+
+    if name not in ("catalog", "timeline", "session", "window", "events", "runs", "trades"):
+        raise FileNotFoundError("Unknown signal route")
+    chart = chart_archive()
+    if name == "catalog":
+        return chart.catalog()
+    if name == "trades":
+        return chart_ledgers().trades(one("run"), one("variant"))
+    product = one("product")
+    if name == "timeline":
+        return chart.timeline(product)
+    if name == "runs":
+        return chart_ledgers().catalog(product)
+    if name == "session":
+        return chart.selection(product, one("day"))
+    start, end = int(one("start")), int(one("end"))
+    if name == "events":
+        from .chart_overlays import EVENT_LIMIT, events
+
+        chart.timeline(product)  # Only products with published sessions have a chart.
+        return events(product, start, end, min(EVENT_LIMIT, int(params.get("limit", ["200"])[0])))
+    return chart.window(product, one("symbol"), start, end, int(one("step")))
 
 
 class BarHandler(JsonHandler):
@@ -29,24 +65,9 @@ class BarHandler(JsonHandler):
             return jobs()
         if self.command == "GET" and path == "/api/health":
             return {"status": "ok", "schema": "ohlcv-1s"}
-        if self.command == "GET" and path in (
-            "/api/signals/catalog",
-            "/api/signals/session",
-            "/api/signals/window",
-        ):
-            chart = chart_archive()
-            if path == "/api/signals/catalog":
-                return chart.catalog()
-            params = parse_qs(url.query, max_num_fields=6)
-            product, day = params["product"][0], params["day"][0]
-            if path == "/api/signals/session":
-                return chart.session(product, day)[0]
-            return chart.viewport(
-                product,
-                day,
-                params["symbol"][0],
-                int(params["start"][0]),
-                int(params["end"][0]),
+        if self.command == "GET" and path.startswith("/api/signals/"):
+            return signals_route(
+                path.removeprefix("/api/signals/"), parse_qs(url.query, max_num_fields=8)
             )
         raise FileNotFoundError("Unknown OHLCV route")
 

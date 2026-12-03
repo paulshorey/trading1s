@@ -1,5 +1,12 @@
 import { defineConfig } from "vite";
 import { fileURLToPath, URL } from "node:url";
+
+// A second checkout can run beside the first: RESEARCH_WEB_PORT=4410 RESEARCH_API_PORT=8011.
+const port = Number(process.env.RESEARCH_WEB_PORT ?? 4400);
+const proxy = {
+  "/api": `http://127.0.0.1:${process.env.RESEARCH_API_PORT ?? 8001}`,
+};
+
 export default defineConfig({
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {
@@ -12,14 +19,6 @@ export default defineConfig({
       },
     },
   },
-  server: {
-    port: 4400,
-    strictPort: true,
-    proxy: { "/api": "http://127.0.0.1:8001" },
-  },
-  preview: {
-    port: 4400,
-    strictPort: true,
-    proxy: { "/api": "http://127.0.0.1:8001" },
-  },
+  server: { port, strictPort: true, proxy },
+  preview: { port, strictPort: true, proxy },
 });
