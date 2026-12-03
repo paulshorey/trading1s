@@ -303,8 +303,13 @@ export function buildContent(input: {
     // whose entry and exit both fall in sessions where its contract is the front.
     const only = data.symbol === "front" ? null : data.symbol;
     const opens = timeline.sessions.map((s) => s.segments[0][0]);
-    const frontAt = (t: number) =>
-      timeline.sessions[Math.max(0, lowerBound(opens, t + 1) - 1)]?.front;
+    // The front of the published session whose scheduled segments hold `t`, if any.
+    const frontAt = (t: number) => {
+      const session = timeline.sessions[lowerBound(opens, t + 1) - 1];
+      return session?.segments.some(([a, b]) => a <= t && t < b)
+        ? session.front
+        : undefined;
+    };
     for (
       let i = from;
       i < trades.entry.length && trades.entry[i] <= data.end;

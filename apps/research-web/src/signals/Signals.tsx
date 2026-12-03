@@ -96,6 +96,7 @@ function Workspace({
   // Null until this product's run catalog has loaded; trades wait for it.
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [eventError, setEventError] = useState<string>();
+  const [runsError, setRunsError] = useState<string>();
   const [run, setRun] = useState((same && hash.get("r")) || "");
   const [variant, setVariant] = useState((same && hash.get("v")) || "");
   const [trades, setTrades] = useState<Trades | null>(null);
@@ -266,9 +267,8 @@ function Workspace({
       .runs(product, controller.signal)
       .then(setRuns)
       .catch((e: Error) => {
-        if (controller.signal.aborted) return;
-        setRuns([]);
-        setTradeState({ loading: false, error: e.message });
+        // Keep the address's run: only a catalog that loaded can reject it.
+        if (!controller.signal.aborted) setRunsError(e.message);
       });
     return () => controller.abort();
   }, [product]);
@@ -279,7 +279,7 @@ function Workspace({
     if (!run || !variant || !runs) return setTradeState({ loading: false });
     // A shared address may name a run or portfolio this product does not publish.
     const known = runs.find((r) => r.id === run);
-    if (!known || !(variant in known.variants)) {
+    if (!known || !Object.hasOwn(known.variants, variant)) {
       setRun("");
       setVariant("");
       return;
@@ -495,6 +495,8 @@ function Workspace({
           onChange={(e) => {
             setSymbol(e.target.value);
             setSelected(null);
+            // A pin names one delivery's decision.
+            setPinned(null);
           }}
         >
           <option value="front">
@@ -666,7 +668,7 @@ function Workspace({
           variant={variant}
           trades={trades}
           loading={tradeState.loading}
-          error={tradeState.error}
+          error={tradeState.error ?? runsError}
           selected={selected}
           format={format}
           inRange={inRange}
