@@ -346,6 +346,13 @@ function Workspace({
     ],
   );
 
+  const changeSymbol = (next: string) => {
+    setSymbol(next);
+    setSelected(null);
+    // A pin names one delivery's decision.
+    setPinned(null);
+  };
+
   const go = useCallback(
     (view: View, animate = true) => chart.current?.setView(view, animate),
     [],
@@ -468,7 +475,8 @@ function Workspace({
             .find((h) => h.kind === "trade");
           if (trade?.kind === "trade") return setSelected(trade.index);
           setPinned((held) =>
-            held === null && at.index !== null && data
+            // Pin only buckets of the delivery chosen, not one still on screen from before.
+            held === null && at.index !== null && data?.symbol === symbol
               ? data.t[at.index]
               : null,
           );
@@ -492,12 +500,7 @@ function Workspace({
         <select
           aria-label="Contract"
           value={symbol}
-          onChange={(e) => {
-            setSymbol(e.target.value);
-            setSelected(null);
-            // A pin names one delivery's decision.
-            setPinned(null);
-          }}
+          onChange={(e) => changeSymbol(e.target.value)}
         >
           <option value="front">
             Front{session.front ? ` · ${session.front}` : ""}
@@ -629,7 +632,7 @@ function Workspace({
         !loading &&
         data &&
         !data.sessions.some((used) => used.day === session.day) && (
-          <NoFront product={product} day={session.day} onPick={setSymbol} />
+          <NoFront product={product} day={session.day} onPick={changeSymbol} />
         )}
       {(settings.inspector || pinned !== null) && (
         <Inspector
