@@ -679,7 +679,13 @@ function Signals() {
     signals
       .timeline(product, controller.signal)
       .then(setTimeline, (e: Error) => {
-        if (!controller.signal.aborted) setError(e.message);
+        if (controller.signal.aborted) return;
+        // A server started before this page was built does not know the route.
+        setError(
+          e.message === "Resource not found"
+            ? "The research API is older than this page. Restart it (pnpm dev, or uv run research serve) to load the chart routes."
+            : e.message,
+        );
       });
     return () => controller.abort();
   }, [product]);
