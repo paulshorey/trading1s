@@ -1,9 +1,13 @@
 """The periods every experiment keeps to (docs/project/roadmap.md, how results are judged).
 
-Research datasets, where inputs are screened and models are chosen, are built for the
-development period. The confirmation period is read once per frozen candidate: such a read
-names its purpose and is logged. Trade dates from `HOLDOUT` on are reserved for one final
-evaluation and are refused everywhere outcomes are read.
+Policy: research datasets, where inputs are screened and models are chosen, are built for the
+development period; the confirmation period is read once per frozen candidate, with a stated
+purpose; trade dates from `HOLDOUT` on are reserved for one final evaluation.
+
+Guards in use: `check_period` (inherited MBP-1 experiments) and `check_bar_dates` (certified
+native builders) refuse holdout dates. `research_dates` and `record_confirmation_read` are
+the helpers the planned research panel and certification workflow will call; nothing calls
+them yet, and neither enforces once-per-candidate on its own.
 """
 
 import json
