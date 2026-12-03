@@ -54,31 +54,39 @@ def checked(path, expected):
 
 
 class Memo:
-    """A bounded cache whose concurrent readers share one build per key."""
+    """A bounded cache of finished builds. Concurrent readers share one build per key, and a
+    build still running is never evicted, so it is not started twice under pressure."""
 
     def __init__(self, size):
         self.size = size
         self.items = OrderedDict()
+        self.pending = {}
         self.lock = threading.Lock()
 
     def get(self, key, build):
         with self.lock:
             future = self.items.get(key)
+            if future is not None:
+                self.items.move_to_end(key)
+            else:
+                future = self.pending.get(key)
             owner = future is None
             if owner:
-                future = self.items[key] = Future()
-                while len(self.items) > self.size:
-                    self.items.popitem(last=False)
-            else:
-                self.items.move_to_end(key)
+                future = self.pending[key] = Future()
         if owner:
             try:
-                future.set_result(build())
+                value = build()
             except BaseException as error:
                 with self.lock:
-                    if self.items.get(key) is future:
-                        del self.items[key]
+                    del self.pending[key]
                 future.set_exception(error)
+                raise
+            with self.lock:
+                del self.pending[key]
+                self.items[key] = future
+                while len(self.items) > self.size:
+                    self.items.popitem(last=False)
+            future.set_result(value)
         return future.result()
 
 
@@ -157,7 +165,8 @@ def coarsen(table, step):
     last = np.r_[starts[1:], len(table.t)] - 1
     merged = table.take(last)
     unknown = np.maximum.reduceat(table.quality == 2, starts)
-    printed = np.maximum.reduceat(table.quality == 0, starts)
+    # A print under degraded coverage is still an observation; coverage is kept separately.
+    printed = np.maximum.reduceat(np.isfinite(table.c), starts)
     merged.o = edge_finite(table.o, starts)
     merged.c = edge_finite(table.c, starts, last=True)
     merged.h = np.fmax.reduceat(table.h, starts)
@@ -171,7 +180,6 @@ class Day:
     """Per-second arrays for one delivery on one trade date."""
 
     def __init__(self, archive, product, day, symbol):
-        _, meta, *_ = archive.session(product, day)
         bars, clock, features = archive.files(product, day, symbol)
         self.bars = np.load(checked(*bars))
         with np.load(checked(*clock)) as clocks:
@@ -196,7 +204,7 @@ class Day:
             raise ValueError("Price and feature observations differ")
         self.segment = np.cumsum(np.r_[0, np.diff(self.clock) != SECOND])
         self.structure = self.eligible = None
-        entry = archive.structure_days.get((meta["source_manifest"], day))
+        entry = archive.structure_for(product, day)
         if entry and (entry[1]["selected"] or {}).get("symbol") == symbol:
             stored = structure_archive.read_day(*entry)
             if not np.array_equal(stored["end_ns"], self.clock):
@@ -312,17 +320,22 @@ class ChartArchive:
                 if day >= OPEN_BEFORE:
                     continue
                 folder = path.parent.parent / day
-                candidates.setdefault((product, day), []).append((folder, sha, bundle["schema"]))
+                candidates.setdefault((product, day), []).append(
+                    (folder, sha, bundle["schema"], path.stem)
+                )
         result = {}
         for (product, day), choices in candidates.items():
             # Prefer the current builder's seal. Older compatible days stay readable.
             preferred = [entry for entry in choices if entry[2] == current] or choices
-            hashes = {sha for _, sha, _ in preferred}
+            hashes = {entry[1] for entry in preferred}
             if len(hashes) > 1:
                 raise ValueError(
                     f"Conflicting dataset seals for {product} {day}: {', '.join(sorted(hashes))}"
                 )
-            result.setdefault(product, {})[day] = preferred[0]
+            folder, sha, edition, _ = preferred[0]
+            # Every dataset seal that published this exact session, for matching derived data.
+            seals = frozenset(entry[3] for entry in choices if entry[1] == sha)
+            result.setdefault(product, {})[day] = (folder, sha, edition, seals)
         return result
 
     @cached_property
@@ -346,8 +359,17 @@ class ChartArchive:
             for day, entry in bundle["days"].items():
                 key = (bundle["source"], day)
                 if key not in found or bundle["contract"] == current:
-                    found[key] = (path.parent, entry)
+                    found[key] = (path.parent, entry, bundle["contract"]["feature_dataset"])
         return found
+
+    def structure_for(self, product, day):
+        """The sealed structure day built from the feature session this chart serves, if any."""
+        seals = self.datasets[product][day][3]
+        _, meta, *_ = self.session(product, day)
+        found = self.structure_days.get((meta["source_manifest"], day))
+        if found is None or found[2] not in seals:
+            return None
+        return found[0], found[1]
 
     @lru_cache(maxsize=64)  # noqa: B019 - one archive lives as long as the server
     def _source(self, sha):
@@ -381,6 +403,9 @@ class ChartArchive:
     def _key(self, product, day, symbol):
         # A file replaced on disk is read and verified again instead of served from memory.
         paths = [path for path, _ in self.files(product, day, symbol)]
+        structure = self.structure_for(product, day)
+        if structure:
+            paths.append(structure[0] / structure[1]["file"])
         return (product, day, symbol, *(identity(path) for path in paths))
 
     def catalog(self):
@@ -390,7 +415,7 @@ class ChartArchive:
         entry = self.datasets.get(product, {}).get(day)
         if not entry:
             raise ValueError("Choose a published product and trade date")
-        folder, sha, schema = entry
+        folder, sha, schema, _ = entry
         manifest = checked(folder / "manifest.json", sha)
         cached = self.sessions.get((product, day))
         if cached and cached[0] == sha:
@@ -409,10 +434,10 @@ class ChartArchive:
             contracts=sorted(meta["deliveries"]),
             front=(selection["selected"] or {}).get("symbol"),
             reason=selection.get("reason"),
-            structure=(meta["source_manifest"], day) in self.structure_days,
         )
         result = session, meta, folder, source, source_dir
         self.sessions[product, day] = sha, result
+        session["structure"] = self.structure_for(product, day) is not None
         return result
 
     def timeline(self, product):
@@ -500,7 +525,8 @@ class ChartArchive:
             table, pivots = self._minutes(product, day, name)
             if step > 60:
                 table = coarsen(table, step)
-            return table.take((table.t > start) & (table.t - step < end)), pivots
+            # The same interval as finer buckets: each bucket's final decision second.
+            return table.take((table.t > start) & (table.t <= end)), pivots
 
         tables, pivots, used = [], [], []
         for (day, name), (table, found) in zip(chosen, self.pool.map(read, chosen), strict=True):

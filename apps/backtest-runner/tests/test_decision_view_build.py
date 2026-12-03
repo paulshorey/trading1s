@@ -492,6 +492,10 @@ def test_signal_window_keeps_segments_apart_at_every_resolution(tmp_path, decisi
     assert hours["frames"]["1h@1m"]["rsi"] == whole["frames"]["1h@1m"]["rsi"][59::60]
     session = chart.window("GC", symbol, opened, closed, 86400)
     assert session["t"] == [closed] and session["v"] == [3]
+    # A range ends at its last decision second at every resolution, even inside a session.
+    assert chart.window("GC", symbol, opened, gap[1] + 7000, 3600)["t"][-1] == gap[1] + 7200
+    assert chart.window("GC", symbol, opened, gap[1] + 7000, 300)["t"][-1] == gap[1] + 7200
+    assert chart.window("GC", symbol, opened, gap[1], 86400)["t"] == []
     printed = [v for v in whole["c"] if v is not None]
     assert session["o"] == whole["o"][:1] and session["c"] == printed[-1:]
 

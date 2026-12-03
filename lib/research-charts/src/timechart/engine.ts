@@ -223,9 +223,11 @@ export class TimeChartEngine {
     if (this.frame) return;
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
-      if (this.dirty.base) this.drawBase();
-      this.drawTop();
+      // Clear first: a callback fired while drawing may invalidate again for the next frame.
+      const { base } = this.dirty;
       this.dirty = { base: false, top: false };
+      if (base) this.drawBase();
+      this.drawTop();
     });
   }
 
@@ -959,14 +961,20 @@ export class TimeChartEngine {
         }
       }
     }
+    // Reuse the cursor only when nothing it reports has changed, so a stationary pointer
+    // still sees new content, a resized pane or a different value.
     const previous = this.cursor;
+    const pane = laid?.pane.id ?? null;
     if (
       previous &&
       previous.x === p.x &&
       previous.y === p.y &&
       previous.index === index &&
       previous.t === t &&
-      previous.hits.length === hits.length
+      previous.pane === pane &&
+      previous.value === value &&
+      previous.hits.length === hits.length &&
+      previous.hits.every((hit, i) => hit.data === hits[i].data)
     )
       return previous;
     return {
@@ -974,7 +982,7 @@ export class TimeChartEngine {
       index,
       x: p.x,
       y: p.y,
-      pane: laid?.pane.id ?? null,
+      pane,
       value,
       hits,
     };
@@ -997,9 +1005,13 @@ export class TimeChartEngine {
 
   private zoom(factor: number, x: number, from = this.view) {
     const anchor = from.u0 + (x / this.plotWidth()) * (from.u1 - from.u0);
+    // Scale by the span the clamp allows, so the time under the pointer stays put at a limit.
+    const span = from.u1 - from.u0;
+    const allowed = this.clamp({ u0: 0, u1: span * factor });
+    const k = (allowed.u1 - allowed.u0) / span;
     this.userView({
-      u0: anchor - (anchor - from.u0) * factor,
-      u1: anchor + (from.u1 - anchor) * factor,
+      u0: anchor - (anchor - from.u0) * k,
+      u1: anchor + (from.u1 - anchor) * k,
     });
   }
 
@@ -1101,6 +1113,8 @@ export class TimeChartEngine {
     this.drag = null;
     this.top.style.cursor = "crosshair";
     if (!drag) return;
+    // A cancelled gesture commits nothing.
+    if (event.type === "pointercancel") return this.invalidate(false);
     const p = this.local(event);
     if (drag.kind === "resize") this.options.onWeights?.({ ...this.weights });
     else if (drag.kind === "select" && drag.moved) {

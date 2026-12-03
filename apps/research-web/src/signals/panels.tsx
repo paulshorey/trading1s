@@ -498,7 +498,7 @@ export function TradesPanel({
           establish a fill.
         </p>
       )}
-      {current?.inputs && (
+      {Array.isArray(current?.inputs) && (
         <p className="hint">Inputs: {current.inputs.join(", ")}</p>
       )}
       {!run && (
@@ -648,7 +648,8 @@ export function Inspector({
     if (live.x < window.innerWidth * 0.4) side.current = "right";
     else if (live.x > window.innerWidth * 0.6) side.current = "left";
   }
-  if (index === null) return null;
+  // A cursor from the previous payload can briefly outlive it.
+  if (index === null || index >= data.t.length) return null;
   const frames = timeline.frames.map((f) => f.name);
   const fields = [
     ...new Set(

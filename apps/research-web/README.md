@@ -16,7 +16,7 @@ Open [Signal explorer](http://localhost:4400/signals/) or follow its link in the
 - RSI for each timeframe with its own pivots and levels, volume, and optional panes for close change, relative volume, pivot scale ratio, support distance, RSI change and raw ATR.
 - Strip rows for the discrete inputs of each timeframe: price and RSI trend, their agreement, volume-confirmed direction, consolidation, opposing breach, latched invalidation and the eligibility flag.
 - **Inputs** follows the cursor with every delivery feature, clock and decision-structure column at that second. Click a bar to pin one.
-- **Trades** draws a published simulator ledger: the signal second, assumed entry and exit, stop and target boxes and the portfolio's cumulative net P&L. A row jumps to its trade.
+- **Trades** draws a published simulator ledger, on an outright only that outright's trades: the signal second, assumed entry and exit, stop and target boxes and the portfolio's cumulative net P&L. A row jumps to its trade.
 
 Pivots and events are thinned when a range holds more than the window can show. The Layers panel says what was hidden. Decision structure and eligibility appear where a sealed structure dataset covers the session's front (GC 2021).
 
@@ -27,9 +27,9 @@ All ranges are UTC seconds. `symbol` is an outright or `front`.
 - `GET /api/signals/catalog` lists published products and trade dates.
 - `GET /api/signals/timeline?product=GC` lists every session's scheduled segments, outrights and front, with the feature, structure and clock columns and their units.
 - `GET /api/signals/session?product=GC&day=2021-11-24` gives the front decision, each candidate's evidence and the session's own volumes.
-- `GET /api/signals/window?product=GC&symbol=front&start=1637708400&end=1637791200&step=300` returns buckets whose decision second lies in `(start, end]` as columns: OHLCV, coverage quality, clocks, each timeframe's features, trends, confirmed levels and emission age, decision structure where published, and pivot confirmations (or only their count beyond 1,500).
-- `GET /api/signals/events?product=GC&start=…&end=…&limit=200` lists calendar occurrences, rarest event types first, and counts the types left out.
-- `GET /api/signals/runs?product=GC` lists simulator runs with their portfolios and assumptions.
+- `GET /api/signals/window?product=GC&symbol=front&start=1637708400&end=1637791200&step=300` returns buckets whose final decision second lies in `(start, end]`, after both are widened to the bucket grid, as columns: OHLCV, coverage quality, clocks, each timeframe's features, trends, confirmed levels and emission age, decision structure where published, and pivot confirmations (or only their count beyond 1,500).
+- `GET /api/signals/events?product=GC&start=…&end=…&limit=200` lists calendar occurrences before 2023, rarest event types first, and counts the types left out.
+- `GET /api/signals/runs?product=GC` lists simulator runs with their portfolios and assumptions. A run that reaches 2023 reports totals and a span for its earlier trades only, and a run wholly after 2022 is not listed.
 - `GET /api/signals/trades?run=…&variant=price` returns one portfolio's closed trades as columns.
 
 To run a second checkout beside the first, set `RESEARCH_WEB_PORT` and `RESEARCH_API_PORT` for Vite and start the API with `uv run research serve --port`.

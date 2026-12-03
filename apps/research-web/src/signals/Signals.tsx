@@ -202,8 +202,9 @@ function Workspace({
       (have.u0 <= plan.u0 || have.u0 <= 0) &&
       (have.u1 >= plan.u1 || have.u1 >= axis.total)
     ) {
-      // A request for another range may just have been abandoned.
+      // A request for another range may just have been abandoned, or have failed.
       setLoading(false);
+      setError(undefined);
       return;
     }
     const span = plan.u1 - plan.u0;
@@ -225,11 +226,6 @@ function Workspace({
         setData(next);
         setError(undefined);
         setLoading(false);
-        // Roughly one event per 55 pixels of the loaded range.
-        const limit = Math.round(((1 + 2 * PAD) * width) / 55);
-        return signals
-          .events(product, next.start, next.end, limit, controller.signal)
-          .then(setEvents);
       })
       .catch((e: Error) => {
         if (controller.signal.aborted) return;
@@ -239,14 +235,42 @@ function Workspace({
     return () => controller.abort();
   }, [plan, product, symbol, axis]);
 
+  // Events follow the loaded range, so a later pan that needs no new buckets keeps them.
+  const eventWidth = useRef(width);
+  eventWidth.current = width;
+  const loadedStart = data?.start;
+  const loadedEnd = data?.end;
+  useEffect(() => {
+    if (loadedStart === undefined || loadedEnd === undefined) return;
+    const controller = new AbortController();
+    // Roughly one event per 55 pixels of the loaded range.
+    const limit = Math.round(((1 + 2 * PAD) * eventWidth.current) / 55);
+    signals
+      .events(product, loadedStart, loadedEnd, limit, controller.signal)
+      .then(setEvents)
+      .catch(
+        (e: Error) =>
+          controller.signal.aborted || setError(`Events: ${e.message}`),
+      );
+    return () => controller.abort();
+  }, [product, loadedStart, loadedEnd]);
+
   useEffect(() => {
     const controller = new AbortController();
     signals
       .runs(product, controller.signal)
-      .then(setRuns)
+      .then((next) => {
+        setRuns(next);
+        // A shared address may name a run or portfolio this product does not publish.
+        const known = next.find((r) => r.id === run);
+        if (run && (!known || !(variant in known.variants))) {
+          setRun("");
+          setVariant("");
+        }
+      })
       .catch(() => undefined);
     return () => controller.abort();
-  }, [product]);
+  }, [product]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setTrades(null);

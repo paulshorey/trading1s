@@ -10,9 +10,12 @@ from strategy_core import reference_calendar as rc
 from strategy_core.market import PX, SECOND
 
 from .session_pilot import digest
-from .signal_chart import OPEN_BEFORE, Memo
+from .signal_chart import OPEN_BEFORE, Memo, identity
 
 EVENT_LIMIT = 600
+# Overlays end where the dates open for review end, like the sessions they are drawn on.
+OPEN_UNTIL = int(datetime.fromisoformat(OPEN_BEFORE).replace(tzinfo=UTC).timestamp()) - 1
+LAST_OPEN_DAY = (date.fromisoformat(OPEN_BEFORE) - timedelta(days=1)).isoformat()
 OUTRIGHT = re.compile(r"([A-Z0-9]+?)[FGHJKMNQUVXZ][0-9]{1,2}")
 
 
@@ -20,7 +23,11 @@ def events(product, start, end, limit=EVENT_LIMIT):
     """Occurrences in [start, end] UTC seconds for the events that apply to a product.
 
     A wide range holds more occurrences than a chart can label, so the rarest event types
-    are kept first and the rest are reported by count only."""
+    are kept first and the rest are reported by count only. Nothing after the dates open for
+    review is returned."""
+    end = min(end, OPEN_UNTIL)
+    if start > end:
+        return dict(edition=rc.edition(), types={}, events=[], omitted={})
     first = datetime.fromtimestamp(start, UTC).date() - timedelta(days=1)
     final = datetime.fromtimestamp(end, UTC).date() + timedelta(days=1)
     found, types = {}, {}
@@ -69,6 +76,36 @@ def _portfolios(node, prefix=()):
         yield from _portfolios(value, (*prefix, key))
 
 
+def _summary_totals(summary):
+    """Portfolio totals as published. A comparison that also writes a pooled group already
+    sums its years there, so only that group is read."""
+    portfolios = summary.get("portfolios")
+    if isinstance(portfolios, dict) and isinstance(portfolios.get("pooled"), dict):
+        portfolios = portfolios["pooled"]
+    variants = {}
+    for name, stats in _portfolios(portfolios):
+        entry = variants.setdefault(name, dict(trades=0, net_cents=0, net_wins=0))
+        for key in entry:
+            entry[key] += stats.get(key, 0)
+    return variants
+
+
+def _variant(trade):
+    return f"{trade['cost']}.{trade['variant']}" if "cost" in trade else trade["variant"]
+
+
+def _open(trade):
+    return trade["day"] < OPEN_BEFORE and trade["exit_day"] < OPEN_BEFORE
+
+
+def _inputs(contract):
+    """Input names as a list. A comparison records its columns as a name-to-unit mapping."""
+    found = contract.get("inputs") or contract.get("columns")
+    if isinstance(found, dict):
+        return [f"{name} ({unit})" for name, unit in found.items()]
+    return list(found) if isinstance(found, list) else None
+
+
 class Ledgers:
     """Published simulator runs under the research data root."""
 
@@ -98,11 +135,16 @@ class Ledgers:
                 if years
                 else [contract.get("start"), contract.get("end")]
             )
-            variants = {}
-            for name, stats in _portfolios(summary.get("portfolios")):
-                entry = variants.setdefault(name, dict(trades=0, net_cents=0, net_wins=0))
-                for key in entry:
-                    entry[key] += stats.get(key, 0)
+            if span[0] is not None and span[0] >= OPEN_BEFORE:
+                continue  # Wholly after the dates open for review.
+            if span[1] is not None and span[1] < OPEN_BEFORE:
+                variants = _summary_totals(summary)
+            else:
+                # Published totals would include later dates, so count the open rows instead.
+                variants = self._open_totals(trades)
+                if not variants:
+                    continue
+                span = [span[0], LAST_OPEN_DAY]
             relative = path.parent.relative_to(self.root)
             found[path.parent.name] = dict(
                 id=path.parent.name,
@@ -111,13 +153,29 @@ class Ledgers:
                 product=product,
                 span=span,
                 assumptions=contract.get("assumptions"),
-                inputs=contract.get("inputs") or contract.get("columns"),
+                inputs=_inputs(contract),
                 tick_size_fixed=contract.get("tick_size_fixed"),
                 variants=variants,
                 path=path.parent,
                 trades_sha256=summary.get("hashes", {}).get("trades.jsonl"),
             )
         return found
+
+    @staticmethod
+    def _open_totals(path):
+        variants = {}
+        with path.open() as stream:
+            for line in stream:
+                trade = json.loads(line)
+                if not _open(trade):
+                    continue
+                entry = variants.setdefault(
+                    _variant(trade), dict(trades=0, net_cents=0, net_wins=0)
+                )
+                entry["trades"] += 1
+                entry["net_cents"] += trade["net_cents"]
+                entry["net_wins"] += trade["net_cents"] > 0
+        return variants
 
     def catalog(self, product):
         return [
@@ -135,14 +193,11 @@ class Ledgers:
         with path.open() as stream:
             for line in stream:
                 trade = json.loads(line)
-                if trade["day"] >= OPEN_BEFORE or trade["exit_day"] >= OPEN_BEFORE:
+                if not _open(trade):
                     continue
                 if tick is None:
                     tick = rc.product_term(run["product"], date.fromisoformat(trade["day"]))[1]
-                name = trade["variant"]
-                if "cost" in trade:
-                    name = f"{trade['cost']}.{name}"
-                variants.setdefault(name, []).append(trade)
+                variants.setdefault(_variant(trade), []).append(trade)
         return tick, variants
 
     def trades(self, run_id, variant):
@@ -150,7 +205,9 @@ class Ledgers:
         run = self.runs.get(run_id)
         if run is None:
             raise ValueError("Choose a published simulation run")
-        tick, variants = self.parsed.get(run_id, lambda: self._parse(run))
+        # A ledger replaced on disk is read and verified again.
+        key = (run_id, identity(run["path"] / "trades.jsonl"))
+        tick, variants = self.parsed.get(key, lambda: self._parse(run))
         if variant not in variants:
             raise ValueError(f"Choose a portfolio from {sorted(variants)}")
         rows = sorted(variants[variant], key=lambda t: t["entry_bar_start_ns"])

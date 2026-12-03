@@ -299,12 +299,15 @@ export function buildContent(input: {
   if (trades && settings.trades) {
     const from = lowerBound(trades.entry, data.start - 86400 * 4);
     const indices: number[] = [];
+    // Only trades in the delivery drawn: an outright shows its own, the front every front.
+    const only = data.symbol === "front" ? null : data.symbol;
     for (
       let i = from;
       i < trades.entry.length && trades.entry[i] <= data.end;
       i++
     )
-      if (trades.exit[i] >= data.start) indices.push(i);
+      if (trades.exit[i] >= data.start && (!only || trades.symbol[i] === only))
+        indices.push(i);
     tradeCount = indices.length;
     if (tradeCount > 2500)
       notes.push(
@@ -316,7 +319,8 @@ export function buildContent(input: {
   const panes: Pane[] = [
     {
       id: "price",
-      title: input.symbol === "front" ? "Front" : input.symbol,
+      // The delivery these buckets came from, which lags a just-changed choice until it loads.
+      title: data.symbol === "front" ? "Front" : data.symbol,
       weight: 5,
       inset: input.inset,
       layers: priceLayers,
@@ -642,7 +646,7 @@ export function buildContent(input: {
         color: "#33414b",
         data: { kind: "session", day: span.key ?? "" } satisfies Hover,
       });
-  if (input.symbol === "front") {
+  if (data.symbol === "front") {
     let previous: string | null = null;
     for (const session of timeline.sessions) {
       if (previous && session.front && session.front !== previous)

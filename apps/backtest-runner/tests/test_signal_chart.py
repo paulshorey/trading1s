@@ -42,6 +42,30 @@ def test_memo_shares_one_build_and_forgets_a_failure():
     assert list(memo.items) == ["bad", "third"]  # the oldest entry was evicted
 
 
+def test_memo_never_evicts_a_build_in_progress():
+    memo = Memo(1)
+    started, release, calls = threading.Event(), threading.Event(), []
+
+    def slow():
+        calls.append("slow")
+        started.set()
+        release.wait(5)
+        return "slow"
+
+    first = threading.Thread(target=lambda: memo.get("a", slow))
+    first.start()
+    started.wait(5)
+    memo.get("b", lambda: "b")
+    memo.get("c", lambda: "c")  # finished entries beyond the bound are evicted
+    waiter = []
+    second = threading.Thread(target=lambda: waiter.append(memo.get("a", slow)))
+    second.start()
+    release.set()
+    first.join(5)
+    second.join(5)
+    assert waiter == ["slow"] and calls == ["slow"] and list(memo.items) == ["a"]
+
+
 def test_buckets_align_to_utc_and_restart_at_each_segment():
     seconds = np.array([58, 59, 60, 61, 62, 120, 121, 122])
     segment = np.array([0, 0, 0, 0, 0, 0, 1, 1])
@@ -79,6 +103,13 @@ def test_coarsen_takes_edge_prices_and_the_last_inputs():
     assert np.isnan([merged.o[1], merged.c[1], merged.v[1]]).all()
     assert merged.quality.tolist() == [0, 2]
     assert merged.features[:, 0, 0].tolist() == [1, 3]
+
+    # A print under degraded coverage keeps its volume when merged.
+    table.c[3] = table.o[3] = table.h[3] = table.l[3] = 8.0
+    table.v[3] = 4.0
+    degraded = coarsen(table, 120)
+    assert degraded.v.tolist()[1] == 4 and degraded.c.tolist()[1] == 8
+    assert degraded.quality.tolist() == [0, 2]
 
 
 def test_a_session_without_structure_joins_as_missing_rows():
@@ -153,6 +184,12 @@ def test_events_keep_the_rarest_types_within_the_limit():
     assert everything["types"]["fomc_statement"]["category"] == "central_bank"
     assert "eia_petroleum" not in everything["types"]  # an energy report does not apply to gold
 
+    # Nothing after the dates open for review, whatever range is asked for.
+    late = int(datetime(2023, 1, 25, tzinfo=UTC).timestamp())
+    assert chart_overlays.events("GC", late, late + 10 * 86400)["events"] == []
+    straddle = chart_overlays.events("GC", late - 40 * 86400, late + 10 * 86400, limit=10_000)
+    assert straddle["events"] and max(row[0] for row in straddle["events"]) < late - 24 * 86400
+
     few = chart_overlays.events("GC", start, end, limit=12)
     assert 0 < len(few["events"]) <= 12 and few["omitted"]
     kept = {row[1] for row in few["events"]}
@@ -202,13 +239,13 @@ def test_ledgers_list_runs_and_return_one_portfolio_in_entry_order(tmp_path):
             product="GC",
             format="ohlcv-1s.gc-simulator.v1",
             start="2021-01-01",
-            end="2021-12-31",
+            end="2023-06-30",  # reaches past the dates open for review
             tick_size_fixed=100_000_000,
             assumptions=dict(stop_ticks=10, target_ticks=20),
             inputs=["1m@1s.ret_atr"],
         ),
         portfolios=dict(
-            price=dict(trades=3, net_cents=14900, net_wins=2),
+            price=dict(trades=3, net_cents=14900, net_wins=2),  # includes the 2023 trade
             price_rsi=dict(trades=1, net_cents=500, net_wins=1),
         ),
         hashes={"trades.jsonl": hashlib.sha256(text.encode()).hexdigest()},
@@ -219,9 +256,18 @@ def test_ledgers_list_runs_and_return_one_portfolio_in_entry_order(tmp_path):
     (nested / "trades.jsonl").write_text(
         json.dumps(trade("rsi_change", "2020-01-03", 50, 100, cost="base", year=2020)) + "\n"
     )
-    by_year = {"2020": {"base.rsi_change": dict(trades=1, net_cents=100, net_wins=1)}}
+    one = dict(trades=1, net_cents=100, net_wins=1)
+    # The comparison writes each year and a pooled group that already sums them.
+    by_year = {"2020": {"base.rsi_change": one}, "pooled": {"base.rsi_change": one}}
+    columns = {"rsi_change": "rsi_points"}
     (nested / "summary.json").write_text(
-        json.dumps(dict(contract=dict(years=["2020", "2022"]), portfolios=by_year))
+        json.dumps(dict(contract=dict(years=["2020", "2022"], columns=columns), portfolios=by_year))
+    )
+    late = tmp_path / "gc-simulations" / "late"
+    late.mkdir()
+    (late / "trades.jsonl").write_text(json.dumps(trade("price", "2023-02-01", 70, 100)) + "\n")
+    (late / "summary.json").write_text(
+        json.dumps(dict(contract=dict(product="GC", start="2023-01-01", end="2023-12-31")))
     )
     (tmp_path / "gc-simulations" / "empty").mkdir()
     (tmp_path / "gc-simulations" / "empty" / "summary.json").write_text("{}")
@@ -233,11 +279,12 @@ def test_ledgers_list_runs_and_return_one_portfolio_in_entry_order(tmp_path):
     assert (
         listed["abc"]["family"] == "gc-simulations" and listed["def"]["family"] == "gc-continuous"
     )
-    assert listed["abc"]["variants"]["price"] == dict(trades=3, net_cents=14900, net_wins=2)
+    # Totals and span stop where the open dates stop; a wholly later run is not listed.
+    assert listed["abc"]["variants"]["price"] == dict(trades=2, net_cents=5000, net_wins=1)
+    assert listed["abc"]["span"] == ["2021-01-01", "2022-12-31"]
     assert listed["def"]["span"] == ["2020-01-01", "2022-12-31"]
-    assert listed["def"]["variants"] == {
-        "base.rsi_change": dict(trades=1, net_cents=100, net_wins=1)
-    }
+    assert listed["def"]["variants"] == {"base.rsi_change": one}
+    assert listed["def"]["inputs"] == ["rsi_change (rsi_points)"]
 
     found = ledgers.trades("abc", "price")
     assert found["entry"] == [100, 200] and found["signal"] == [99, 199]
@@ -251,6 +298,24 @@ def test_ledgers_list_runs_and_return_one_portfolio_in_entry_order(tmp_path):
     with pytest.raises(ValueError, match="published simulation run"):
         ledgers.trades("../abc", "price")
 
+    # The same instance reads a replaced ledger again, rejects it, and recovers once restored.
     (run / "trades.jsonl").write_text(text.replace("7500", "7501"))
     with pytest.raises(ValueError, match="checksum mismatch"):
-        chart_overlays.Ledgers(tmp_path).trades("abc", "price")
+        ledgers.trades("abc", "price")
+    (run / "trades.jsonl").write_text(text)
+    assert ledgers.trades("abc", "price")["entry"] == [100, 200]
+
+
+def test_structure_attaches_only_to_the_feature_session_it_was_built_from(tmp_path):
+    from backtest_runner.signal_chart import ChartArchive
+
+    chart = ChartArchive(tmp_path)
+    meta = dict(source_manifest="src")
+    chart.__dict__.update(
+        datasets={"GC": {"d": (tmp_path, "day-sha", "schema", frozenset({"seal-a", "seal-b"}))}},
+        structure_days={("src", "d"): (tmp_path, {"file": "d.npz"}, "seal-b")},
+    )
+    chart.session = lambda product, day: (None, meta, None, None, None)
+    assert chart.structure_for("GC", "d") == (tmp_path, {"file": "d.npz"})
+    chart.__dict__["structure_days"] = {("src", "d"): (tmp_path, {"file": "d.npz"}, "seal-c")}
+    assert chart.structure_for("GC", "d") is None
