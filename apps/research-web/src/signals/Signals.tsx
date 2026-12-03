@@ -93,7 +93,9 @@ function Workspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [events, setEvents] = useState<EventsData | null>(null);
-  const [runs, setRuns] = useState<Run[]>([]);
+  // Null until this product's run catalog has loaded; trades wait for it.
+  const [runs, setRuns] = useState<Run[] | null>(null);
+  const [eventError, setEventError] = useState<string>();
   const [run, setRun] = useState((same && hash.get("r")) || "");
   const [variant, setVariant] = useState((same && hash.get("v")) || "");
   const [trades, setTrades] = useState<Trades | null>(null);
@@ -241,6 +243,9 @@ function Workspace({
   const loadedStart = data?.start;
   const loadedEnd = data?.end;
   useEffect(() => {
+    // Events belong to one loaded range: drop the previous range's while these load.
+    setEvents(null);
+    setEventError(undefined);
     if (loadedStart === undefined || loadedEnd === undefined) return;
     const controller = new AbortController();
     // Roughly one event per 55 pixels of the loaded range.
@@ -250,7 +255,7 @@ function Workspace({
       .then(setEvents)
       .catch(
         (e: Error) =>
-          controller.signal.aborted || setError(`Events: ${e.message}`),
+          controller.signal.aborted || setEventError(`Events: ${e.message}`),
       );
     return () => controller.abort();
   }, [product, loadedStart, loadedEnd]);
@@ -259,23 +264,26 @@ function Workspace({
     const controller = new AbortController();
     signals
       .runs(product, controller.signal)
-      .then((next) => {
-        setRuns(next);
-        // A shared address may name a run or portfolio this product does not publish.
-        const known = next.find((r) => r.id === run);
-        if (run && (!known || !(variant in known.variants))) {
-          setRun("");
-          setVariant("");
-        }
-      })
-      .catch(() => undefined);
+      .then(setRuns)
+      .catch((e: Error) => {
+        if (controller.signal.aborted) return;
+        setRuns([]);
+        setTradeState({ loading: false, error: e.message });
+      });
     return () => controller.abort();
-  }, [product]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [product]);
 
   useEffect(() => {
     setTrades(null);
     setSelected(null);
-    if (!run || !variant) return setTradeState({ loading: false });
+    if (!run || !variant || !runs) return setTradeState({ loading: false });
+    // A shared address may name a run or portfolio this product does not publish.
+    const known = runs.find((r) => r.id === run);
+    if (!known || !(variant in known.variants)) {
+      setRun("");
+      setVariant("");
+      return;
+    }
     const controller = new AbortController();
     setTradeState({ loading: true });
     signals
@@ -290,7 +298,7 @@ function Workspace({
           setTradeState({ loading: false, error: e.message }),
       );
     return () => controller.abort();
-  }, [run, variant]);
+  }, [run, variant, runs]);
 
   // Keep the address shareable.
   useEffect(() => {
@@ -598,6 +606,7 @@ function Workspace({
       <div className="status" role="status">
         {loading && <span className="busy">Loading…</span>}
         {error && <span className="error">{error}</span>}
+        {eventError && <span className="error">{eventError}</span>}
         {usedStep && <span>{levelName(usedStep)} buckets</span>}
         {data && <span>{data.t.length.toLocaleString()} loaded</span>}
         {symbol === "front" && !session.front && (
@@ -652,7 +661,7 @@ function Workspace({
       )}
       {panel === "trades" && (
         <TradesPanel
-          runs={runs}
+          runs={runs ?? []}
           run={run}
           variant={variant}
           trades={trades}

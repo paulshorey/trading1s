@@ -640,8 +640,9 @@ export function Inspector({
   if (!data?.t.length) return null;
   let index = live?.index ?? null;
   if (pinned !== null) {
+    // Only the pinned decision itself, never a later bucket standing in for it.
     const at = lowerBound(data.t, pinned);
-    index = at < data.t.length ? at : null;
+    index = at < data.t.length && data.t[at] === pinned ? at : null;
   }
   // Stay out of the way: sit on the side of the chart the pointer is not on.
   if (live && pinned === null) {

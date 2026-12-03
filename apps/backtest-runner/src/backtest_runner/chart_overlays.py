@@ -141,6 +141,9 @@ class Ledgers:
                 variants = _summary_totals(summary)
             else:
                 # Published totals would include later dates, so count the open rows instead.
+                expected = summary.get("hashes", {}).get("trades.jsonl")
+                if expected and digest(trades) != expected:
+                    raise ValueError("Trade ledger checksum mismatch")
                 variants = self._open_totals(trades)
                 if not variants:
                     continue
@@ -208,10 +211,12 @@ class Ledgers:
         # A ledger replaced on disk is read and verified again.
         key = (run_id, identity(run["path"] / "trades.jsonl"))
         tick, variants = self.parsed.get(key, lambda: self._parse(run))
-        if variant not in variants:
-            raise ValueError(f"Choose a portfolio from {sorted(variants)}")
-        rows = sorted(variants[variant], key=lambda t: t["entry_bar_start_ns"])
-        price = tick / PX
+        listed = run["variants"]
+        if variant not in variants and variant not in listed:
+            raise ValueError(f"Choose a portfolio from {sorted(variants.keys() | listed.keys())}")
+        # A listed portfolio without open rows is an empty ledger, not an error.
+        rows = sorted(variants.get(variant, []), key=lambda t: t["entry_bar_start_ns"])
+        price = None if tick is None else tick / PX  # unknown only without rows
 
         def column(key, convert=lambda value: value):
             return [convert(row[key]) for row in rows]

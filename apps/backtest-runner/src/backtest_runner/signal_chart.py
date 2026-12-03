@@ -362,10 +362,11 @@ class ChartArchive:
                     found[key] = (path.parent, entry, bundle["contract"]["feature_dataset"])
         return found
 
-    def structure_for(self, product, day):
+    def structure_for(self, product, day, meta=None):
         """The sealed structure day built from the feature session this chart serves, if any."""
         seals = self.datasets[product][day][3]
-        _, meta, *_ = self.session(product, day)
+        if meta is None:
+            _, meta, *_ = self.session(product, day)
         found = self.structure_days.get((meta["source_manifest"], day))
         if found is None or found[2] not in seals:
             return None
@@ -434,10 +435,10 @@ class ChartArchive:
             contracts=sorted(meta["deliveries"]),
             front=(selection["selected"] or {}).get("symbol"),
             reason=selection.get("reason"),
+            structure=self.structure_for(product, day, meta) is not None,
         )
         result = session, meta, folder, source, source_dir
         self.sessions[product, day] = sha, result
-        session["structure"] = self.structure_for(product, day) is not None
         return result
 
     def timeline(self, product):

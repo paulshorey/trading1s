@@ -295,8 +295,17 @@ def test_ledgers_list_runs_and_return_one_portfolio_in_entry_order(tmp_path):
     assert ledgers.trades("def", "base.rsi_change")["entry_price"] == [1955.1]
     with pytest.raises(ValueError, match="Choose a portfolio"):
         ledgers.trades("abc", "missing")
+    # A portfolio the run lists but without open rows is an empty ledger.
+    ledgers.runs["abc"]["variants"]["quiet"] = dict(trades=0, net_cents=0, net_wins=0)
+    assert ledgers.trades("abc", "quiet")["entry"] == []
     with pytest.raises(ValueError, match="published simulation run"):
         ledgers.trades("../abc", "price")
+
+    # A ledger altered before the catalog is first read is rejected there too.
+    (run / "trades.jsonl").write_text(text.replace("7500", "7501"))
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        chart_overlays.Ledgers(tmp_path).catalog("GC")
+    (run / "trades.jsonl").write_text(text)
 
     # The same instance reads a replaced ledger again, rejects it, and recovers once restored.
     (run / "trades.jsonl").write_text(text.replace("7500", "7501"))

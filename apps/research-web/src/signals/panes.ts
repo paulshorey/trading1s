@@ -299,14 +299,24 @@ export function buildContent(input: {
   if (trades && settings.trades) {
     const from = lowerBound(trades.entry, data.start - 86400 * 4);
     const indices: number[] = [];
-    // Only trades in the delivery drawn: an outright shows its own, the front every front.
+    // Only trades in the delivery drawn: an outright shows its own, and the front a trade
+    // whose entry and exit both fall in sessions where its contract is the front.
     const only = data.symbol === "front" ? null : data.symbol;
+    const opens = timeline.sessions.map((s) => s.segments[0][0]);
+    const frontAt = (t: number) =>
+      timeline.sessions[Math.max(0, lowerBound(opens, t + 1) - 1)]?.front;
     for (
       let i = from;
       i < trades.entry.length && trades.entry[i] <= data.end;
       i++
     )
-      if (trades.exit[i] >= data.start && (!only || trades.symbol[i] === only))
+      if (
+        trades.exit[i] >= data.start &&
+        (only
+          ? trades.symbol[i] === only
+          : frontAt(trades.entry[i]) === trades.symbol[i] &&
+            frontAt(trades.exit[i]) === trades.symbol[i])
+      )
         indices.push(i);
     tradeCount = indices.length;
     if (tradeCount > 2500)
@@ -530,16 +540,20 @@ export function buildContent(input: {
 
   // Equity of the selected portfolio
   if (trades && settings.equity && trades.exit.length) {
+    // An exit at the bar open is known then; one inferred from the bar's range only once
+    // that one-second bar has completed.
+    const known = (i: number) =>
+      trades.exit[i] + (trades.phase[i] === "intrabar" ? 1 : 0);
     const order = trades.exit
       .map((_, i) => i)
-      .sort((a, b) => trades.exit[a] - trades.exit[b]);
-    const at = order.map((i) => trades.exit[i]);
+      .sort((a, b) => known(a) - known(b));
+    const at = order.map(known);
     const equity: number[] = [];
     // Each closed trade is a step: hold the total until the next exit.
     const steps = { t: [] as number[], y: [] as number[] };
     let total = 0;
     for (const i of order) {
-      steps.t.push(trades.exit[i], trades.exit[i]);
+      steps.t.push(known(i), known(i));
       steps.y.push(total, total + trades.net[i]);
       equity.push((total += trades.net[i]));
     }
