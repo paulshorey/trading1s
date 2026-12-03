@@ -1,8 +1,9 @@
 # Research charts
 
-Reusable React components on Lightweight Charts, independent of application state
-and storage. `PriceChart` shows candles (slots without trades stay empty), markers,
-dashed price levels, and labeled vertical events; `LineChart` shows a series such as
-equity. `chartConfig` provides UTC formatting, with seconds when needed.
+Reusable React components, independent of application state and storage.
 
-Keep trading calculations in Python. Retain TradingView attribution and the library's NOTICE.
+`TimeChart` is a canvas chart with stacked panes on a trading-time axis (`TradingAxis`): scheduled spans sit side by side and closures take no room. A pane holds layers of candles, lines, stepped levels, bars, strip rows, bands, boxes, segments, markers and horizontal lines, and the chart draws vertical lines across every pane. It owns panning, zooming, range selection, pane resizing, the crosshair and hit-testing, and reports the view and the bucket under the cursor. It has no dependency besides React.
+
+`PriceChart` and `LineChart` wrap Lightweight Charts for a single window of candles or one series. `chartConfig` provides their UTC formatting. Retain TradingView attribution and the library's NOTICE.
+
+Keep trading calculations in Python.
