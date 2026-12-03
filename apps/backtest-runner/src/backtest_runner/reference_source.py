@@ -29,6 +29,22 @@ def schedule(product):
     return groups, starts
 
 
+def lead_cutoff(product, row):
+    """The first clearing date on which a delivery may no longer lead its product: a
+    declared conservative research cutoff, independent of relative volume. Cash-settled
+    deliveries stop on their last trade date. GC stops seven calendar days before its
+    delivery month. Other deliverables stop seven days before the earlier of first
+    notice and last trade."""
+    deadline = date.fromisoformat(row["first_notice"] or row["last_trade"])
+    deadline = min(deadline, date.fromisoformat(row["last_trade"]))
+    if rc.products()[product]["settlement"] == "cash":
+        return deadline
+    if product == "GC":
+        month = date.fromisoformat(row["delivery_month"] + "-01")
+        return min(deadline, month - timedelta(days=7))
+    return deadline - timedelta(days=7)
+
+
 def source_editions(product, start, end):
     if product not in rc.products() or not rc.FIRST <= start <= end <= rc.LAST:
         raise ValueError("Invalid product or dates outside the reference calendar")
@@ -80,15 +96,7 @@ def source_editions(product, start, end):
                 datetime.fromisoformat(row["last_trade"] + "T" + row["last_trade_time"]),
                 row["zone"],
             ).isoformat()
-            deadline = date.fromisoformat(row["first_notice"] or row["last_trade"])
-            deadline = min(deadline, date.fromisoformat(row["last_trade"]))
-            # A declared conservative research cutoff, independent of relative volume.
-            if rc.products()[product]["settlement"] == "cash":
-                cutoff = deadline
-            elif product == "GC":
-                cutoff = min(deadline, date.fromisoformat(month) - timedelta(days=7))
-            else:
-                cutoff = deadline - timedelta(days=7)
+            cutoff = lead_cutoff(product, row)
             if listed >= str(cutoff):
                 continue  # still identify and retain every native print
             deliveries[symbol] = dict(

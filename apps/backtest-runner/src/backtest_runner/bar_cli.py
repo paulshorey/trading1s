@@ -197,6 +197,27 @@ def main() -> None:
         "--end", type=date.fromisoformat, help="Last trade date (default: the files' last)"
     )
     calendar.add_argument("--event", action="append", default=[], help="Limit events by name")
+    panel = sub.add_parser(
+        "panel", help="Build the minute-level research panel used for exploration"
+    )
+    panel.add_argument("products", nargs="+")
+    panel.add_argument("--period", choices=("development", "confirmation"), default="development")
+    panel.add_argument("--start", type=date.fromisoformat)
+    panel.add_argument("--end", type=date.fromisoformat)
+    panel.add_argument("--out", type=Path)
+    panel.add_argument("--purpose", default="", help="Required for a confirmation-period read")
+    study = sub.add_parser("study", help="Run an exploration study on the research panels")
+    study.add_argument(
+        "name",
+        choices=("cost", "screen", "events", "volatility", "bracket", "direction", "spreads"),
+    )
+    study.add_argument("products", nargs="+")
+    study.add_argument("--horizon", type=int, help="Label horizon in scheduled minutes")
+    study.add_argument("--archive", type=Path, help="Top-of-book archive for `spreads`")
+    study.add_argument("--entry", choices=("close", "next_open"), help="Entry price")
+    study.add_argument("--cost", choices=("base", "spread"), help="Cost model")
+    study.add_argument("--panels", type=Path, help="Folder holding the built panels")
+    study.add_argument("--out", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -211,6 +232,44 @@ def main() -> None:
             return
         if args.command == "serve":
             serve_json(args.port, BarHandler)
+            return
+        if args.command == "study":
+            from . import panel as research
+            from . import studies
+
+            options = {
+                k: v
+                for k, v in (
+                    ("horizon", args.horizon),
+                    ("entry", args.entry),
+                    ("cost_model", args.cost),
+                )
+                if v
+            }
+            if args.name == "spreads":
+                if not args.archive:
+                    raise ValueError("Give --archive for the spreads study")
+                options = {"archive": str(args.archive)}
+            found = studies.run(
+                args.name,
+                args.products,
+                args.panels or research.PANELS,
+                args.out or studies.STUDIES,
+                **options,
+            )
+            print(json.dumps(found, indent=2))
+            return
+        if args.command == "panel":
+            from . import panel as research
+
+            root = args.out or research.PANELS
+            built = [
+                research.build(p, args.period, args.start, args.end, root, args.purpose)
+                for p in args.products
+            ]
+            research.add_peers([b["folder"] for b in built])
+            shown = ("product", "folder", "panel_id", "rows", "clearing_dates", "rolls")
+            print(json.dumps([{k: b[k] for k in shown} for b in built], indent=2))
             return
         if args.command == "calendar":
             from strategy_core.reference_calendar import FIRST, LAST
