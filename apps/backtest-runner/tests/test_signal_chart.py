@@ -81,6 +81,40 @@ def test_coarsen_takes_edge_prices_and_the_last_inputs():
     assert merged.features[:, 0, 0].tolist() == [1, 3]
 
 
+def test_a_session_without_structure_joins_as_missing_rows():
+    from backtest_runner.signal_chart import Table, join
+
+    def table(t, structure):
+        n = len(t)
+        return Table(
+            t=np.array(t),
+            seg=np.zeros(n, dtype=np.int64),
+            **{key: np.zeros(n) for key in ("o", "h", "l", "c", "v")},
+            quality=np.zeros(n, dtype=np.int8),
+            features=np.zeros((n, 3, 2), dtype=np.float32),
+            age=np.zeros((n, 3), dtype=np.float32),
+            atr=np.zeros((n, 3)),
+            levels=np.zeros((n, 3, 4)),
+            clocks=np.zeros((n, 4), dtype=np.float32),
+            structure=np.ones((n, 5), dtype=np.float32) if structure else None,
+            eligible=np.ones(n, dtype=bool) if structure else None,
+        )
+
+    mixed = join([table([1, 2], True), table([3], False)])
+    assert mixed.t.tolist() == [1, 2, 3] and mixed.structure.shape == (3, 5)
+    assert mixed.structure[:2].tolist() == [[1] * 5] * 2 and np.isnan(mixed.structure[2]).all()
+    assert mixed.eligible[:2].tolist() == [1, 1] and np.isnan(mixed.eligible[2])
+    neither = join([table([1], False), table([2], False)])
+    assert neither.structure is None and neither.eligible is None
+
+
+def test_signal_routes_reject_an_unknown_name_before_reading_anything():
+    from backtest_runner.bar_cli import signals_route
+
+    with pytest.raises(FileNotFoundError, match="Unknown signal route"):
+        signals_route("windows", {"product": ["GC"]})
+
+
 def test_confirmations_are_withheld_past_the_drawing_limit():
     def records(times):
         out = np.zeros(len(times), dtype=RECORD)

@@ -45,7 +45,8 @@ export type WindowData = {
   frames: Record<string, Record<string, Column>>;
   pivots: Record<string, { price: PivotSet; rsi: PivotSet }>;
   structure?: Record<string, Column>;
-  eligible?: number[];
+  /** 1 or 0 where decision structure is published, and null for a session without it. */
+  eligible?: Column;
 };
 
 export type EventType = {

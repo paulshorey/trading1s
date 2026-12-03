@@ -34,6 +34,8 @@ def signals_route(name, params):
     def one(key):
         return params[key][0]
 
+    if name not in ("catalog", "timeline", "session", "window", "events", "runs", "trades"):
+        raise FileNotFoundError("Unknown signal route")
     chart = chart_archive()
     if name == "catalog":
         return chart.catalog()
@@ -52,9 +54,7 @@ def signals_route(name, params):
 
         chart.timeline(product)  # Only products with published sessions have a chart.
         return events(product, start, end, min(EVENT_LIMIT, int(params.get("limit", ["200"])[0])))
-    if name == "window":
-        return chart.window(product, one("symbol"), start, end, int(one("step")))
-    raise FileNotFoundError("Unknown signal route")
+    return chart.window(product, one("symbol"), start, end, int(one("step")))
 
 
 class BarHandler(JsonHandler):

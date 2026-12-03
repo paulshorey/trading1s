@@ -705,7 +705,13 @@ export function Inspector({
             {data.eligible && (
               <>
                 <dt>Eligible</dt>
-                <dd>{data.eligible[index] ? "yes" : "no"}</dd>
+                <dd>
+                  {data.eligible[index] == null
+                    ? "—"
+                    : data.eligible[index]
+                      ? "yes"
+                      : "no"}
+                </dd>
               </>
             )}
           </dl>

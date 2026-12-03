@@ -108,10 +108,18 @@ class Table:
 
 
 def join(tables):
+    """Concatenate sessions. A session without decision structure contributes missing rows."""
     merged = {}
     for f in fields(Table):
         parts = [getattr(t, f.name) for t in tables]
-        merged[f.name] = None if any(p is None for p in parts) else np.concatenate(parts)
+        shape = next((p.shape[1:] for p in parts if p is not None), None)
+        if shape is None:
+            merged[f.name] = None
+            continue
+        for i, table in enumerate(tables):
+            if parts[i] is None:
+                parts[i] = np.full((len(table.t), *shape), np.nan, dtype=np.float32)
+        merged[f.name] = np.concatenate(parts)
     return Table(**merged)
 
 
@@ -534,7 +542,7 @@ class ChartArchive:
                 name: numbers(table.structure[:, i], 4)
                 for i, name in enumerate(decision_structure.COLUMNS)
             }
-            result["eligible"] = table.eligible.astype(int).tolist()
+            result["eligible"] = numbers(table.eligible)
         return result
 
 
