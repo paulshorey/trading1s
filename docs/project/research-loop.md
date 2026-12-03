@@ -11,7 +11,7 @@ How a panel is made:
 1. **One pass over the parent archive.** For each clearing date the front contract is chosen before that date's bars are read, from the previous date's volume. A contract may lead until its cutoff from `reference_source.lead_cutoff`, and the front never moves back to an earlier delivery.
 2. **Minute bars from seconds.** The front's one-second bars become UTC minutes with open, high, low, close and volume, plus the number of seconds that traded, the volume of seconds that closed up and down, and the squared one-second changes. The up and down split is a proxy for signed flow. It is not the aggressor side.
 3. **The scheduled grid.** Bars are laid on every scheduled minute from the [reference calendar](reference-calendar.md). A scheduled minute without a trade carries the last close with zero volume. A minute is unknown when no front is chosen, the vendor marks its UTC day degraded, or its whole segment has no print for the product. The last two are data-quality masks applied in hindsight to a whole day or segment. They read whether data exists and never a price.
-4. **One continuous series.** Each roll's price gap, measured at the previous date's closes, is removed so that multi-day changes are comparable. No label crosses a contract change or an unknown minute. Range and RSI inputs need every minute of their window. A momentum input is the change between two known closes and may span unknown minutes between them. No price input spans a roll whose gap could not be measured, and the six panels have no such roll.
+4. **One continuous series.** Each roll's price gap, measured at the previous date's closes, is removed so that multi-day changes are comparable. No label crosses a contract change or an unknown minute. Range inputs need every minute of their window. An RSI chain needs each of its own sampled closes, so `rsi_15` and `rsi_60` continue across an unknown minute that falls between their samples. A momentum input is the change between two known closes and may span unknown minutes between them. No price input spans a roll whose gap could not be measured, and the six panels have no such roll.
 
 Sessions, clearing dates, expiries, ticks and event times all come from the reference calendar. A panel is built inside one research period: `--period confirmation` needs `--purpose` and appends a line to `data/research/confirmation-reads.jsonl`, and holdout dates are refused.
 
@@ -53,7 +53,7 @@ Labels are stored in a separate folder and share no name with an input. For each
 | `long_move`, `short_move` | The bracket's result in the same units |
 | `same_date` | Whether the horizon ends on the same clearing date |
 
-A label is missing when its horizon crosses a roll or an unknown minute. `next_open` is the next minute's first price against the decision close.
+A label is missing when its horizon crosses a roll or an unknown minute. `same_date` is calendar information and is not masked that way: read it beside a known label. `next_open` is the next minute's first price against the decision close.
 
 ## Studies
 
@@ -74,7 +74,7 @@ Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`
 - **Entry.** `close` prices a decision at its own minute close. `next_open` moves the entry to the next minute's first price, which is the carried last trade when that minute has none. The bracket's stop and target stay anchored on the decision close. An entry already beyond the stop or the target is closed at once for no gain or loss and still pays its cost.
 - **Cost.** `base` charges one adverse tick and $2.50 a side. `spread` is a stress. It charges each side the larger of one tick and the whole quoted spread, twice the half spread a market order crosses, taking the spread as the product's 2026 ratio of spread to volatility times the minute's volatility. It is never below the base. Its ratios come from confirmation-period quotes, so it checks a candidate and does not select one.
 
-Intervals resample whole clearing dates, with every product together, because minutes that share a date are not independent. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
+Intervals in the `screen`, `direction` and `bracket` studies resample whole clearing dates, with every product together, because minutes that share a date are not independent. The `events` study uses simpler errors, described with its results. The `screen` study's era test ranks each product over its whole history and then splits the ranks by era. Its product test asks for agreement in all but one of the products supplied: that is the declared five of six only when all six are given, and a run on fewer products is a weaker test under the same `passed` field. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
 
 ## Results on the development period
 
@@ -129,7 +129,7 @@ Mean absolute move in the first five minutes after each event, where an ordinary
 
 The mean signed move is within about two standard errors of zero for every scheduled release. The largest exceptions are about a tenth of a unit (NQ and ES after the NYSE close, NQ after the London open), well under the five-minute cost.
 
-The study also asks whether the first five minutes' move continues. Across 61 event and product pairs and two later windows (122 comparisons), the leads are:
+The study also asks whether the first five minutes' move continues. Across 61 event and product pairs and two later windows (122 comparisons), the leads are below. Their standard errors are approximations: a signed move's is the spread of the moves over the square root of their number, and a correlation's is one over the square root of the number of occurrences, its value when there is no relation. Neither resamples dates.
 
 - After CPI, ES and NQ continue from minute 5 to 30: correlation 0.31 and 0.32 (standard error 0.08, 149 releases).
 - After the FOMC statement, GC and 6E continue from minute 5 to 30 (0.30 and 0.34, standard error 0.10, 102 statements), and ZN from minute 30 to 120 (0.30).
