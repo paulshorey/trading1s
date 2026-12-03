@@ -374,9 +374,10 @@ def test_simulator_requires_matching_decisions_but_no_outcome_files(
         runner.simulate(*args)
 
 
-def test_signal_viewport_matches_delivery_and_asof_clock(tmp_path, decision_source):
+def test_signal_window_matches_delivery_and_asof_clock(tmp_path, decision_source):
     from backtest_runner.feature_archive import build_features
     from backtest_runner.signal_chart import ChartArchive
+    from strategy_core.market import PX
 
     source, days, _ = decision_source
     published = tmp_path / "gc-history-v4/GC-2021"
@@ -385,34 +386,56 @@ def test_signal_viewport_matches_delivery_and_asof_clock(tmp_path, decision_sour
     build_features([source], tmp_path / "delivery-features-test")
     chart = ChartArchive(tmp_path)
     assert chart.catalog() == {"GC": days}
-    session = chart.session("GC", days[2])[0]
-    start, end = session["start"], session["end"]
-    symbol = session["front"]
-    assert symbol == "GCJ1"
-    middle = chart.viewport("GC", days[2], symbol, start, end)
-    assert middle["resolution"] == "10m@10s"
-    assert all(len(p["points"]) == 360 for p in middle["panes"])
-    fine = chart.viewport("GC", days[2], symbol, start + 2, start + 5)
-    p, fast, mid, slow = fine["panes"]
-    assert p["points"][0][1::2] == [0, 2]  # The first print was two seconds ago.
-    assert [row[0] for row in fast["points"]] == list(range(start + 2, start + 5))
+    timeline = chart.timeline("GC")
+    assert [s["front"] for s in timeline["sessions"]] == [
+        None,
+        "GCG1",
+        "GCJ1",
+        "GCJ1",
+        None,
+        "GCJ1",
+    ]
+    session = timeline["sessions"][2]
+    ((start, end),) = session["segments"]
+    middle = chart.window("GC", "front", start, end, 10)
+    assert middle["sessions"] == [dict(day=days[2], symbol="GCJ1", rows=360)]
+    assert middle["t"] == list(range(start + 10, end + 1, 10))
+    # Two prints in the session: buckets between them stay empty and are never carried.
+    assert middle["c"][0] == middle["o"][0] == pytest.approx(202 / PX)
+    assert middle["c"][1:-1] == [None] * 358 and middle["v"][0] == middle["v"][-1] == 1
+    assert middle["quality"] == [0, *[1] * 358, 0]
+    assert chart.selection("GC", days[2])["selection"]["reason"] == "roll"
+
+    fine = chart.window("GC", "front", start + 2, start + 5, 1)
+    assert fine["t"] == [start + 3, start + 4, start + 5] and fine["c"] == [None] * 3
     # First seconds use the actual previous session's completed middle and slow emissions.
-    assert (
-        mid["points"][0][3] == slow["points"][0][3] == start + 2 - (to_ns(days[1]) // SECOND + 1800)
-    )
-    with pytest.raises(ValueError, match="inside the selected session"):
-        chart.viewport("GC", days[2], symbol, start - 1, end)
-    with pytest.raises(ValueError, match="published outright"):
-        chart.viewport("GC", days[2], "../unknown", start, end)
-    degraded = chart.session("GC", days[3])[0]
-    blank = chart.viewport("GC", days[3], symbol, degraded["start"], degraded["start"] + 1)
-    assert all(p["points"][0][1:3] == [None, None] for p in blank["panes"])
-    (tmp_path / "delivery-features-test/GC" / days[2] / (symbol + ".npz")).write_bytes(b"bad")
+    previous = to_ns(days[1]) // SECOND + 1800
+    assert fine["frames"]["10m@10s"]["age"][0] == start + 3 - previous
+    assert fine["frames"]["1h@1m"]["age"][0] == start + 3 - previous
+    assert fine["frames"]["1m@1s"]["age"] == [0, 0, 0]
+    assert set(fine["frames"]["1m@1s"]) >= {"rsi", "price_trend", "price_high_level", "atr"}
+
+    # A day without a selected front shows nothing in front mode and any outright by name.
+    ((first, _),) = timeline["sessions"][0]["segments"]
+    assert chart.window("GC", "front", first, first + 60, 1)["t"] == []
+    assert len(chart.window("GC", "GCG1", first, first + 60, 1)["t"]) == 60
+    assert chart.window("GC", "../unknown", start, end, 10)["t"] == []
+    with pytest.raises(ValueError, match="Choose a resolution"):
+        chart.window("GC", "front", start, end, 7)
+    with pytest.raises(ValueError, match="Zoom in"):
+        chart.window("GC", "front", first, end, 1)
+
+    ((degraded, _),) = timeline["sessions"][3]["segments"]
+    blank = chart.window("GC", "GCJ1", degraded, degraded + 60, 1)
+    assert set(blank["quality"]) == {2}
+    assert all(set(frame["rsi"]) == {None} for frame in blank["frames"].values())
+
+    (tmp_path / "delivery-features-test/GC" / days[2] / "GCJ1.npz").write_bytes(b"bad")
     with pytest.raises(ValueError, match="checksum mismatch"):
-        chart.viewport("GC", days[2], symbol, start, end)
+        chart.window("GC", "front", start, end, 10)
 
 
-def test_signal_viewport_preserves_all_emissions_in_a_split_session(tmp_path, decision_source):
+def test_signal_window_keeps_segments_apart_at_every_resolution(tmp_path, decision_source):
     from backtest_runner.feature_archive import build_features
     from backtest_runner.signal_chart import ChartArchive
 
@@ -450,27 +473,32 @@ def test_signal_viewport_preserves_all_emissions_in_a_split_session(tmp_path, de
     published.symlink_to(source)
     build_features([source], tmp_path / "delivery-features-test")
     chart = ChartArchive(tmp_path)
-    session = chart.session("GC", day)[0]
-    whole = chart.viewport("GC", day, symbol, session["start"], session["end"])
-    assert whole["resolution"] == "1h@1m"
-    expected = [
-        *range(early_open // SECOND + 60, early_close // SECOND + 1, 60),
-        *range(late_open // SECOND + 60, late_close // SECOND + 1, 60),
-    ]
-    assert len(expected) == 2580
-    assert len(whole["panes"]) == 2
-    assert all([p[0] for p in pane["points"]] == expected for pane in whole["panes"])
+    opened, closed = early_open // SECOND, late_close // SECOND
+    gap = early_close // SECOND, late_open // SECOND
+    assert chart.timeline("GC")["sessions"][-1]["segments"] == [[opened, gap[0]], [gap[1], closed]]
+    whole = chart.window("GC", symbol, opened, closed, 60)
+    expected = [*range(opened + 60, gap[0] + 1, 60), *range(gap[1] + 60, closed + 1, 60)]
+    assert len(expected) == 2580 and whole["t"] == expected
 
-    across = chart.viewport("GC", day, symbol, early_close // SECOND - 1, late_open // SECOND + 3)
-    assert across["resolution"] == "1m@1s"
-    assert [p[0] for p in across["panes"][0]["points"]] == [
-        early_close // SECOND - 1,
-        early_close // SECOND,
-        late_open // SECOND + 1,
-        late_open // SECOND + 2,
+    # Wider buckets merge the minute rows and still never span the closure.
+    hours = chart.window("GC", symbol, opened, closed, 3600)
+    assert hours["t"] == [
+        *range(opened + 3600, gap[0] + 1, 3600),
+        *range(gap[1] + 3600, closed + 1, 3600),
     ]
-    assert [p[1] for p in across["panes"][0]["points"]] == [0, 0, None, 0]
-    assert [p[3] for p in across["panes"][0]["points"]][-2:] == [None, 0]
+    # One print opens the early segment and two fall in the late segment's first hour.
+    assert [v for v in hours["v"] if v is not None] == [1, 2]
+    assert hours["v"].index(2) == hours["t"].index(gap[1] + 3600)
+    assert hours["frames"]["1h@1m"]["rsi"] == whole["frames"]["1h@1m"]["rsi"][59::60]
+    session = chart.window("GC", symbol, opened, closed, 86400)
+    assert session["t"] == [closed] and session["v"] == [3]
+    printed = [v for v in whole["c"] if v is not None]
+    assert session["o"] == whole["o"][:1] and session["c"] == printed[-1:]
+
+    across = chart.window("GC", symbol, gap[0] - 2, gap[1] + 3, 1)
+    assert across["t"] == [gap[0] - 1, gap[0], gap[1] + 1, gap[1] + 2, gap[1] + 3]
+    assert across["quality"] == [1, 1, 1, 0, 1]
+    assert [v is None for v in across["c"]] == [True, True, True, False, True]
 
 
 def test_signal_catalog_prefers_current_seals_and_rejects_conflicts(
