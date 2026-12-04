@@ -10,6 +10,7 @@ from backtest_runner.panel_chart import PanelCharts
 from strategy_core.market import SECOND
 
 OPEN = 1_578_265_200  # 2020-01-05 23:00 UTC, on every bucket grid up to an hour
+PAIR = ("ES", "NQ")  # the research set of the inventory tests
 INPUTS = dict(
     mom_5="atr", mom_60="atr", rsi_15="index_0_100", high_step_60="atr", low_step_60="atr"
 )
@@ -158,9 +159,12 @@ def test_buckets_stop_at_segments_and_a_day_bucket_is_a_whole_date(tmp_path):
     assert days["o"] == [99.75, 129.75] and days["c"] == [129.75, 159.75]
     assert days["v"] == [1140.0, 1200.0] and days["quality"] == [2, 0]
     # A range inside one date returns that date alone, whatever UTC day it falls in.
-    for start, end in ((OPEN + 60, OPEN + 120), (OPEN + 3600, OPEN + 7200)):
+    # Part of one scheduled minute is enough to touch its date.
+    for start, end in ((OPEN + 60, OPEN + 120), (OPEN + 3600, OPEN + 7200), (OPEN, OPEN + 30)):
         one = charts.window("NQ", start, end, 86400)
         assert one["t"] == [OPEN + 7200] and (one["start"], one["end"]) == (OPEN, OPEN + 7200)
+    both = charts.window("NQ", OPEN + 7170, OPEN + 86400 + 30, 86400)
+    assert both["t"] == [OPEN + 7200, OPEN + 94500]
     later = charts.window("NQ", OPEN + 90000, OPEN + 90900, 86400)  # only the closure
     assert later["t"] == []
     later = charts.window("NQ", OPEN + 90000, OPEN + 90960, 86400)
@@ -208,11 +212,23 @@ def test_only_a_development_panel_is_served(tmp_path):
         PanelCharts(tmp_path / "named").timeline("NQ")
     with pytest.raises(ValueError, match="Only a development panel"):
         inventory.inventory(tmp_path / "named", tmp_path / "studies")
+    # And one with any stored row outside it: the last, the first, or one out of order.
     base, _, _ = fake_panel(tmp_path / "rows")
     folder = tmp_path / "rows" / "NQ-development-testNQ"
-    np.save(folder / "base" / "date.npy", np.where(base["date"] > 20200106, 20230103, 20200106))
-    with pytest.raises(ValueError, match="Only a development panel"):
-        PanelCharts(tmp_path / "rows").timeline("NQ")
+    dates = base["date"]
+    middle = np.arange(len(dates)) == 100
+    for stored in (
+        np.where(dates > 20200106, 20230103, dates),
+        np.where(dates == 20200106, 20100604, dates),
+        np.where(middle, 20230103, dates),
+    ):
+        np.save(folder / "base" / "date.npy", stored)
+        with pytest.raises(ValueError, match="Only a development panel"):
+            PanelCharts(tmp_path / "rows").timeline("NQ")
+        with pytest.raises(ValueError, match="Only a development panel"):
+            PanelCharts(tmp_path / "rows").catalog()
+    np.save(folder / "base" / "date.npy", dates)
+    assert PanelCharts(tmp_path / "rows").timeline("NQ")["panel"] == "testNQ"
 
 
 def test_a_window_names_the_panel_revision_it_was_read_from(tmp_path):
@@ -244,6 +260,16 @@ def test_a_window_names_the_panel_revision_it_was_read_from(tmp_path):
     assert third["revision"] not in (first["revision"], second["revision"])
     assert third["features"][-1][0] != "peer_es_mom_60"
     assert charts.window("NQ", OPEN, OPEN + 600, 60)["revision"] == third["revision"]
+    # A page still on the old revision asks for a column the new panel lacks. It is told
+    # the new revision, with no buckets, where an unpinned request is refused.
+    asked = (OPEN, OPEN + 600, 60, ["peer_es_mom_60"], [])
+    stale = charts.window("NQ", *asked, second["revision"])
+    assert stale["revision"] == third["revision"] and stale["t"] == []
+    with pytest.raises(ValueError, match="no column peer_es_mom_60"):
+        charts.window("NQ", *asked)
+    with pytest.raises(ValueError, match="no column peer_es_mom_60"):
+        charts.window("NQ", *asked, third["revision"])
+    assert len(charts.window("NQ", OPEN, OPEN + 600, 60, ["mom_5"], [], third["revision"])["t"])
 
 
 def test_the_panel_route_reads_names_and_ranges(tmp_path, monkeypatch):
@@ -253,6 +279,9 @@ def test_the_panel_route_reads_names_and_ranges(tmp_path, monkeypatch):
     params = dict(product=["NQ"], start=[str(OPEN)], end=[str(OPEN + 600)], step=["300"])
     found = bar_cli.panel_route("window", params | dict(columns=["mom_5,rsi_15"], labels=[""]))
     assert list(found["columns"]) == ["mom_5", "rsi_15"] and found["labels"] == {}
+    pinned = params | dict(columns=["mom_5"])
+    assert bar_cli.panel_route("window", pinned | dict(revision=[found["revision"]]))["t"]
+    assert bar_cli.panel_route("window", pinned | dict(revision=["other"]))["t"] == []
     assert bar_cli.panel_route("timeline", dict(product=["NQ"]))["panel"] == "testNQ"
     with pytest.raises(FileNotFoundError):
         bar_cli.panel_route("unknown", params)
@@ -264,7 +293,7 @@ def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
     panels, out = tmp_path / "panel", tmp_path / "studies"
     fake_panel(panels, "NQ", extra=("us_cpi_since_s",))
     fake_panel(panels, "ES")
-    found = inventory.inventory(panels, out)
+    found = inventory.inventory(panels, out, PAIR)
     assert found["products"] == ["ES", "NQ"] and found["screens"] == {}
     rows = {row["name"]: row for row in found["inputs"]}
     assert rows["mom_5"]["products"] == ["ES", "NQ"] and rows["mom_5"]["family"] == "Momentum"
@@ -284,7 +313,7 @@ def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
         rows=[row | dict(eras={"2010-2014": -0.02}, products=dict(ES=-0.01, NQ=-0.03))],
     )
     studies._keep(studies._identity("screen", loaded, dict(entry="next_open")), summary, out)
-    found = inventory.inventory(panels, out)
+    found = inventory.inventory(panels, out, PAIR)
     assert found["screens"] == dict(
         next_open=dict(
             declared="a declared screen",
@@ -308,7 +337,7 @@ def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
     studies._keep(
         studies._identity("screen", loaded, {}), summary | dict(passed=[], rows=[row | empty]), out
     )
-    found = inventory.inventory(panels, out)
+    found = inventory.inventory(panels, out, PAIR)
     assert list(found["screens"]) == ["next_open", "close"]
     cell = {row["name"]: row for row in found["inputs"]}["rsi_15"]["screen"]["close"]["fwd_60"]
     assert cell == dict(
@@ -321,15 +350,18 @@ def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
         summary | dict(pairs_tested=7),
         out,
     )
-    assert inventory.inventory(panels, out)["screens"]["close"]["pairs_tested"] == 7
+    assert inventory.inventory(panels, out, PAIR)["screens"]["close"]["pairs_tested"] == 7
     # A panel of a product outside the research set is listed and leaves the screen in place.
     fake_panel(panels, "YM")
-    found = inventory.inventory(panels, out)
+    found = inventory.inventory(panels, out, PAIR)
     assert found["products"] == ["ES", "NQ", "YM"] and found["screened"] == ["ES", "NQ"]
     assert list(found["screens"]) == ["next_open", "close"]
-    # A screen of other panels is not shown.
+    # A screen is not shown for fewer products than it was declared on: its pass mark
+    # depends on how many there are.
     fake_panel(panels / "later", "NQ")
-    assert inventory.inventory(panels / "later", out)["screens"] == {}
+    assert inventory.inventory(panels / "later", out, PAIR)["screens"] == {}
+    assert inventory.inventory(panels, out)["screens"] == {}
+    assert inventory.inventory(panels, out)["screened"] == ["ES", "NQ", "CL", "GC", "ZN", "6E"]
 
 
 def test_the_inventory_names_every_engine_column_and_rule():

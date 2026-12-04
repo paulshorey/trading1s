@@ -84,7 +84,15 @@ def panel_route(name, params):
     start, end = int(one("start")), int(one("end"))
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
-    return charts.window(product, start, end, int(one("step")), names("columns"), names("labels"))
+    return charts.window(
+        product,
+        start,
+        end,
+        int(one("step")),
+        names("columns"),
+        names("labels"),
+        params.get("revision", [None])[0],
+    )
 
 
 class BarHandler(JsonHandler):

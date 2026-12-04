@@ -67,6 +67,8 @@ export const panels = {
     step: number,
     columns: string[],
     labels: string[],
+    /** The timeline's revision. A rebuilt panel answers with its own and no buckets. */
+    revision: string,
     signal?: AbortSignal,
   ) =>
     api<PanelWindow>(
@@ -78,6 +80,7 @@ export const panels = {
           step,
           columns: columns.join(","),
           labels: labels.join(","),
+          revision,
         }),
       { signal },
     ),

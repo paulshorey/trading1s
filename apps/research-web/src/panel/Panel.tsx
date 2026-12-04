@@ -374,6 +374,7 @@ function Workspace({
         plan.step,
         columns,
         labels,
+        timeline.revision,
         controller.signal,
       )
       .then((next) => {
@@ -383,7 +384,14 @@ function Workspace({
           stale.current = true;
           return;
         }
-        loaded.current = { key, u0, u1 };
+        // The server widens a range to its bucket grid, and a day step to whole dates.
+        loaded.current = next.t.length
+          ? {
+              key,
+              u0: Math.min(u0, axis.toU(next.start)),
+              u1: Math.max(u1, axis.toU(next.end)),
+            }
+          : { key, u0, u1 };
         setData(next);
         setError(undefined);
         setLoading(false);
@@ -661,7 +669,12 @@ function PanelExplorer() {
   // Counts panel rebuilds seen and addresses followed, so each starts from a fresh view.
   const [rebuilt, setRebuilt] = useState(0);
   const [visit, setVisit] = useState(0);
-  const reload = useCallback(() => setRebuilt((n) => n + 1), []);
+  // The stale chart goes at once: the wait and any failure are shown in its place.
+  const reload = useCallback(() => {
+    setTimeline(undefined);
+    setError(undefined);
+    setRebuilt((n) => n + 1);
+  }, []);
   useEffect(() => {
     // The page rewrites its own address without this event, so it marks a followed link.
     const follow = () => {
@@ -691,11 +704,15 @@ function PanelExplorer() {
   useEffect(() => {
     if (!product) return;
     const controller = new AbortController();
-    panels
-      .timeline(product, controller.signal)
-      .then(setTimeline, (e: Error) => {
+    panels.timeline(product, controller.signal).then(
+      (next) => {
+        setError(undefined);
+        setTimeline(next);
+      },
+      (e: Error) => {
         if (!controller.signal.aborted) setError(e.message);
-      });
+      },
+    );
     return () => controller.abort();
   }, [product, rebuilt]);
   if (timeline && timeline.product === product)
@@ -715,6 +732,9 @@ function PanelExplorer() {
         (catalog && !product
           ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
           : "Loading the research panel…")}
+      {error && catalog && product && (
+        <button onClick={reload}>Try again</button>
+      )}
       <a href="/">Data catalog</a>
     </div>
   );

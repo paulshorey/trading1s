@@ -266,10 +266,11 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
                 ),
             )
             row["products"].append(panel.product)
-    # The screen was declared on the research products together. A panel of any other
-    # product is listed, and does not change which stored screen is looked up.
+    # The screen was declared on the research products together, and its pass mark
+    # depends on how many there are. So it is looked up only when every one has a panel.
+    # A panel of any other product is listed and does not change the lookup.
     screened = [p for p in panels if p.product in order]
-    screens = _screens(screened, out) if screened else {}
+    screens = _screens(screened, out) if screened and len(screened) == len(order) else {}
     for entry, summary in screens.items():
         for r in summary["rows"]:
             cell = dict(ic=r["ic"], se=r["se"], passed=r["passed"], eras=r["eras"])
@@ -287,7 +288,7 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
     ]
     return dict(
         products=products,
-        screened=[p.product for p in screened],
+        screened=list(order),
         panels={
             p.product: dict(
                 panel=p.manifest["panel_id"],

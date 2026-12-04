@@ -75,19 +75,20 @@ const signed = (v: number | null, digits = 3) =>
 /** A correlation as a tinted cell: green above zero, red below, stronger when larger. */
 function Value({ cell, full }: { cell?: Cell; full: number }) {
   if (!cell) return <td className="none">·</td>;
-  if (cell.ic == null)
-    return (
-      <td className="none" title="Too few observations to define it">
-        n/a
-      </td>
-    );
-  const strength = Math.min(1, Math.abs(cell.ic) / full);
-  const tint = cell.ic >= 0 ? "0, 168, 136" : "235, 98, 99";
   const detail = [
     `${signed(cell.ic)} (se ${cell.se == null ? "not defined" : cell.se.toFixed(4)})${cell.passed ? ", passed" : ""}`,
     ...Object.entries(cell.eras).map(([k, v]) => `${k}: ${signed(v)}`),
     ...Object.entries(cell.products).map(([k, v]) => `${k}: ${signed(v)}`),
   ].join("\n");
+  // Too few observations to define the pooled value. Its eras and products may still be.
+  if (cell.ic == null)
+    return (
+      <td className="none" title={detail}>
+        n/a
+      </td>
+    );
+  const strength = Math.min(1, Math.abs(cell.ic) / full);
+  const tint = cell.ic >= 0 ? "0, 168, 136" : "235, 98, 99";
   return (
     <td
       className={cell.passed ? "value passed" : "value"}

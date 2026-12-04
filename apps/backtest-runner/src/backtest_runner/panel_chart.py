@@ -109,12 +109,13 @@ def reviewable(panel):
     manifest = panel.manifest
     first, last = (date.fromisoformat(manifest[k]) for k in ("start", "end"))
     dates = panel.base("date")
-    limit = DEVELOPMENT[1].year * 10000 + DEVELOPMENT[1].month * 100 + DEVELOPMENT[1].day
+    lower, upper = (d.year * 10000 + d.month * 100 + d.day for d in DEVELOPMENT)
     if (
         manifest["period"] != "development"
         or first < DEVELOPMENT[0]
         or last > DEVELOPMENT[1]
-        or (len(dates) and int(dates[-1]) > limit)
+        # Every stored row, in whatever order the rows are.
+        or (len(dates) and not lower <= int(dates.min()) <= int(dates.max()) <= upper)
     ):
         raise ValueError("Only a development panel is open for review")
 
@@ -210,8 +211,16 @@ class PanelCharts:
             raise ValueError("Choose a product with a development panel")
         # Resolved under the lock, so a slow request cannot put an older panel back.
         with self.lock:
-            panel = research.latest(product, "development", self.root)
-            stamp = (panel.folder / "manifest.json").stat().st_mtime_ns
+            for _ in range(5):
+                path = research.latest(product, "development", self.root).folder / "manifest.json"
+                stamp = path.stat().st_mtime_ns
+                panel = research.Panel(path.parent)
+                # A builder can rewrite the manifest between the stat and the read. The
+                # revision must name the bytes that were read.
+                if path.stat().st_mtime_ns == stamp:
+                    break
+            else:
+                raise ValueError(f"The {product} panel is being rebuilt. Try again shortly")
             revision = f"{panel.manifest['panel_id']}.{stamp}"
             held = self.loaded.get(product)
             if held is None or held.revision != revision:
@@ -256,18 +265,25 @@ class PanelCharts:
     def _has(held, columns):
         return all(name in held.features for name in columns)
 
-    def window(self, product, start, end, step, columns=(), labels=()):
+    def window(self, product, start, end, step, columns=(), labels=(), revision=None):
         """Buckets whose last minute ends in (start, end], after both are widened to the
         bucket grid. Below a day, a bucket never joins two segments. A day bucket is one
         whole clearing date with every segment it holds, and the range widens to the
         clearing dates it touches: the returned start and end are the bounds of what came
         back. Candles use printed minutes only, so a bucket without a print has no candle.
-        The revision names the panel the buckets were read from."""
+        The revision names the panel the buckets were read from. A caller that names
+        the revision it expects gets no buckets from any other, before its columns are
+        looked up: a rebuilt panel may no longer hold them."""
         if step not in LEVELS:
             raise ValueError(f"Choose a resolution from {list(LEVELS)} seconds")
         _range(start, end)
         held = self._load(product)
         panel = held.panel
+        result = dict(start=start, end=end, step=step, product=product)
+        result.update(panel=panel.manifest["panel_id"], revision=held.revision)
+        empty = dict(t=[], columns={}, labels={}, ladders={})
+        if revision is not None and revision != held.revision:
+            return result | empty
         columns, labels = list(dict.fromkeys(columns)), list(dict.fromkeys(labels))
         if len(columns) + len(labels) > COLUMN_LIMIT:
             raise ValueError(f"Choose at most {COLUMN_LIMIT} columns")
@@ -276,13 +292,16 @@ class PanelCharts:
         ]:
             if name not in known:
                 raise ValueError(f"The {product} panel has no column {name}")
-        if step != DAY:  # a clearing date has no place on a UTC grid
+        if step == DAY:
+            # A clearing date has no place on a UTC grid. Every date with a scheduled
+            # minute that overlaps the range is touched, even by part of that minute.
+            lo = int(np.searchsorted(held.end_ns, start * SECOND, side="right"))
+            hi = int(np.searchsorted(held.end_ns, (end + MINUTE) * SECOND, side="left"))
+        else:
             start, end = start // step * step, -(-end // step) * step
-        lo = int(np.searchsorted(held.end_ns, start * SECOND, side="right"))
-        hi = int(np.searchsorted(held.end_ns, end * SECOND, side="right"))
-        result = dict(start=start, end=end, step=step, product=product)
-        result.update(panel=panel.manifest["panel_id"], revision=held.revision)
-        empty = dict(t=[], columns={}, labels={}, ladders={})
+            lo = int(np.searchsorted(held.end_ns, start * SECOND, side="right"))
+            hi = int(np.searchsorted(held.end_ns, end * SECOND, side="right"))
+            result.update(start=start, end=end)
         if lo >= hi:
             return result | empty
         dates = panel.base("date")
