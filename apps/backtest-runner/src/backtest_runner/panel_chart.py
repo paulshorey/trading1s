@@ -349,7 +349,7 @@ class PanelCharts:
                 raise ValueError(f"{name} is an outcome, known only afterwards, not an input")
             if name not in held.features:
                 raise ValueError(f"The {held.panel.product} panel has no input {name}")
-        key = (held.revision, conditions.text(clauses))
+        key = (held.revision, tuple(clauses))
         with self.lock:
             if key in self.masks:
                 self.masks.move_to_end(key)
@@ -364,8 +364,9 @@ class PanelCharts:
 
     def find(self, product, where, after=None, before=None, revision=None):
         """The minute ending each run of the condition that starts first after `after`,
-        or last before `before`, in UTC seconds, and how often it holds overall. Searching
-        reads inputs only."""
+        or last before `before`, in UTC seconds, and how often it holds overall. A run is
+        consecutive scheduled minutes, so it continues across a scheduled closure, and its
+        `length` counts scheduled minutes. Searching reads inputs only."""
         held = self._load(product)
         result = dict(revision=held.revision, at=None, until=None)
         if revision is not None and revision != held.revision:
@@ -381,7 +382,9 @@ class PanelCharts:
         else:
             k = int(np.searchsorted(starts, before, side="left")) - 1
         if 0 <= k < len(starts):
-            result.update(at=int(starts[k]), until=int(stops[k]))
+            result.update(
+                at=int(starts[k]), until=int(stops[k]), length=int(last[k] - first[k] + 1)
+            )
         result.update(
             condition=conditions.text(clauses),
             runs=len(starts),

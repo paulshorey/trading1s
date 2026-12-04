@@ -4,7 +4,6 @@ import {
   panels,
   type OutcomeCard,
   type OutcomePair,
-  type OutcomeStats,
   type PanelTimeline,
 } from "@/panel/data";
 
@@ -51,12 +50,6 @@ const plusMinus = (
     ? "—"
     : `${show(v)} ± ${se == null ? "—" : show(se).replace("+", "")}`;
 
-/** Two standard errors from the base mean: a difference worth a second look, not a result. */
-function apart(match: OutcomeStats, base: OutcomeStats) {
-  if (match.mean == null || base.mean == null || !match.mean_se) return false;
-  return Math.abs(match.mean - base.mean) > 2 * match.mean_se;
-}
-
 function Rows({
   rows,
 }: {
@@ -76,14 +69,19 @@ function Rows({
           <th title="The same for every decision where the condition was defined">
             all
           </th>
-          <th title="Share of the moves that were not flat that rose">up</th>
-          <th title="Share of moves that were exactly zero">flat</th>
+          <th title="Share of the moves that were not flat that rose, ± a standard error">
+            up ± se
+          </th>
+          <th title="The same for every decision where the condition was defined">
+            all
+          </th>
+          <th title="Share of moves of less than half a tick">flat</th>
           <th title="Round-trip cost in the same volatility units">cost</th>
         </tr>
       </thead>
       <tbody>
         {rows.map(({ key, label, pair: { match, base } }) => (
-          <tr key={key} className={apart(match, base) ? "apart" : undefined}>
+          <tr key={key}>
             <th>{label}</th>
             <td>
               {match.rows.toLocaleString()} · {match.dates.toLocaleString()}
@@ -91,6 +89,7 @@ function Rows({
             <td>{plusMinus(match.mean, match.mean_se, num)}</td>
             <td>{num(base.mean)}</td>
             <td>{plusMinus(match.up, match.up_se, share)}</td>
+            <td>{share(base.up)}</td>
             <td>{share(match.flat)}</td>
             <td>{num(match.cost).replace("+", "")}</td>
           </tr>
@@ -159,9 +158,9 @@ function Card({ card }: { card: OutcomeCard }) {
         {card.look.condition_looks} look
         {card.look.condition_looks === 1 ? "" : "s"},{" "}
         {card.look.condition_checks} check
-        {card.look.condition_checks === 1 ? "" : "s"}. A highlighted row is more
-        than two standard errors from all decisions; with many looks, some will
-        be by chance.
+        {card.look.condition_checks === 1 ? "" : "s"}. The standard errors
+        describe one look; across many looks, some differences from all
+        decisions will appear by chance.
       </p>
     </section>
   );
@@ -175,6 +174,7 @@ export function FindSheet({
   onApply,
   onClose,
 }: {
+  /** The drawn timeline: its revision must still be the panel's when a card is read. */
   timeline: PanelTimeline;
   product: string;
   products: string[];
@@ -209,8 +209,11 @@ export function FindSheet({
   const read = (span: "play" | "check") => {
     setBusy(true);
     setError(undefined);
+    // The chart shades the condition the card describes.
+    if (text !== where) onApply(text);
+    const chosen = scope === "one" ? [product] : [product, ...products];
     panels
-      .outcomes(scope === "one" ? [product] : products, text, span, entry)
+      .outcomes(chosen, text, span, entry, timeline.revision)
       .then((next) => {
         setCard(next);
         setChecking(false);

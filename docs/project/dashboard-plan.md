@@ -1,6 +1,6 @@
 # Dashboard plan: see every input, signal and rule
 
-Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1 and 2 are built, as the [inventory page and the panel explorer](../../apps/research-web/README.md#panel-explorer). Steps 3 to 6 are not. The [inventory](inventory.md) lists what there is to show.
+Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1, 2 and 3 are built, as the [inventory page and the panel explorer](../../apps/research-web/README.md#panel-explorer) with find-where, and so are step 6's panel pivots. Steps 4 and 5 and step 6's certified rollout are not. The [inventory](inventory.md) lists what there is to show.
 
 ## What the signal explorer already does
 

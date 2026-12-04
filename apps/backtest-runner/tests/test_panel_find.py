@@ -76,6 +76,7 @@ def test_find_jumps_to_the_next_and_previous_run_of_a_condition(tmp_path):
     # The first negative stretch is minutes 10 to 19.
     assert (found["at"], found["until"]) == (ends[10], ends[19])
     assert found["condition"] == "mom_60 < 0" and found["runs"] == len(ends) // 20
+    assert found["length"] == 10
     assert found["defined"] == len(ends) - 1  # the unknown minute is outside
     assert charts.find("ES", "mom_60 < 0", after=ends[10])["at"] == ends[30]
     assert charts.find("ES", "mom_60 < 0", before=ends[30])["at"] == ends[10]
@@ -209,3 +210,46 @@ def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_a_threshold_is_kept_exactly_in_the_shade_the_card_and_the_log(tmp_path):
+    outcome_panel(tmp_path / "panel")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    # mom_60 is exactly 1.5 or -1.5, so these two thresholds select different rows.
+    held = charts._load("ES")
+    for order in (("1.4999999", "1.5"), ("1.5", "1.4999999")):
+        shares = {v: charts.condition(held, f"mom_60 > {v}")[0].sum() for v in order}
+        assert shares["1.4999999"] > 0 and shares["1.5"] == 0
+    card = panel_find.outcomes(charts, ["ES"], "mom_60 > 1.4999999", looks=looks)
+    assert card["condition"] == "mom_60 > 1.4999999" and card["matches"] > 0
+    assert panel_find.outcomes(charts, ["ES"], "mom_60 > 1.5", looks=looks)["matches"] == 0
+    logged = [json.loads(line)["condition"] for line in looks.read_text().splitlines()]
+    assert logged == ["mom_60 > 1.4999999", "mom_60 > 1.5"]
+
+
+def test_flat_moves_from_the_next_open_count_as_flat_and_serve_as_json(tmp_path, monkeypatch):
+    """The horizon closes exactly at the next open, one tick above the decision close.
+    The two labels are rounded apart, so the move rebuilt from them is a residue."""
+    outcome_panel(tmp_path / "panel")
+    folder = tmp_path / "panel" / "ES-development-testES"
+    n = len(np.load(folder / "base" / "state.npy"))
+    np.save(folder / "features" / "vol_ticks.npy", np.full(n, 3.0, np.float32))
+    np.save(folder / "labels" / "next_open.npy", np.full(n, 1 / 3, np.float32))
+    for h in research.HORIZONS:
+        np.save(folder / "labels" / f"fwd_{h}.npy", np.full(n, 1 / 3 / np.sqrt(h), np.float32))
+    charts = PanelCharts(tmp_path / "panel")
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    params = dict(products=["ES"], where=["mom_60 > 0"], span=["check"])
+    with pytest.raises(ValueError, match="rebuilt"):
+        bar_cli.panel_route("outcomes", params | dict(revision=["old"]), "POST")
+    assert not (tmp_path / "looks.jsonl").exists()  # a refused card is not a look
+    revision = charts._load("ES").revision
+    card = bar_cli.panel_route("outcomes", params | dict(revision=[revision]), "POST")
+    json.dumps(card, allow_nan=False)
+    for h in research.HORIZONS:
+        match = card["horizons"][str(h)]["match"]
+        assert match["flat"] == 1.0 and match["up"] is None and match["up_se"] is None
+        assert abs(match["mean"]) < 1e-6
+    logged = (tmp_path / "looks.jsonl").read_text().splitlines()
+    assert len(logged) == 1 and json.loads(logged[0])["span"] == "check"

@@ -95,6 +95,7 @@ def panel_route(name, params, method="GET"):
             one("where"),
             params.get("span", ["play"])[0],
             params.get("entry", ["next_open"])[0],
+            revision=maybe("revision"),
         )
     if name not in ("timeline", "window", "events", "pivots", "find"):
         raise FileNotFoundError("Unknown panel route")

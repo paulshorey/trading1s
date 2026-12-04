@@ -10,7 +10,10 @@ if (!existsSync(chromium.executablePath())) {
   console.error(`No browser at ${chromium.executablePath()}`);
   process.exit(77);
 }
-const browser = await chromium.launch();
+// Probe and launch the same browser: the full Chromium, not the headless shell.
+const browser = await chromium.launch({
+  executablePath: chromium.executablePath(),
+});
 const failures = [];
 try {
   const page = await browser.newPage({
@@ -41,14 +44,40 @@ try {
   if (hash.get("w") !== "mom_60 < 0")
     failures.push(`address lacks the condition: ${page.url()}`);
 
-  // Step to the first stretch from the start of the timeline.
+  // Step from the start of the timeline: next, next, then back to the first.
   await page.keyboard.press("Escape");
   await page.keyboard.press("a");
-  await page.getByRole("button", { name: "Next stretch" }).click();
-  await page
-    .getByRole("status")
-    .getByText(/held 10 min/)
-    .waitFor({ timeout: 10000 });
+  const status = page.getByRole("status");
+  const step = async (name) => {
+    const before = await status.innerText();
+    await page.getByRole("button", { name }).click();
+    await page.waitForFunction(
+      (text) => document.querySelector(".status")?.innerText !== text,
+      before,
+    );
+    await status.getByText(/held 10 scheduled min/).waitFor({ timeout: 10000 });
+    await page.waitForTimeout(600); // the view animates, then the address follows
+    const stop = (await status.innerText()).match(
+      /\d{4}-\d\d-\d\d \d\d:\d\d/,
+    )?.[0];
+    return {
+      stop,
+      a: new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a"),
+    };
+  };
+  const first = await step("Next stretch");
+  const second = await step("Next stretch");
+  const back = await step("Previous stretch");
+  if (!first.stop || first.stop === second.stop || back.stop !== first.stop)
+    failures.push(`stepping: ${JSON.stringify({ first, second, back })}`);
+  if (first.a === second.a || back.a !== first.a)
+    failures.push(
+      `the view did not follow the stretches: ${first.a} ${second.a} ${back.a}`,
+    );
+
+  // The address restores the condition.
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
 
   await page.keyboard.press("w");
   await sheet.getByRole("button", { name: "Show 2010–2018" }).click();

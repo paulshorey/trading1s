@@ -412,7 +412,8 @@ function matchBands(
     if (level)
       bands.push(
         (current = {
-          t0: t[i] - step,
+          // A short bucket, as at an early close, must not shade the one before it.
+          t0: i > 0 ? Math.max(t[i] - step, t[i - 1]) : t[i] - step,
           t1: t[i],
           color: MATCH + ["", "2a", "45", "66"][level],
         }),

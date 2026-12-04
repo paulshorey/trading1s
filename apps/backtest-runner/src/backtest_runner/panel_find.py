@@ -9,7 +9,8 @@ independent one. Nothing outside the development period is read.
 
 Decision rows are every fifth scheduled minute with a known price, as in the screen. A
 move is the label `fwd_h` from the next minute's open (or from the close), in the
-horizon's volatility units, beside the round-trip cost in the same units. These are
+horizon's volatility units, beside the round-trip cost in the same units. Its direction
+comes from the same move rounded to whole ticks of the decision row. These are
 exploration results without fills.
 """
 
@@ -68,19 +69,26 @@ def _read(charts, product, clauses, span, entry):
     for h in research.HORIZONS:
         move = panel.label(f"fwd_{h}")[rows].astype(np.float64)
         move = move - _entry_shift(panel, rows, h, entry)
+        # Prices sit on the tick grid, so a move rebuilt from two rounded labels is a
+        # whole number of ticks plus a residue; the rounded count decides up, down or flat.
+        ticks = np.round(move * vol * np.sqrt(h))
         if span == "play":
             # Purged at the split: no playground outcome ends in a check year.
             move = np.where(dates[np.minimum(rows + h, last)] >= SPLIT, np.nan, move)
         found["horizons"][h] = dict(
             move=move,
+            ticks=ticks,
             cost=cost / (vol * np.sqrt(h)),
             volatility=panel.label(f"lvol_{h}")[rows].astype(np.float64),
         )
     return found, [], held
 
 
-def outcomes(charts, products, where, span="play", entry="next_open", looks=None):
-    """The outcome card of a condition over the given products, logged as one look."""
+def outcomes(charts, products, where, span="play", entry="next_open", looks=None, revision=None):
+    """The outcome card of a condition over the given products, logged as one look.
+
+    `revision`, when given, is the panel revision the caller drew for the first product;
+    a card from a rebuilt panel is refused before anything is logged."""
     if span not in SPANS:
         raise ValueError("Choose the play years or the check years")
     if entry not in ENTRIES:
@@ -91,6 +99,8 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
     clauses = conditions.parse(where)
     text = conditions.text(clauses)
     parts, skipped, panels = {}, {}, {}
+    if revision is not None and charts._load(products[0]).revision != revision:
+        raise ValueError(f"The {products[0]} panel was rebuilt: reload the page")
     for product in products:
         found, missing, held = _read(charts, product, clauses, span, entry)
         panels[product] = held.panel.manifest["panel_id"]
@@ -115,7 +125,12 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
 
     def card(h, mask):
         return conditions.summary(
-            joined("move", h), joined("cost", h), joined("volatility", h), codes, mask
+            joined("move", h),
+            joined("cost", h),
+            joined("volatility", h),
+            codes,
+            mask,
+            ticks=joined("ticks", h),
         )
 
     horizons = {
@@ -146,8 +161,7 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
         panels={p: panels[p] for p in parts},
         rows=int((match & np.isfinite(joined("move", DETAIL))).sum()),
     )
-    look = log_look(looks or Path(charts.root).parent / "looks.jsonl", record)
-    return dict(
+    card = dict(
         condition=text,
         span=span,
         years=SPANS[span]["years"],
@@ -163,9 +177,12 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
         detail=DETAIL,
         by_year=by_year,
         by_product=by_product,
-        look=look,
         note="Exploration without fills. Moves and cost are in the horizon's volatility units.",
     )
+    # A card that cannot be sent is not shown, so it must not count as a look.
+    json.dumps(card, allow_nan=False)
+    card["look"] = log_look(looks or Path(charts.root).parent / "looks.jsonl", record)
+    return card
 
 
 def log_look(path, record):

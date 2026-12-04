@@ -9,6 +9,11 @@ def test_a_condition_is_parsed_into_clauses_and_written_back_in_one_form():
     assert conditions.text(clauses) == "mom_60 > 0; rsi_15 <= 40.5; pivot_trend_60 != -1"
     assert conditions.parse(conditions.text(clauses)) == clauses
     assert conditions.names(conditions.parse("a > 1; a < 3; b = 0")) == ["a", "b"]
+    # The text is lossless: a threshold just below 1 is not written as 1.
+    for value in ("0.9999999", "1e-07", "-2.5", "123456789.125"):
+        clauses = conditions.parse(f"x > {value}")
+        assert conditions.parse(conditions.text(clauses)) == clauses
+    assert conditions.text(conditions.parse("x > 0.9999999")) != "x > 1"
     for bad, message in (
         ("", "at least one clause"),
         ("mom_60 >> 0", "input, operator, number"),
@@ -65,3 +70,16 @@ def test_a_summary_counts_flat_moves_apart_and_resamples_whole_dates():
     )
     assert twice["dates"] == 3 and twice["mean_se"] == pytest.approx(found["mean_se"])
     assert conditions.summary(move, cost, vol, day, np.zeros(8, bool)) == dict(rows=0, dates=0)
+
+
+def test_direction_comes_from_whole_ticks_and_an_all_flat_group_has_no_up_share():
+    day = conditions.date_codes(np.array([1, 1, 2, 2]))
+    # Residues of rounded labels around a flat move, and one real tick up.
+    move = np.array([3e-8, -2e-8, 1e-8, 0.25])
+    ticks = np.array([0.0, 0.0, 0.0, 1.0])
+    found = conditions.summary(move, np.zeros(4), np.zeros(4), day, np.ones(4, bool), ticks)
+    assert found["flat"] == pytest.approx(0.75) and found["up"] == pytest.approx(1.0)
+    flat = conditions.summary(
+        move[:3], np.zeros(3), np.zeros(3), day[:3], np.ones(3, bool), ticks[:3]
+    )
+    assert flat["up"] is None and flat["up_se"] is None and flat["flat"] == 1.0

@@ -70,6 +70,8 @@ export type PanelFound = {
   /** End of the first minute of the run found, and of its last minute. */
   at: number | null;
   until: number | null;
+  /** Scheduled minutes in the run found: it continues across a scheduled closure. */
+  length?: number;
   condition?: string;
   runs?: number;
   minutes?: number;
@@ -175,10 +177,12 @@ export const panels = {
     where: string,
     span: "play" | "check",
     entry: "next_open" | "close",
+    /** The revision drawn for the first product: a rebuilt panel refuses the card. */
+    revision: string,
   ) =>
     api<OutcomeCard>(
       "panel/outcomes?" +
-        query({ products: products.join(","), where, span, entry }),
+        query({ products: products.join(","), where, span, entry, revision }),
       // The server records looks only from a request carrying this header.
       { method: "POST", headers: { "X-Research-Client": "research-web" } },
     ),

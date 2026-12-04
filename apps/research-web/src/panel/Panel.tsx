@@ -254,6 +254,8 @@ function Workspace({
   const [range, setRange] = useState<View | null>(null);
   const [width, setWidth] = useState(1200);
   const [data, setData] = useState<PanelWindow | null>(null);
+  /** The condition the loaded buckets were shaded for. */
+  const [dataWhere, setDataWhere] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [events, setEvents] = useState<EventsData | null>(null);
@@ -264,6 +266,8 @@ function Workspace({
   const [found, setFound] = useState<string>();
   /** The run start the view was last moved to, and where the view's centre was then. */
   const anchor = useRef<{ at: number; u: number } | null>(null);
+  /** Counts jumps and condition changes: an answer to an older one is dropped. */
+  const jumps = useRef(0);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -429,6 +433,7 @@ function Workspace({
             }
           : { key, u0, u1 };
         setData(next);
+        setDataWhere(where);
         setError(undefined);
         setLoading(false);
       })
@@ -584,7 +589,11 @@ function Workspace({
       buildPanelContent({
         timeline,
         axis,
-        data,
+        // Shading for another condition is not drawn while the new one loads or fails.
+        data:
+          data && dataWhere !== where
+            ? { ...data, match: undefined, condition: undefined }
+            : data,
         settings: { ...settings, columns, labels, pivots: pivotFrame },
         pivots: knownPivots,
         events: shownEvents,
@@ -595,6 +604,8 @@ function Workspace({
       timeline,
       axis,
       data,
+      dataWhere,
+      where,
       settings,
       columns,
       labels,
@@ -637,6 +648,7 @@ function Workspace({
       setFinder(true);
       return;
     }
+    const ticket = ++jumps.current;
     const view = current();
     const mid = (view.u0 + view.u1) / 2;
     const held = anchor.current;
@@ -652,6 +664,7 @@ function Workspace({
         timeline.revision,
       )
       .then((next) => {
+        if (ticket !== jumps.current) return;
         if (next.revision !== timeline.revision) {
           if (!stale.current) onStale();
           stale.current = true;
@@ -662,17 +675,21 @@ function Workspace({
           return;
         }
         const u = axis.toU(next.at - 30);
-        const half = (view.u1 - view.u0) / 2;
+        const now = current();
+        const half = (now.u1 - now.u0) / 2;
         anchor.current = { at: next.at, u };
-        const minutes = Math.round((next.until! - next.at) / 60) + 1;
+        // Scheduled minutes: a stretch can continue across a closure.
         setFound(
-          `${format(next.at, "full")} · held ${minutes} min · ${next.runs!.toLocaleString()} stretches in all`,
+          `${format(next.at, "full")} · held ${next.length} scheduled min · ${next.runs!.toLocaleString()} stretches in all`,
         );
         go({ u0: u - half, u1: u + half });
       })
-      .catch((e: Error) => setFound(e.message));
+      .catch((e: Error) => {
+        if (ticket === jumps.current) setFound(e.message);
+      });
   };
   const applyWhere = (next: string) => {
+    jumps.current++;
     anchor.current = null;
     setFound(undefined);
     change({ where: next });

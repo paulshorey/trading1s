@@ -52,10 +52,6 @@ button.warn {
 .outcome-card h3 {
   margin-top: 12px;
 }
-.grid.outcome tr.apart td,
-.grid.outcome tr.apart th {
-  background: rgba(56, 189, 248, 0.1);
-}
 .hint.error {
   color: #ff8f8f;
 }

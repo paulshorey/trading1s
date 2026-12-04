@@ -49,9 +49,16 @@ def parse(text):
     return clauses
 
 
+def number(value):
+    """The shortest text that reads back as exactly this number."""
+    value = float(value)
+    return str(int(value)) if value.is_integer() and abs(value) < 1e15 else repr(value)
+
+
 def text(clauses):
-    """The canonical text of clauses, the form logged and compared."""
-    return "; ".join(f"{name} {operator} {value:g}" for name, operator, value in clauses)
+    """The canonical text of clauses, the form logged, cached and compared. It is lossless:
+    parsing it gives the same clauses."""
+    return "; ".join(f"{name} {operator} {number(value)}" for name, operator, value in clauses)
 
 
 def names(clauses):
@@ -81,15 +88,23 @@ def runs(match):
     return np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
 
 
-def summary(move, cost, volatility, day, mask, resamples=500, seed=2026):
+def _finite(value):
+    return float(value) if value is not None and np.isfinite(value) else None
+
+
+def summary(move, cost, volatility, day, mask, ticks=None, resamples=500, seed=2026):
     """Mean move, share up, mean cost and mean forward volatility over the rows in `mask`,
     each with a standard error from resampling whole dates.
 
     `day` is each row's date as a small integer code (see `date_codes`). `move` and
-    `cost` are in the horizon's volatility units. `up` is the share of moves that were
-    not flat that rose, and `flat` the share of exactly zero moves. Rows with an unknown
-    move are left out."""
+    `cost` are in the horizon's volatility units. `ticks`, when given, is the same move in
+    whole ticks and decides direction, since a move rebuilt from rounded labels can miss
+    zero by a little. `up` is the share of moves that were not flat that rose, and `flat`
+    the share of flat moves. Rows with an unknown move are left out. A statistic with
+    nothing to measure, such as the up share when every move was flat, is None."""
     keep = mask & np.isfinite(move)
+    if ticks is not None:
+        keep &= np.isfinite(ticks)
     if not keep.any():
         return dict(rows=0, dates=0)
     codes = day[keep]
@@ -102,18 +117,19 @@ def summary(move, cost, volatility, day, mask, resamples=500, seed=2026):
         total = np.bincount(codes, values * (1 if weights is None else weights), minlength=size)
         return ratio_by_date(total[used & (base > 0)], base[used & (base > 0)], resamples, seed)
 
-    moved = (move[keep] != 0).astype(np.float64)
+    sign = np.sign(move[keep] if ticks is None else ticks[keep])
+    moved = (sign != 0).astype(np.float64)
     mean = by_date(move[keep])
-    up = by_date((move[keep] > 0).astype(np.float64), moved)
+    up = by_date((sign > 0).astype(np.float64), moved)
     flat = by_date(1.0 - moved)
     result = dict(
         rows=mean["rows"],
         dates=mean["dates"],
-        mean=mean["mean"],
-        mean_se=mean["se"],
-        up=up["mean"],
-        up_se=up["se"],
-        flat=flat["mean"],
+        mean=_finite(mean["mean"]),
+        mean_se=_finite(mean["se"]),
+        up=_finite(up["mean"]) if moved.any() else None,
+        up_se=_finite(up["se"]) if moved.any() else None,
+        flat=_finite(flat["mean"]),
     )
     for name, values in (("cost", cost[keep]), ("volatility", volatility[keep])):
         known = np.isfinite(values)
