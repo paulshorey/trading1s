@@ -1,6 +1,6 @@
 # Research web
 
-Run `pnpm dev` at the workspace root. The local UI on port 4400 lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
+Run `pnpm dev` or `npm run dev` at the workspace root to start this app and the API it reads; `pnpm start` serves a production build. The terminal prints the chart's address. The catalog page at `/` lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
 
 Run setup and the trade inspector return after bar-native execution and model provenance pass the [conversion gates](../../docs/project/plan.md).
 
@@ -32,4 +32,4 @@ All ranges are UTC seconds. `symbol` is an outright or `front`.
 - `GET /api/signals/runs?product=GC` lists simulator runs with their portfolios and assumptions. A run that reaches 2023 reports totals and a span for its earlier trades only, and a run wholly after 2022 is not listed.
 - `GET /api/signals/trades?run=…&variant=price` returns one portfolio's closed trades as columns.
 
-To run a second checkout beside the first, set `RESEARCH_WEB_PORT` and `RESEARCH_API_PORT` for Vite and start the API with `uv run research serve --port`.
+To run a second checkout beside the first, set other ports for both servers, for example `RESEARCH_WEB_PORT=4410 RESEARCH_API_PORT=8011 pnpm dev`.
