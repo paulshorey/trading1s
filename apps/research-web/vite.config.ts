@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig, type Plugin, type ViteDevServer } from "vite";
 import { fileURLToPath, URL } from "node:url";
 
 // A second checkout can run beside the first: RESEARCH_WEB_PORT=4410 RESEARCH_API_PORT=8011.
@@ -7,7 +7,22 @@ const proxy = {
   "/api": `http://127.0.0.1:${process.env.RESEARCH_API_PORT ?? 8001}`,
 };
 
+// Print the chart's address once the server listens. "/" is the data catalog.
+function chartAddress(): Plugin {
+  const announce = (server: { httpServer: ViteDevServer["httpServer"] }) => {
+    server.httpServer?.once("listening", () =>
+      console.log(`\n  Signal chart: http://127.0.0.1:${port}/signals/\n`),
+    );
+  };
+  return {
+    name: "chart-address",
+    configureServer: announce,
+    configurePreviewServer: announce,
+  };
+}
+
 export default defineConfig({
+  plugins: [chartAddress()],
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {
     rollupOptions: {
