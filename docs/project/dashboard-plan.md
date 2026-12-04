@@ -4,12 +4,13 @@ Paul asked on December 4, 2026 for a dashboard that shows every input, trend sig
 
 ## What the signal explorer already does
 
-The [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) is one full-window chart on a trading-time axis. For GC 2021 it draws, at any zoom from one second to the whole year:
+The [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) is one full-window chart on a trading-time axis, over every sealed delivery-feature session it finds: GC 2021 in full and the short fixtures. At display buckets from one second to one trade date it draws, sampling each series at the bucket's last decision second and thinning pivots and events in wide views:
 
 - candles, volume, confirmed price and RSI pivots with their HH, HL, LH and LL classes, and the confirmed levels;
 - RSI for each of the three timeframes;
-- a strip of colored rows per timeframe for price trend, RSI trend, their agreement, volume-confirmed direction, consolidation, breach, invalidation and eligibility, so the three timeframes can be compared second by second;
-- an **Inputs** panel with every engine input at the cursor, calendar events, and the trades of a published simulator run.
+- a strip of colored rows per timeframe for price trend, RSI trend, their agreement, volume-confirmed direction, consolidation, breach and invalidation, plus one eligibility row, so the three timeframes can be compared (structure, breach, invalidation and eligibility exist for GC 2021 only);
+- an **Inputs** panel with every delivery feature, clock and structure column at the cursor;
+- calendar events, and the trades of a published simulator run, as chart layers.
 
 So the chart library (`lib/research-charts`, `TimeChart`) can serve as the dashboard's chart. Adding a pane or a strip row for a column the server already returns is a few lines in `apps/research-web/src/signals/panes.ts`.
 
@@ -17,7 +18,7 @@ What it cannot do today:
 
 | Limit | Consequence |
 | --- | --- |
-| It reads only the engine's sealed datasets | One product-year. None of the panel's 74 to 76 inputs, six products or 12.5 years |
+| It reads only the engine's sealed datasets | One product-year and a few fixture dates. None of the panel's 74 to 76 inputs, six products or 12.5 years |
 | The column catalog holds names and units | No description, no test result and no state beside an input |
 | It draws simulator ledgers only | No model forecast and no decision of a panel rule can be seen |
 | Every chart has a time axis | No distribution, no table of outcomes by condition, by year or by product |
@@ -29,13 +30,13 @@ Each step is one PR and is useful without the next. Calculations stay in Python 
 
 ### 1. Inventory page
 
-`GET /api/inventory` assembles one list from the panel manifests, the engine's declared features, the stored study summaries and the rule registry of step 5. The page shows, for every input, signal, rule and model: name, kind, layer, unit, description, the products and dates it covers, its screen results (direction and volatility at four horizons, by era and by product) and its state. A row opens the chart with that item drawn. The tables in [inventory.md](inventory.md) then shrink to a pointer.
+`GET /api/inventory` assembles one read-only list from the panel manifests, the engine's declared features and pinned study summaries. The page shows, for every input, signal, rule and model: name, kind, layer, unit, description, the products and dates it covers, its screen results (direction and volatility at four horizons, by era and by product) and its state. A row opens the chart where the explorer already draws that item; other links and the rules of step 5 are added as their sources land. The tables in [inventory.md](inventory.md) then shrink to a pointer.
 
 ### 2. The research panel in the chart
 
 Add the panel as a second source of the window route: ES, NQ, CL, GC, ZN and 6E from 2010 to 2022 at one minute and coarser. Columns are memory-mapped files, so a window is cheap to serve.
 
-- Any input chosen in the inventory becomes a pane, and its unit picks the form: an index from 0 to 100 gets RSI guides, volatility units get a line around zero, a flag or a sign becomes a strip row, and event clocks become event lines.
+- Any input chosen in the inventory becomes a pane. A unit alone does not fix the form (`clock_sin`, `range_pos_60` and `weekday` are all ratios), so each series gets declared display metadata: an index from 0 to 100 gets RSI guides, volatility units get a line around zero, a flag or a sign becomes a strip row, and an event clock is drawn as its own series beside the event lines, which show only when events happened.
 - **Timeframe ladders.** One strip pane stacks the sign of each lookback: momentum over 5, 15, 60, 240 and 1,380 minutes and 1, 5 and 20 dates, RSI above or below 50 at 1, 15 and 60 minutes, and position in the 60-, 240- and 1,380-minute range. This is the cross-section of timeframes at each minute, for six products. The signs are computed by the server from stored inputs.
 - Labels are outcomes known only afterwards. They are drawn in a separate group marked as hindsight and never beside the inputs by default.
 - Prices are each contract's own, with rolls marked, as now.
@@ -47,7 +48,7 @@ A condition builder over inputs and signals, for example "60- and 240-minute mom
 - The chart shades every matching span and keys jump to the next and previous one.
 - A card beside it reports the matches and their distinct dates, and what followed: the mean move and the share that rose at 5, 15, 60 and 240 minutes with standard errors that resample whole dates, the forward volatility, the round-trip cost on the same scale, and the same by year and by product. These are tables and small bars in HTML, so the chart library needs no new chart type.
 - **Every look at outcomes is a trial.** The server appends each condition whose outcomes were shown to `data/research/looks.jsonl` and the card shows the running count. The route serves development dates only, as the explorer does.
-- **Playground and check years (needs Paul's decision).** By default the card reads 2010 to 2018. The years 2019 to 2022 are shown by a separate action, logged as one check of that condition. A condition tuned by hand on the first span then has years it was not tuned on, without touching the confirmation period.
+- **Playground and check years (needs Paul's decision).** By default the card reads 2010 to 2018. The years 2019 to 2022 are shown by a separate action, logged as one check of that condition, with labels purged at the split. A condition tuned by hand on the first span then has years it was not tuned on, without touching the confirmation period. Those years already informed the stored screens and models, so a check there is a development comparison, not an independent one.
 
 ### 4. Rules and models on the chart
 
@@ -57,13 +58,13 @@ A study run stores a trace beside its summary: for each decision, the row, the r
 - The bracket forecast and the volatility forecast are panes, each beside what happened. Only out-of-sample forecasts are drawn: a test year's values come from the model trained on earlier years.
 - The one-position ledger gets the equity pane.
 
-Storing a trace changes `studies.py`, which changes the identity of every stored bracket run. The 64 runs behind the [robustness verdict](research-loop.md#robustness-check-of-the-nq-rule) stay on disk as its evidence and would no longer be found by a new lookup. Only runs to be viewed need a refit, about 20 minutes for a six-product fit.
+Storing a trace changes `studies.py`, which changes the identity of every study that hashes it, including screens and bracket runs. The 64 runs behind the [robustness verdict](research-loop.md#robustness-check-of-the-nq-rule) stay on disk as its evidence, named with their digests, and its failed state stands; a new lookup would not find them. Traces therefore get their own version tied to a run and its summary digest, and a run refitted to get a trace is shown as that new run. Tests cover a published failure followed by a missing or interrupted trace and a retry, with the original evidence and state unchanged.
 
 ### 5. Rule registry and combinations
 
-One module names every rule with its inputs, its side, its filters, its exit, its layer and a state of `on` or `off`. The existing rules become entries: the trend rule, the model filter, the simulator's price, RSI and volume switches, the structure vetoes and the continuous switches. The NQ lead is an entry that is `off`.
+One module names every rule with its inputs, its side, its filters, its exit, its layer and a state of `on` or `off`. The existing rules become entries: the trend rule, the model filter, the simulator's price, RSI and volume switches, the structure vetoes and the continuous switches. The failed NQ rule is an entry that is `off`.
 
-A `combine` study evaluates named combinations on identical eligible rows: all of several filters, a vote of several sides, each with and without a model filter. Every combination ever run is stored and counted. The dashboard lists them with the count and with a noise band: the best result that the same number of rules with shuffled sides would have produced. A combination is a lead only when it clears that band and its own declared screen, and it still needs a robustness check before it is frozen.
+A `combine` study evaluates named combinations within one layer on identical declared eligible rows: all of several filters, a vote of several sides, each with and without a model filter. Every combination ever run is stored and counted. The dashboard lists them with the count and with a noise band: the distribution, over many draws, of the best result that the same search over rules with shuffled sides would have produced, with shuffles that keep whole dates together. A combination is a lead only when it clears a declared quantile of that band and its own declared screen, and it still needs a robustness check before it is frozen. Missing evidence, a failed check and a new declared subject stay distinct, so a retry can finish an incomplete check without reopening a completed failure.
 
 ### 6. Three timeframes beyond GC 2021
 

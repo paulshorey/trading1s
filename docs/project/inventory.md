@@ -38,9 +38,9 @@ Each of the three timeframes publishes these twelve, on each delivery ([definiti
 | `pivot_scale_ratio` | input | Reversal threshold at the newer confirmed side over the older: above one is expansion |
 | `high_agreement`, `low_agreement` | signal | Price class times RSI class: positive agrees, negative diverges |
 | `relative_volume` | input | Window volume over the previous session's at the same scheduled offset |
-| `volume_confirmed_direction` | signal | +1 for higher highs and lows with relative volume above one, −1 for the reverse |
+| `volume_confirmed_direction` | signal | +1 for higher highs and lows, −1 for lower highs and lows, each only with relative volume above one; otherwise 0 |
 
-Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event.
+Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event (`EVENT.since`, `EVENT.until`), each with a flag for an approximate time. The [continuous comparison](continuous-comparison.md) derives five inputs from these: `fast_return`, `slow_return`, `price_trend`, `support_distance`, `rsi_change`.
 
 The decision structure adds eleven per timeframe, for the front delivery of GC 2021 ([definitions](structure-training.md#training-columns)):
 
@@ -50,17 +50,17 @@ The decision structure adds eleven per timeframe, for the front delivery of GC 2
 | `agree_rsi_fast`, `agree_rsi_middle`, `agree_rsi_slow` | signal | This timeframe's price trend against each timeframe's RSI trend |
 | `close_above_high`, `close_below_low` | signal | The current close against the last confirmed level |
 | `opposing_breach` | signal | The close is beyond the level that supports the trend |
-| `trend_invalidated` | signal | A breach has happened and both sides have not yet confirmed again |
+| `trend_invalidated` | signal | A breach has happened and both sides have not yet confirmed again. A new opposite trend starts fresh, and unknown coverage clears it ([rules](structure-training.md#training-columns)) |
 | `support_distance_atr` | input | Distance from the close to the supporting level, in ATR |
 | `rsi_change_points` | input | RSI now less RSI 60 steps earlier |
 
 Kept for audit and drawn in the explorer, but not model inputs: raw ATR, each pivot's extreme and confirmation time, and the confirmed levels.
 
-**What is known about them.** They have been tested only as fixed rules on GC 2020 to 2022, listed below, and in one [15-minute diagnostic](structure-training.md#forward-direction-at-15-minutes). No model has been fitted on them, and they have not been screened across products or years, because they exist for one product-year.
+**What is known about them.** They have been tested only as fixed rules on GC 2020 to 2022, listed below, in one [15-minute diagnostic](structure-training.md#forward-direction-at-15-minutes), and in the continuous comparison's [five-minute score ranking](continuous-comparison.md#gc-development-results), where no setting's pooled rank correlation reached 0.02. No model has been fitted on them, and they have not been screened across products or years, because they exist for one product-year.
 
 ## Panel inputs
 
-Each panel holds 74 to 76 inputs, 66 of them in all six. The two result columns are rank correlations from the stored `screen` study on the six products together, sampled every five minutes and priced at the next minute's open: with the next 60 minutes' move (`fwd_60`) and with the next 60 minutes' volatility (`lvol_60`). Bold passed the [declared screen](research-loop.md#recent-moves-reverse). A negative direction value means the input points against the next move. Inputs that are not in all six panels were not screened.
+Each panel holds 74 to 76 inputs, 66 of them in all six. The two result columns are rank correlations from the stored `screen` study on the six products together, sampled every five minutes: with the next 60 minutes' move from the next minute's open (`fwd_60`) and with the next 60 minutes' volatility (`lvol_60`). Bold passed the [declared screen](research-loop.md#recent-moves-reverse). A negative direction value means the input points against the next move. Inputs that are not in all six panels were not screened.
 
 | Input | Measures | Unit | Direction, 60 min | Volatility, 60 min | Products |
 | --- | --- | --- | ---: | ---: | --- |
@@ -168,7 +168,7 @@ Each panel holds 74 to 76 inputs, 66 of them in all six. The two result columns 
 Read the table this way:
 
 - **Volatility is forecast by many inputs.** Recent one-second volatility, the 60-minute range, the share of seconds that traded and the clock all pass strongly.
-- **Every direction input that passes is a reversal.** None passes with a trend-following sign, and the largest is about −0.03 at 60 minutes. The same screen at 5 and 15 minutes is in the stored summary.
+- **Every price, RSI, range and flow input that passes for direction is a reversal.** None passes with a trend-following sign, and the largest is about −0.03 at 60 minutes. The one positive pass, `nyse_open_until_s`, is a clock and says nothing about trend. The same screen at 5 and 15 minutes is in the stored summary.
 - **Event clocks carry volatility, not direction.** The [events study](research-loop.md#events-move-volatility-not-direction) measures each event's move directly.
 
 ### Labels
@@ -189,7 +189,7 @@ One GC contract, an entry on the next observed second, a ten-tick stop, a twenty
 | | `price_rsi` | The 10m RSI pivots show the same structure | 10,892 | −$27.69 |
 | | `price_volume` | 1m relative volume above one | 15,707 | −$27.51 |
 | | `price_rsi_volume` | Both | 7,593 | −$27.48 |
-| [Calendar](calendar-engine.md#frozen-gc-comparison-step-5), GC 2021 | calendar veto | `price_rsi_volume` with no entry in the last 300 seconds of a segment or within 300 seconds of an FOMC statement, CPI or employment report | 7,555 | −$27.43 |
+| [Calendar](calendar-engine.md#frozen-gc-comparison-step-5), GC 2021 | `price_rsi_volume_calendar` | `price_rsi_volume` with no entry in the last 300 seconds of a segment or within 300 seconds of an FOMC statement, CPI or employment report | 7,555 | −$27.43 |
 | [Structure](structure-training.md#gc-2021-results), GC 2021 | `price` | Control: 10m price trend with 1m and 1h close changes of its sign | 13,168 | −$26.83 |
 | | `no_breach` | No current breach of the supporting level | 12,962 | −$26.97 |
 | | `valid_structure` | Trend not invalidated | 12,409 | −$27.31 |
@@ -207,14 +207,14 @@ All of these lost before costs as well. Filters cut the number of trades and lef
 
 ### Panel rules, without fills
 
-Decisions every 15 minutes on six products, test years 2015 to 2022, in volatility units per decision after base cost, entered at the next open. These are the `direction`, `bracket` and `robustness` studies.
+Decisions every 15 minutes on six products, test years 2015 to 2022, in volatility units after base cost, entered at the next open. A policy's mean is over the decisions it took, which overlap. The one-position ledger holds at most one position per product at a time. These are the `direction`, `bracket` and `robustness` studies.
 
 | Rule | Definition | Result | State |
 | --- | --- | --- | --- |
-| Strong direction forecast | Take the side of a model's forecast when it is in its largest tenth | −0.040 (0.008) at 60 minutes, +0.002 (0.016) at 240 | Failed its screen |
+| Strong direction forecast | Take the side of a model's forecast when it is at least the 90th percentile of its training forecasts (10.6% to 11.0% of test decisions) | −0.040 (0.008) at 60 minutes, +0.002 (0.016) at 240 | Failed its screen |
 | Trend rule | Side of the 60-minute change when the 240-minute change agrees. Stop 1, target 2, held up to 60 or 240 minutes | −0.149 at 60 minutes, −0.075 at 240 | No edge alone. It is the base of the next rule |
 | Model-filtered trend rule, six products | The trend rule, taken only when a model's forecast of that trade exceeds its cost | +0.022 (0.009) at 60 minutes, +0.030 (0.009) at 240. One position at a time: about $13 a trade (se 6 to 7) at 60 minutes | Passed its screen. NQ supplies nearly all of it |
-| Model-filtered trend rule, NQ | The same rule read for NQ, over fifteen decision offsets | Model trained on six products: +0.034 (0.008). Trained on NQ alone: +0.009 (0.006) | [Failed its robustness check](research-loop.md#robustness-check-of-the-nq-rule). Kept as a lead that is off by default. Not a candidate for certification |
+| Model-filtered trend rule, NQ | The same rule read for NQ at 60 minutes with stops filled at the gap, over fifteen decision offsets | Model trained on six products: +0.034 (0.008). Trained on NQ alone: +0.009 (0.006) | [Failed its robustness check](research-loop.md#robustness-check-of-the-nq-rule). Not a candidate. Retrying it needs a new declared subject |
 
 Leads that have not been tested as rules: continuation after CPI in ES and NQ and after the FOMC statement in GC and 6E, and reversal at 5 and 15 minutes, where the cost is highest.
 
