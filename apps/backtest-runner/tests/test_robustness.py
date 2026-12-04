@@ -110,6 +110,19 @@ def days(net):
     ]
 
 
+def store_all(out, six, runs, lift=0.5):
+    """Store every declared run: the six-product fit loses and the fit on NQ alone gains."""
+    by_name = {p.product: p for p in six}
+    for label, names, options in runs:
+        found = fake_run(
+            options["offset"], days(-lift if label == "pooled" else lift), options["seed"]
+        )
+        for other in names:
+            found["daily"][other] = found["daily"]["NQ"]
+            found["by_product"][other] = found["by_product"]["NQ"]
+        keep(out, [by_name[n] for n in names], options, found)
+
+
 def test_the_declared_inputs_are_pinned_by_name(tmp_path, monkeypatch):
     # The real digest is of 66 names, so two test inputs are refused before any run is named.
     with pytest.raises(ValueError, match="do not share the declared inputs"):
@@ -144,14 +157,7 @@ def test_the_check_reads_only_the_declared_runs(tmp_path, monkeypatch):
     assert "research study bracket NQ --horizon 240" in str(missing.value)
 
     # The six-product fit loses and the fit on NQ alone gains.
-    for label, names, options in runs:
-        found = fake_run(
-            options["offset"], days(-0.5 if label == "pooled" else 0.5), options["seed"]
-        )
-        for other in names:
-            found["daily"][other] = found["daily"]["NQ"]
-            found["by_product"][other] = found["by_product"]["NQ"]
-        keep(tmp_path, [by_name[n] for n in names], options, found)
+    store_all(tmp_path, six, runs)
     found = robustness.check(six, out=tmp_path)
     assert found["marks"]["alone"]["passed"] and not found["marks"]["pooled"]["passed"]
     assert not found["passed"] and found["product"] == "NQ"
@@ -189,6 +195,35 @@ def test_the_check_reads_only_the_declared_runs(tmp_path, monkeypatch):
         robustness.check(six, out=tmp_path)
 
 
+def test_a_verdict_names_the_summaries_it_read(tmp_path, monkeypatch):
+    digest = hashlib.sha256("\n".join(SHARED).encode()).hexdigest()
+    monkeypatch.setattr(robustness, "INPUTS_DIGEST", digest)
+    six = fakes()
+    by_name = {p.product: p for p in six}
+    monkeypatch.setattr(robustness.research, "latest", lambda p, period, root: by_name[p])
+    runs = robustness.declared_runs(studies._inputs(six))
+    store_all(tmp_path, six, runs)
+    first = robustness.run(robustness.PRODUCTS, out=tmp_path)
+    kept = Path(first["folder"], "summary.json").read_bytes()
+    assert robustness.run(robustness.PRODUCTS, out=tmp_path) == first
+    # Runs stored again under the same IDs make a new verdict and leave the first alone.
+    store_all(tmp_path, six, runs, lift=0.6)
+    second = robustness.run(robustness.PRODUCTS, out=tmp_path)
+    assert second["folder"] != first["folder"]
+    assert Path(first["folder"], "summary.json").read_bytes() == kept
+    # A summary replaced while the check reads it is refused.
+    stored = studies.stored
+
+    def replaced(name, panels, out, **options):
+        found = stored(name, panels, out, **options)
+        keep(out, panels, options, found | dict(changed=True))
+        return found
+
+    monkeypatch.setattr(studies, "stored", replaced)
+    with pytest.raises(ValueError, match="pooled run changed while it was read"):
+        robustness.check(six, out=tmp_path)
+
+
 def test_a_change_to_the_check_keeps_the_stored_runs(tmp_path, monkeypatch):
     six = fakes()
     bracket = studies._identity("bracket", six, dict(horizon=60))
@@ -206,6 +241,7 @@ def test_a_change_to_the_check_keeps_the_stored_runs(tmp_path, monkeypatch):
         (["bracket", "NQ", "--offset", "-75"], "--offset from 0 to 14"),
         (["bracket", "NQ", "--offset", "15"], "--offset from 0 to 14"),
         (["robustness", "NQ", "--horizon", "240"], "takes no study options"),
+        (["robustness", "NQ", "--archive", "/somewhere"], "takes no study options"),
     ],
 )
 def test_the_cli_refuses_options_outside_the_declaration(words, error, monkeypatch, capsys):

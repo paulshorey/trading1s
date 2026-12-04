@@ -238,7 +238,7 @@ In the code, a standard error below a billionth of the mean counts as zero: it i
 
 A pass would not undo the choice of NQ from six products on the same data. It would say the result is not an accident of the sampled minutes, of one fit or of one year. A failure ends this lead before it costs a certification or a confirmation read.
 
-**Result (December 4, 2026): the check fails.** The six-product fit holds all four marks. The fit on NQ alone holds the two offset marks and fails the other two: its mean is 1.5 standard errors above zero, and five of the eight years are positive where six were needed. Both fits had to pass. The summary is `robustness-31cd6efe9314`, scored from 64 stored bracket runs. It names each run's summary folder and the SHA-256 of that file, so a run stored again under the same ID shows as a change.
+**Result (December 4, 2026): the check fails.** The six-product fit holds all four marks. The fit on NQ alone holds the two offset marks and fails the other two: its mean is 1.5 standard errors above zero, and five of the eight years are positive where six were needed. Both fits had to pass. The summary is `robustness-50313b7f4ed8`, scored from 64 stored bracket runs. It names each run's summary folder and the SHA-256 of that file. Those digests are part of its ID, so runs stored again under the same IDs make a new verdict.
 
 | Fit | Decisions | Mean net (se) | Offsets above zero | Ledgers above zero | Years above zero | Without 2021, the best year | Ledger a trade | Marks |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |

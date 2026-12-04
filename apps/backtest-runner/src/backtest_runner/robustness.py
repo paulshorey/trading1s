@@ -171,25 +171,29 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
     labelled, missing, evidence = {}, [], []
     for label, names, options in declared_runs(inputs):
         fit = [by_name[n] for n in names]
+        study_id = studies._study_id(studies._identity("bracket", fit, options))
+        path = Path(out) / f"bracket-{study_id[:12]}" / "summary.json"
+        before = path.read_bytes() if path.exists() else None
         found = studies.stored("bracket", fit, out, **options)
         if found is None:
             missing.append(_command(names, options, root, out))
             continue
+        # The digest names the exact summary scored: one replaced while it was read is
+        # refused, and one stored again later under the same ID shows as a change.
+        if before is None or path.read_bytes() != before:
+            raise ValueError(f"A stored {label} run changed while it was read")
         if tuple(f["test_year"] for f in found["folds"]) != YEARS:
             raise ValueError(f"A stored {label} run does not hold the test years 2015 to 2022")
         if found["inputs"] != inputs:
             raise ValueError(f"A stored {label} run did not use the declared inputs")
         labelled.setdefault(label, []).append(found)
-        # Name the exact summary read, so a later rerun at the same ID shows as a change.
-        study_id = studies._study_id(studies._identity("bracket", fit, options))
-        path = Path(out) / f"bracket-{study_id[:12]}" / "summary.json"
         evidence.append(
             dict(
                 label=label,
                 offset=options["offset"],
                 seed=options["seed"],
                 summary=path.parent.name,
-                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+                sha256=hashlib.sha256(before).hexdigest(),
             )
         )
     if missing:
@@ -226,7 +230,10 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
 
 
 def run(products, root=research.PANELS, out=studies.STUDIES):
-    """Score the stored runs on the latest development panels and store the verdict."""
+    """Score the stored runs on the latest development panels and store the verdict. The
+    summaries it read are part of its identity, so a verdict from other runs never
+    replaces this one."""
     panels = [research.latest(p, "development", root) for p in products]
+    found = check(panels, root, out)
     identity = studies._identity("robustness", panels, {}, also=(__file__,))
-    return studies._keep(identity, check(panels, root, out), out)
+    return studies._keep(identity | dict(evidence=found["evidence"]), found, out)

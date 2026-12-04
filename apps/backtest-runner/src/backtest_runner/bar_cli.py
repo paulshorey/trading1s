@@ -274,7 +274,7 @@ def main() -> None:
             if args.name == "robustness":
                 from . import robustness
 
-                if options:
+                if options or args.archive:
                     raise ValueError(
                         "The robustness study takes no study options: its runs are declared"
                     )
