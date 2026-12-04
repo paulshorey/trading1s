@@ -269,7 +269,9 @@ def test_a_retry_repeats_the_requested_products_skipped_ones_too(tmp_path):
     again = panel_find.outcomes(charts, ["ES", "NQ"], where, looks=looks, read="page-read-1")
     assert again["look"] == card["look"]
     # Another scope, or a rebuilt NQ that still lacks the input, is another card.
-    with pytest.raises(ValueError, match="another card"):
+    from backtest_runner.json_server import Conflict
+
+    with pytest.raises(Conflict, match="another card"):  # answered with 409
         panel_find.outcomes(charts, ["ES"], where, looks=looks, read="page-read-1")
     manifest = tmp_path / "panel" / "NQ-development-testNQ" / "manifest.json"
     stamp = manifest.stat().st_mtime_ns + 10**9
@@ -301,6 +303,17 @@ def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
         )
         with urllib.request.urlopen(sent) as answer:
             assert json.load(answer)["look"]["number"] == 1
+        # A read ID reused for another card is a conflict, which the page answers with a
+        # new read; other refusals keep the ID.
+        header = {bar_cli.WRITE_HEADER: "research-web"}
+        first = urllib.request.Request(url + "&read=page-read-9", method="POST", headers=header)
+        urllib.request.urlopen(first).close()
+        clash = urllib.request.Request(
+            url + "&read=page-read-9&span=check", method="POST", headers=header
+        )
+        with pytest.raises(urllib.error.HTTPError) as conflict:
+            urllib.request.urlopen(clash)
+        assert conflict.value.code == 409
     finally:
         server.shutdown()
         server.server_close()

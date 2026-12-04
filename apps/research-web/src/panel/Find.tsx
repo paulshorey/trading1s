@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { ApiError } from "@/api";
 import { Panel as Sheet } from "@/signals/panels";
 import {
@@ -190,14 +190,43 @@ function Card({ card }: { card: OutcomeCard }) {
   );
 }
 
+/** Outcome reads, kept above the sheet and the product's workspace, so closing the sheet
+ * or switching products loses neither a read's ID nor a card that arrives later. */
+export type Reads = {
+  /** Read IDs by request, until the card arrives: a retry after a lost answer reuses one. */
+  unanswered: Map<string, string>;
+  /** The last card delivered for each product. */
+  cards: Map<string, OutcomeCard>;
+  /** True while a read is in flight: one read at a time, so cards cannot cross. */
+  pending: boolean;
+  listeners: Set<() => void>;
+};
+
+export const newReads = (): Reads => ({
+  unanswered: new Map(),
+  cards: new Map(),
+  pending: false,
+  listeners: new Set(),
+});
+
+const changed = (reads: Reads) => reads.listeners.forEach((f) => f());
+
+function useReads(reads: Reads) {
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    reads.listeners.add(redraw);
+    return () => {
+      reads.listeners.delete(redraw);
+    };
+  }, [reads]);
+}
+
 export function FindSheet({
   timeline,
   product,
   products,
   where,
-  unanswered,
-  card,
-  onCard,
+  reads,
   onApply,
   onClose,
 }: {
@@ -206,11 +235,7 @@ export function FindSheet({
   product: string;
   products: string[];
   where: string;
-  /** Read IDs by request, kept by the workspace until the card arrives. */
-  unanswered: Map<string, string>;
-  /** The last card, held by the workspace so one that arrives after closing is kept. */
-  card?: OutcomeCard;
-  onCard(card: OutcomeCard): void;
+  reads: Reads;
   onApply(where: string): void;
   onClose(): void;
 }) {
@@ -220,7 +245,9 @@ export function FindSheet({
   });
   const [scope, setScope] = useState<"one" | "all">("one");
   const [entry, setEntry] = useState<"next_open" | "close">("next_open");
-  const [busy, setBusy] = useState(false);
+  useReads(reads);
+  const busy = reads.pending;
+  const card = reads.cards.get(product);
   const [error, setError] = useState<string>();
   const [checking, setChecking] = useState(false);
   const known = new Set(timeline.features.map(([name]) => name));
@@ -238,7 +265,9 @@ export function FindSheet({
     setClauses(clauses.map((c, j) => (i === j ? { ...c, ...patch } : c)));
 
   const read = (span: "play" | "check") => {
-    setBusy(true);
+    if (reads.pending) return;
+    reads.pending = true;
+    changed(reads);
     setError(undefined);
     // The chart shades the condition the card describes.
     if (text !== where) onApply(text);
@@ -252,6 +281,7 @@ export function FindSheet({
     ]);
     // A read keeps its ID until its card arrives, so a retry after a lost answer, even
     // from a reopened sheet, is the look the server may already have logged.
+    const { unanswered } = reads;
     const id =
       unanswered.get(request) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
@@ -260,17 +290,24 @@ export function FindSheet({
       .outcomes(chosen, text, span, entry, timeline.revision, id)
       .then((next) => {
         if (unanswered.get(request) === id) unanswered.delete(request);
-        onCard(next);
+        reads.cards.set(chosen[0], next);
         setChecking(false);
       })
       .catch((e: Error) => {
-        // An answered refusal logged nothing, so the next read gets a new ID; a lost
-        // answer keeps it.
-        if (e instanceof ApiError && unanswered.get(request) === id)
+        // Only a conflict, an ID already logged for another card, needs a new read. Any
+        // other failure may have followed a logged look, so the ID is kept.
+        if (
+          e instanceof ApiError &&
+          e.status === 409 &&
+          unanswered.get(request) === id
+        )
           unanswered.delete(request);
         setError(e.message);
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        reads.pending = false;
+        changed(reads);
+      });
   };
 
   return (

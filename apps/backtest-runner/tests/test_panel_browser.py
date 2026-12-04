@@ -48,6 +48,7 @@ def test_find_where_in_the_browser(tmp_path, monkeypatch):
     if not node or not pnpm or not (WEB / "node_modules" / "playwright-core").exists():
         pytest.skip("Node, pnpm or the research-web dependencies are not installed")
     outcome_panel(tmp_path / "panel")
+    outcome_panel(tmp_path / "panel", "NQ")  # to switch products while a card is pending
     charts = PanelCharts(tmp_path / "panel")
     monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
     api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
@@ -81,8 +82,8 @@ def test_find_where_in_the_browser(tmp_path, monkeypatch):
         pytest.skip(run.stderr.strip())
     assert run.returncode == 0, run.stdout + run.stderr
     logged = [json.loads(line) for line in (tmp_path / "looks.jsonl").read_text().splitlines()]
-    # The lost check, retried from a reopened sheet, is one entry; the card that arrived
-    # after the sheet closed is the third.
+    # The lost check, retried from a reopened sheet through a server error, is one entry;
+    # the card that arrived after the sheet closed and the product changed is the third.
     assert [(r["condition"], r["span"]) for r in logged] == [
         ("mom_60 < 0", "play"),
         ("mom_60 < 0", "check"),

@@ -23,9 +23,8 @@ import {
   type PanelPivots,
   type PanelTimeline,
   type PanelWindow,
-  type OutcomeCard,
 } from "@/panel/data";
-import { conditionNames, FindSheet } from "@/panel/Find";
+import { conditionNames, FindSheet, newReads, type Reads } from "@/panel/Find";
 import { unitName } from "@/units";
 import "@/signals/signals.css";
 import "@/panel/panel.css";
@@ -242,12 +241,15 @@ function Workspace({
   products,
   onProduct,
   timeline,
+  reads,
   onStale,
 }: {
   product: string;
   products: string[];
   onProduct(product: string): void;
   timeline: PanelTimeline;
+  /** Outcome reads and cards, kept above the workspace. */
+  reads: Reads;
   /** The server answered from a newer panel than this timeline describes. */
   onStale(): void;
 }) {
@@ -274,11 +276,6 @@ function Workspace({
    * an answer to an older one is dropped. */
   const jumps = useRef(0);
   const pending = useRef(false);
-  /** Outcome reads sent without a card back yet, by request: they outlive the sheet. */
-  const unanswered = useRef(new Map<string, string>());
-  /** The last outcome card, kept here so a card that arrives after the sheet closed is
-   * shown when it reopens. */
-  const [card, setCard] = useState<OutcomeCard>();
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -971,9 +968,7 @@ function Workspace({
           product={product}
           products={products}
           where={settings.where}
-          unanswered={unanswered.current}
-          card={card}
-          onCard={setCard}
+          reads={reads}
           onApply={applyWhere}
           onClose={() => setFinder(false)}
         />
@@ -990,6 +985,8 @@ function PanelExplorer() {
   // Counts panel rebuilds seen and addresses followed, so each starts from a fresh view.
   const [rebuilt, setRebuilt] = useState(0);
   const [visit, setVisit] = useState(0);
+  // Outcome reads outlive a product's workspace, so a late card is not lost.
+  const reads = useRef(newReads()).current;
   // The stale chart goes at once: the wait and any failure are shown in its place.
   const reload = useCallback(() => {
     setTimeline(undefined);
@@ -1044,6 +1041,7 @@ function PanelExplorer() {
         products={products}
         onProduct={setChoice}
         timeline={timeline}
+        reads={reads}
         onStale={reload}
       />
     );

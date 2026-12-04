@@ -24,6 +24,7 @@ import numpy as np
 from strategy_core import conditions
 
 from . import panel as research
+from .json_server import Conflict
 
 EVERY = 5
 SPLIT = 20190101  # first clearing date of the check years
@@ -238,7 +239,7 @@ def log_look(path, record):
     if retried is not None:
         first = earlier[retried]
         if _identity(first) != _identity(record):
-            raise ValueError("That read ID belongs to another card: read the outcomes again")
+            raise Conflict("That read ID belongs to another card: read the outcomes again")
         return _counts(earlier[:retried], first)
     return _counts(earlier, record)
 

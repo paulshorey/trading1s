@@ -24,14 +24,15 @@ try {
     failures.push(`page error: ${error.message}`),
   );
   page.on("console", (message) => {
-    if (aborting && message.text().includes("net::ERR_FAILED")) return;
+    if (aborting && /net::ERR_FAILED|status of 500/.test(message.text()))
+      return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
   const shaded = page.waitForResponse(
     (r) => r.url().includes("/api/panel/window") && r.url().includes("where="),
   );
   // Start with an outcome label chosen: shading must withhold it.
-  await page.goto(`${base}/panel/#c=mom_60&o=fwd_60`);
+  await page.goto(`${base}/panel/#p=ES&c=mom_60&o=fwd_60`);
   await page.getByRole("button", { name: "Find where" }).click();
   const sheet = page.getByRole("complementary", { name: "Find where" });
   await sheet.getByLabel("Input of clause 1").selectOption("mom_60");
@@ -213,21 +214,33 @@ try {
   // A check the server logs but whose answer is lost, retried from a reopened sheet,
   // is still one look.
   aborting = true;
+  let attempt = 0;
   await page.route("**/api/panel/outcomes*", async (route) => {
-    await route.fetch();
-    await route.abort();
+    attempt += 1;
+    if (attempt === 1) {
+      await route.fetch(); // logged, then the answer is lost
+      await route.abort();
+    } else if (attempt === 2) {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Research API failed" }),
+      });
+    } else await route.continue();
   });
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await sheet.locator(".error").waitFor({ timeout: 20000 });
-  await page.unroute("**/api/panel/outcomes*");
-  aborting = false;
   await page.keyboard.press("Escape");
   await page.keyboard.press("w");
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.getByText("Research API failed").waitFor({ timeout: 20000 });
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
+  await page.unroute("**/api/panel/outcomes*");
+  aborting = false;
   await card.getByText(/Look 2 in the log/).waitFor();
   await card.getByText(/2 looks, 1 check\./).waitFor();
 
@@ -243,9 +256,23 @@ try {
   );
   await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
   await page.keyboard.press("Escape");
+  // On another product, the pending read still allows no second one.
+  const product = page.getByLabel("Product");
+  await product.selectOption("NQ");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur(); // keys typed into a focused select would pick a product
+  await page.keyboard.press("w");
+  if (
+    !(await sheet.getByRole("button", { name: "Show 2010–2018" }).isDisabled())
+  )
+    failures.push("a second read was allowed while one was pending");
+  await page.keyboard.press("Escape");
   releaseCard();
   await cardAnswered;
   await page.unroute("**/api/panel/outcomes*");
+  await product.selectOption("ES");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur(); // keys typed into a focused select would pick a product
   await page.keyboard.press("w");
   await card.getByText(/Look 3 in the log/).waitFor();
   await card.getByText(/3 looks, 1 check\./).waitFor();
