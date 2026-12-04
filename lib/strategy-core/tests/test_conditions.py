@@ -26,6 +26,13 @@ def test_a_condition_is_parsed_into_clauses_and_written_back_in_one_form():
             conditions.parse(bad)
 
 
+def test_a_condition_key_ignores_the_order_and_repeats_of_its_clauses():
+    one = conditions.parse("mom_60 > 0; rsi_15 < 40")
+    other = conditions.parse("rsi_15<40; mom_60>0; mom_60 > 0")
+    assert conditions.key(one) == conditions.key(other) == "mom_60 > 0; rsi_15 < 40"
+    assert conditions.key(one) != conditions.key(conditions.parse("mom_60 > 0; rsi_15 < 41"))
+
+
 def test_a_missing_input_is_outside_the_condition_neither_a_match_nor_a_miss():
     columns = dict(
         a=np.array([1.0, 2.0, np.nan, 4.0, 5.0]), b=np.array([0.0, 1.0, 1.0, np.nan, 1.0])

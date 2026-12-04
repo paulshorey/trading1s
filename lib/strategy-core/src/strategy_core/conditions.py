@@ -61,6 +61,12 @@ def text(clauses):
     return "; ".join(f"{name} {operator} {number(value)}" for name, operator, value in clauses)
 
 
+def key(clauses):
+    """An identity of a condition that ignores the order of its clauses and repeats, so
+    clauses entered in another order count as the same condition."""
+    return text(sorted(set(clauses)))
+
+
 def names(clauses):
     return list(dict.fromkeys(name for name, _, _ in clauses))
 

@@ -77,6 +77,12 @@ function Rows({
           </th>
           <th title="Share of moves of less than half a tick">flat</th>
           <th title="Round-trip cost in the same volatility units">cost</th>
+          <th title="Forward volatility: the mean log of realized volatility over the horizon to the decision's volatility scale">
+            fwd vol
+          </th>
+          <th title="The same for every decision where the condition was defined">
+            all
+          </th>
         </tr>
       </thead>
       <tbody>
@@ -92,6 +98,8 @@ function Rows({
             <td>{share(base.up)}</td>
             <td>{share(match.flat)}</td>
             <td>{num(match.cost).replace("+", "")}</td>
+            <td>{num(match.volatility)}</td>
+            <td>{num(base.volatility)}</td>
           </tr>
         ))}
       </tbody>
@@ -104,6 +112,10 @@ function Card({ card }: { card: OutcomeCard }) {
     .map(Number)
     .sort((a, b) => a - b);
   const skipped = Object.entries(card.skipped);
+  // Every horizon's breakdown came with the card, so choosing one is not another look.
+  const [detail, setDetail] = useState(String(card.detail));
+  const years = card.by_year[detail] ?? [];
+  const byProduct = card.by_product[detail] ?? [];
   return (
     <section className="outcome-card" aria-label="What followed">
       <h3>
@@ -133,25 +145,36 @@ function Card({ card }: { card: OutcomeCard }) {
           pair: card.horizons[String(h)],
         }))}
       />
-      <h3>By year · {card.detail} min</h3>
+      <div className="actions">
+        <h3>By year and product</h3>
+        <span className="spacer" />
+        <select
+          aria-label="Breakdown horizon"
+          value={detail}
+          onChange={(e) => setDetail(e.target.value)}
+        >
+          {horizons.map((h) => (
+            <option key={h} value={String(h)}>
+              {h} min
+            </option>
+          ))}
+        </select>
+      </div>
       <Rows
-        rows={card.by_year.map(({ year, ...pair }) => ({
+        rows={years.map(({ year, ...pair }) => ({
           key: String(year),
           label: String(year),
           pair,
         }))}
       />
-      {card.by_product.length > 1 && (
-        <>
-          <h3>By product · {card.detail} min</h3>
-          <Rows
-            rows={card.by_product.map(({ product, ...pair }) => ({
-              key: product,
-              label: product,
-              pair,
-            }))}
-          />
-        </>
+      {byProduct.length > 1 && (
+        <Rows
+          rows={byProduct.map(({ product, ...pair }) => ({
+            key: product,
+            label: product,
+            pair,
+          }))}
+        />
       )}
       <p className="hint look">
         Look {card.look.number} in the log. This condition:{" "}
@@ -357,7 +380,7 @@ export function FindSheet({
       )}
       {busy && <p className="hint">Reading…</p>}
       {error && <p className="hint error">{error}</p>}
-      {card && <Card card={card} />}
+      {card && <Card key={card.look.number} card={card} />}
     </Sheet>
   );
 }

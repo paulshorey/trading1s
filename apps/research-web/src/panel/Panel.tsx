@@ -618,10 +618,15 @@ function Workspace({
     ],
   );
 
-  const go = useCallback(
-    (view: View, animate = true) => chart.current?.setView(view, animate),
-    [],
-  );
+  // A newer navigation command cancels a pending jump at once, before its animation
+  // reports a move of the view.
+  const go = useCallback((view: View, animate = true) => {
+    if (pending.current) {
+      jumps.current++;
+      pending.current = false;
+    }
+    chart.current?.setView(view, animate);
+  }, []);
   const current = () => chart.current?.getView() ?? { u0: 0, u1: axis.total };
   const shift = (fraction: number) => {
     const view = current();
@@ -686,7 +691,7 @@ function Workspace({
         setFound(
           `${format(next.at, "full")} · held ${next.length} scheduled min · ${next.runs!.toLocaleString()} stretches in all`,
         );
-        go({ u0: u - half, u1: u + half });
+        chart.current?.setView({ u0: u - half, u1: u + half }, true);
       })
       .catch((e: Error) => {
         if (ticket !== jumps.current) return;

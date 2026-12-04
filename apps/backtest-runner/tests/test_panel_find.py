@@ -124,18 +124,39 @@ def test_outcomes_read_the_play_years_purged_at_the_split_and_are_logged(tmp_pat
         both = card["horizons"][str(h)]["base"]
         assert both["rows"] == rows_2018 - 1 - purged
         assert match["cost"] == pytest.approx((2 + 5 / 12.5) / (4 * np.sqrt(h)))
-    assert [y["year"] for y in card["by_year"]] == [2018]
-    assert card["by_product"][0]["product"] == "ES"
+        assert match["volatility"] == pytest.approx(0.1)
+        # Every horizon is broken down by year and by product within the one look.
+        (year,) = card["by_year"][str(h)]
+        assert year["year"] == 2018 and year["base"]["rows"] == rows_2018 - 1 - purged
+        assert [p["product"] for p in card["by_product"][str(h)]] == ["ES"]
+    assert card["detail"] == 60
     assert card["look"] == dict(number=1, condition_looks=1, condition_checks=0)
     # The check years are a separate action, counted as a check of the condition.
     check = panel_find.outcomes(charts, ["ES"], "mom_60>0", span="check", looks=looks)
-    assert check["years"] == "2019 to 2022" and [y["year"] for y in check["by_year"]] == [2019]
+    assert check["years"] == "2019 to 2022" and [y["year"] for y in check["by_year"]["60"]] == [
+        2019
+    ]
     assert check["decisions"] == 2 * MINUTES // 5
     assert check["look"] == dict(number=2, condition_looks=2, condition_checks=1)
     logged = [json.loads(line) for line in looks.read_text().splitlines()]
     assert [r["span"] for r in logged] == ["play", "check"]
     assert logged[0]["condition"] == "mom_60 > 0" and logged[0]["panels"] == {"ES": "testES"}
     assert panel_find.outcomes(charts, ["ES"], "rsi_15 < 50", looks=looks)["look"]["number"] == 3
+
+
+def test_clauses_in_another_order_count_as_the_same_condition(tmp_path):
+    outcome_panel(tmp_path / "panel")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    first = panel_find.outcomes(charts, ["ES"], "mom_60 > 0; rsi_15 < 55", "check", looks=looks)
+    again = panel_find.outcomes(charts, ["ES"], "rsi_15 < 55; mom_60 > 0", "check", looks=looks)
+    assert first["look"] == dict(number=1, condition_looks=1, condition_checks=1)
+    assert again["look"] == dict(number=2, condition_looks=2, condition_checks=2)
+    # Each card keeps the order it was entered in.
+    assert again["condition"] == "rsi_15 < 55; mom_60 > 0"
+    assert len(looks.read_text().splitlines()) == 2
+    other = panel_find.outcomes(charts, ["ES"], "rsi_15 < 55", "check", looks=looks)
+    assert other["look"] == dict(number=3, condition_looks=1, condition_checks=1)
 
 
 def test_outcomes_skip_a_product_without_an_input_and_refuse_bad_choices(tmp_path):
@@ -146,7 +167,7 @@ def test_outcomes_skip_a_product_without_an_input_and_refuse_bad_choices(tmp_pat
     card = panel_find.outcomes(charts, ["ES", "NQ"], "peer_nq_mom_5 > 0", looks=looks)
     assert card["products"] == ["ES"] and card["skipped"] == {"NQ": ["peer_nq_mom_5"]}
     both = panel_find.outcomes(charts, ["ES", "NQ"], "mom_60 > 0", looks=looks)
-    assert [p["product"] for p in both["by_product"]] == ["ES", "NQ"]
+    assert [p["product"] for p in both["by_product"]["15"]] == ["ES", "NQ"]
     assert both["horizons"]["60"]["match"]["dates"] == 3  # dates shared by products
     for kwargs, message in (
         (dict(span="holdout"), "play years or the check years"),

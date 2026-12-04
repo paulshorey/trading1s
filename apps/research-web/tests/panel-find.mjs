@@ -47,6 +47,8 @@ try {
   // Step from the start of the timeline: next, next, then back to the first.
   await page.keyboard.press("Escape");
   await page.keyboard.press("a");
+  await page.waitForTimeout(600);
+  const whole = new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a");
   const status = page.getByRole("status");
   const step = async (name) => {
     const before = await status.innerText();
@@ -75,7 +77,8 @@ try {
       `the view did not follow the stretches: ${first.a} ${second.a} ${back.a}`,
     );
 
-  // A jump answered after the view moved is dropped.
+  // A jump answered after a newer command, even while that command still animates, is
+  // dropped: the view settles on the full range.
   const start = () =>
     new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a");
   let release;
@@ -90,13 +93,12 @@ try {
   await page.getByRole("button", { name: "Next stretch" }).click();
   await page.waitForTimeout(200);
   await page.keyboard.press("a");
-  await page.waitForTimeout(800);
-  const moved = start();
-  release();
+  release(); // answered within the 220 ms animation of the full range
   await answered;
   await page.waitForTimeout(800);
-  if (moved === back.a || start() !== moved)
-    failures.push(`a late jump moved the view: ${back.a} ${moved} ${start()}`);
+  const moved = start();
+  if (moved === back.a || moved !== whole)
+    failures.push(`a late jump moved the view: ${back.a} ${whole} ${moved}`);
   await page.unroute("**/api/panel/find*");
 
   // The address alone restores the condition and range, without stored settings.
@@ -118,6 +120,16 @@ try {
   await card
     .getByText("What followed · 2010 to 2018")
     .waitFor({ timeout: 20000 });
+  await card.getByText(/Look 1 in the log/).waitFor();
+  // Choosing another breakdown horizon reads the same card: no new look.
+  const row2018 = () => card.getByRole("row", { name: /^2018/ }).innerText();
+  const at60 = await row2018();
+  await card.getByLabel("Breakdown horizon").selectOption("15");
+  const at15 = await row2018();
+  if (at15 === at60)
+    failures.push(`the 15-minute breakdown repeats the 60-minute one: ${at15}`);
+  if (!(await card.getByText("fwd vol").count()))
+    failures.push("the card lacks forward volatility");
   await card.getByText(/Look 1 in the log/).waitFor();
 
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();

@@ -91,6 +91,7 @@ export type OutcomeStats = {
   up_se?: number | null;
   flat?: number | null;
   cost?: number | null;
+  /** Mean log of realized volatility over the horizon to the decision's volatility scale. */
   volatility?: number | null;
 };
 
@@ -108,9 +109,10 @@ export type OutcomeCard = {
   matches: number;
   dates: number;
   horizons: Record<string, OutcomePair>;
+  /** The horizon first broken down; `by_year` and `by_product` hold every horizon. */
   detail: number;
-  by_year: (OutcomePair & { year: number })[];
-  by_product: (OutcomePair & { product: string })[];
+  by_year: Record<string, (OutcomePair & { year: number })[]>;
+  by_product: Record<string, (OutcomePair & { product: string })[]>;
   look: { number: number; condition_looks: number; condition_checks: number };
   note: string;
 };

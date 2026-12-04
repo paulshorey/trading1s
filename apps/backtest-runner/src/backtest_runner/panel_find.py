@@ -30,7 +30,7 @@ SPANS = {
     "play": dict(years="2010 to 2018", first=0, last=SPLIT - 1),
     "check": dict(years="2019 to 2022", first=SPLIT, last=99991231),
 }
-DETAIL = 60  # the horizon broken down by year and by product
+DETAIL = 60  # the horizon the card first breaks down by year and by product
 ENTRIES = ("next_open", "close")
 
 
@@ -140,22 +140,25 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
     horizons = {
         str(h): dict(match=card(h, match), base=card(h, defined)) for h in research.HORIZONS
     }
-    by_year = [
-        dict(
-            year=int(y),
-            match=card(DETAIL, match & (year == y)),
-            base=card(DETAIL, defined & (year == y)),
-        )
-        for y in np.unique(year[defined])
-    ]
-    by_product = [
-        dict(
-            product=p,
-            match=card(DETAIL, match & (owner == p)),
-            base=card(DETAIL, defined & (owner == p)),
-        )
-        for p in parts
-    ]
+    # Every horizon is broken down by year and by product within the same look.
+    by_year = {
+        str(h): [
+            dict(
+                year=int(y), match=card(h, match & (year == y)), base=card(h, defined & (year == y))
+            )
+            for y in np.unique(year[defined])
+        ]
+        for h in research.HORIZONS
+    }
+    by_product = {
+        str(h): [
+            dict(
+                product=p, match=card(h, match & (owner == p)), base=card(h, defined & (owner == p))
+            )
+            for p in parts
+        ]
+        for h in research.HORIZONS
+    }
     record = dict(
         at=datetime.now(UTC).isoformat(timespec="seconds"),
         condition=text,
@@ -182,7 +185,11 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
         detail=DETAIL,
         by_year=by_year,
         by_product=by_product,
-        note="Exploration without fills. Moves and cost are in the horizon's volatility units.",
+        note=(
+            "Exploration without fills. Moves and cost are in the horizon's volatility units;"
+            " forward volatility is the log of realized volatility over the horizon to the"
+            " decision's volatility scale."
+        ),
     )
     # A card that cannot be sent is not shown, so it must not count as a look.
     json.dumps(card, allow_nan=False)
@@ -192,7 +199,7 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
 
 def log_look(path, record):
     """Append one look and return the running counts: all looks, and this condition's
-    looks and checks."""
+    looks and checks. A condition is the same in any order of its clauses."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as handle:
@@ -204,7 +211,12 @@ def log_look(path, record):
             handle.flush()
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
-    same = [r for r in earlier if r.get("condition") == record["condition"]]
+
+    def same_as(condition):
+        return conditions.key(conditions.parse(condition))
+
+    this = same_as(record["condition"])
+    same = [r for r in earlier if r.get("condition") and same_as(r["condition"]) == this]
     return dict(
         number=len(earlier) + 1,
         condition_looks=len(same) + 1,
