@@ -362,10 +362,18 @@ def main() -> None:
             ]
             research.add_peers([b["folder"] for b in built])
             # `latest` serves the newest manifest. A panel already published under the
-            # requested identity is returned unchanged, so mark each one now: the panels
-            # this command reports are the ones the next study and the explorer read.
-            for b in built:
-                os.utime(Path(b["folder"]) / "manifest.json")
+            # requested identity is returned unchanged, so mark the reported ones now, all
+            # under the publishing lock so a concurrent command cannot leave a mix: the
+            # panels this command reports are the ones the next study and the explorer read.
+            # One that is already the latest is left alone, so an open explorer keeps it.
+            with research._publishing(root):
+                for b in built:
+                    folder = Path(b["folder"])
+                    if (
+                        research.latest(b["product"], args.period, root).folder.resolve()
+                        != folder.resolve()
+                    ):
+                        os.utime(folder / "manifest.json")
             shown = ("product", "folder", "panel_id", "rows", "clearing_dates", "rolls")
             print(json.dumps([{k: b[k] for k in shown} for b in built], indent=2))
             return

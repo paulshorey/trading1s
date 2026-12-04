@@ -486,7 +486,9 @@ function Workspace({
   const overflow = pivots !== null && pivots.pivots === null;
   const viewStart =
     overflow && plan ? Math.floor(axis.toT(plan.u0)) : undefined;
-  const viewEnd = overflow && plan ? Math.ceil(axis.toT(plan.u1)) : undefined;
+  // Rounded down, as the drawn cutoff is: a confirmation in the second after the edge
+  // must not count toward the limit.
+  const viewEnd = overflow && plan ? Math.floor(axis.toT(plan.u1)) : undefined;
   useEffect(() => {
     setViewPivots(null);
     if (viewStart === undefined || viewEnd === undefined || !pivotFrame) return;

@@ -503,3 +503,7 @@ def test_the_panel_command_leaves_the_panels_it_reports_as_the_latest(tmp_path, 
     monkeypatch.setattr(sys, "argv", ["research", "panel", "ES", "--out", str(tmp_path)])
     bar_cli.main()
     assert panel.latest("ES", root=tmp_path).manifest["panel_id"] == "full"
+    # Asked again, the panel is already the latest and is left as an open reader knows it.
+    stamp = (tmp_path / "ES-development-full" / "manifest.json").stat().st_mtime_ns
+    bar_cli.main()
+    assert (tmp_path / "ES-development-full" / "manifest.json").stat().st_mtime_ns == stamp
