@@ -77,6 +77,15 @@ dd {
 .toolbar .spacer {
   flex: 1;
 }
+.toolbar a.link {
+  padding: 0 8px;
+  color: var(--muted);
+  text-decoration: none;
+  line-height: 26px;
+}
+.toolbar a.link:hover {
+  color: inherit;
+}
 .brand {
   font-weight: 700;
   letter-spacing: 1px;

@@ -44,6 +44,17 @@ export function dayLabel(day: string, previous?: string) {
     : text;
 }
 
+/** Enough decimals to write a price on the tick grid exactly (ZN trades in 64ths). */
+export function tickDigits(tick: number) {
+  let digits = 0;
+  while (
+    digits < 6 &&
+    Math.abs(tick * 10 ** digits - Math.round(tick * 10 ** digits)) > 1e-9
+  )
+    digits++;
+  return digits;
+}
+
 export function fixed(value: number | null | undefined, digits = 2) {
   return value == null ? "—" : value.toFixed(digits);
 }

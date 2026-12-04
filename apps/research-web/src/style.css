@@ -630,3 +630,7 @@ table.clickable tbody tr.active {
 .table-wrap {
   overflow-x: auto;
 }
+header nav {
+  display: flex;
+  gap: 22px;
+}
