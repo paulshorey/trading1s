@@ -106,6 +106,10 @@ def test_a_window_reports_the_share_of_each_bucket_where_the_condition_held(tmp_
     ]
     assert found["condition"] == "mom_60 > 0"
     assert "match" not in charts.window("ES", ends[0] - 60, ends[59], 900)
+    # Outcomes beside a condition would be an unlogged look.
+    with pytest.raises(ValueError, match="What followed"):
+        charts.window("ES", ends[0] - 60, ends[59], 900, labels=["fwd_60"], where="mom_60 > 0")
+    assert charts.window("ES", ends[0] - 60, ends[59], 900, labels=["fwd_60"])["labels"]
 
 
 def test_outcomes_read_the_play_years_purged_at_the_split_and_are_logged(tmp_path):
@@ -248,6 +252,31 @@ def test_a_retry_after_a_secondary_panel_was_rebuilt_is_refused(tmp_path):
     with pytest.raises(ValueError, match="another card"):
         panel_find.outcomes(*args, looks=looks, revision=revision, read="page-read-1")
     assert looks.read_text() == logged  # the original look stands
+
+
+def test_a_retry_repeats_the_requested_products_skipped_ones_too(tmp_path):
+    import os
+
+    outcome_panel(tmp_path / "panel", "ES", extra=("peer_nq_mom_5",))
+    outcome_panel(tmp_path / "panel", "NQ")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    where = "peer_nq_mom_5 > 0"
+    card = panel_find.outcomes(charts, ["ES", "NQ"], where, looks=looks, read="page-read-1")
+    assert card["skipped"] == {"NQ": ["peer_nq_mom_5"]}
+    logged = looks.read_text()
+    assert json.loads(logged)["requested"] == ["ES", "NQ"]
+    again = panel_find.outcomes(charts, ["ES", "NQ"], where, looks=looks, read="page-read-1")
+    assert again["look"] == card["look"]
+    # Another scope, or a rebuilt NQ that still lacks the input, is another card.
+    with pytest.raises(ValueError, match="another card"):
+        panel_find.outcomes(charts, ["ES"], where, looks=looks, read="page-read-1")
+    manifest = tmp_path / "panel" / "NQ-development-testNQ" / "manifest.json"
+    stamp = manifest.stat().st_mtime_ns + 10**9
+    os.utime(manifest, ns=(stamp, stamp))
+    with pytest.raises(ValueError, match="another card"):
+        panel_find.outcomes(charts, ["ES", "NQ"], where, looks=looks, read="page-read-1")
+    assert looks.read_text() == logged
 
 
 def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):

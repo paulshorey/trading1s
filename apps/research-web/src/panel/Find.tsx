@@ -196,6 +196,8 @@ export function FindSheet({
   products,
   where,
   unanswered,
+  card,
+  onCard,
   onApply,
   onClose,
 }: {
@@ -206,6 +208,9 @@ export function FindSheet({
   where: string;
   /** Read IDs by request, kept by the workspace until the card arrives. */
   unanswered: Map<string, string>;
+  /** The last card, held by the workspace so one that arrives after closing is kept. */
+  card?: OutcomeCard;
+  onCard(card: OutcomeCard): void;
   onApply(where: string): void;
   onClose(): void;
 }) {
@@ -215,7 +220,6 @@ export function FindSheet({
   });
   const [scope, setScope] = useState<"one" | "all">("one");
   const [entry, setEntry] = useState<"next_open" | "close">("next_open");
-  const [card, setCard] = useState<OutcomeCard>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [checking, setChecking] = useState(false);
@@ -256,7 +260,7 @@ export function FindSheet({
       .outcomes(chosen, text, span, entry, timeline.revision, id)
       .then((next) => {
         if (unanswered.get(request) === id) unanswered.delete(request);
-        setCard(next);
+        onCard(next);
         setChecking(false);
       })
       .catch((e: Error) => {

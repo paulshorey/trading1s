@@ -403,7 +403,8 @@ class PanelCharts:
         the revision it expects gets no buckets from any other, before its columns are
         looked up: a rebuilt panel may no longer hold them. With a condition, `match` is
         the share of each bucket's minutes where it is defined that it holds, and
-        `match_start` the start of each bucket's first minute."""
+        `match_start` the start of each bucket's first minute. A condition refuses
+        labels: outcomes where it held are a look, which only the outcome card logs."""
         if step not in LEVELS:
             raise ValueError(f"Choose a resolution from {list(LEVELS)} seconds")
         _range(start, end)
@@ -415,6 +416,11 @@ class PanelCharts:
         if revision is not None and revision != held.revision:
             return result | empty
         columns, labels = list(dict.fromkeys(columns)), list(dict.fromkeys(labels))
+        if where and labels:
+            # Outcomes where a condition held are a look, logged only by the outcome card.
+            raise ValueError(
+                "Outcomes are not drawn beside a condition: read them from What followed"
+            )
         if len(columns) + len(labels) > COLUMN_LIMIT:
             raise ValueError(f"Choose at most {COLUMN_LIMIT} columns")
         for name, known in [(n, held.features) for n in columns] + [

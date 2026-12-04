@@ -95,7 +95,7 @@ def outcomes(
     a card from a rebuilt panel is refused before anything is logged. `read`, when given,
     names the reader's request: a retry with the same name, after an answer was lost, is
     the same look and is not logged again. It must repeat the condition, span, entry,
-    products and panel revisions; otherwise it is refused."""
+    requested products and their panel revisions; otherwise it is refused."""
     if read is not None and not READ.fullmatch(read):
         raise ValueError("A read ID is 8 to 64 letters, digits or hyphens")
     if span not in SPANS:
@@ -177,8 +177,10 @@ def outcomes(
         span=span,
         entry=entry,
         products=list(parts),
+        requested=products,
         panels={p: panels[p] for p in parts},
-        revisions={p: revisions[p] for p in parts},
+        # Every requested product's revision, skipped ones too: a retry must repeat them.
+        revisions=revisions,
         rows=int((match & np.isfinite(outcome[DETAIL]["move"])).sum()),
     )
     if read is not None:
@@ -243,12 +245,12 @@ def log_look(path, record):
 
 def _identity(record):
     """What a retried read must repeat to be the same look: the condition, the span, the
-    entry, the products and the panel revision of each."""
+    entry, the requested products in order and the panel revision of each."""
     return (
         _key(record["condition"]),
         record.get("span"),
         record.get("entry"),
-        record.get("products"),
+        record.get("requested"),
         record.get("revisions"),
     )
 

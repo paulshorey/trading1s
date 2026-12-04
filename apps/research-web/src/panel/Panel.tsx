@@ -23,6 +23,7 @@ import {
   type PanelPivots,
   type PanelTimeline,
   type PanelWindow,
+  type OutcomeCard,
 } from "@/panel/data";
 import { conditionNames, FindSheet } from "@/panel/Find";
 import { unitName } from "@/units";
@@ -34,6 +35,7 @@ const TOOLBAR = 46;
 const PAD = 0.6;
 /** The most pivots of one frame the server sends for a loaded range; beyond it, a count. */
 const PIVOT_LIMIT = 600;
+const NO_LABELS: string[] = [];
 const RANGES: [string, number | "session" | "all"][] = [
   ["4h", 14400],
   ["1D", "session"],
@@ -204,7 +206,9 @@ function Picker({
         <h3>Outcomes, known only afterwards</h3>
         <p className="hint">
           A label measures what happened after the decision. It scores an idea
-          and is never an input.
+          and is never an input. Labels are hidden while a condition is shaded:
+          outcomes where it held are read from What followed, which logs the
+          look.
         </p>
         {timeline.labels
           .filter(([n, d]) => match(n) || match(d))
@@ -272,6 +276,9 @@ function Workspace({
   const pending = useRef(false);
   /** Outcome reads sent without a card back yet, by request: they outlive the sheet. */
   const unanswered = useRef(new Map<string, string>());
+  /** The last outcome card, kept here so a card that arrives after the sheet closed is
+   * shown when it reopens. */
+  const [card, setCard] = useState<OutcomeCard>();
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -295,7 +302,7 @@ function Workspace({
     () => settings.columns.filter((name) => known.columns.has(name)),
     [settings.columns, known],
   );
-  const labels = useMemo(
+  const chosenLabels = useMemo(
     () => settings.labels.filter((name) => known.labels.has(name)),
     [settings.labels, known],
   );
@@ -304,6 +311,13 @@ function Workspace({
     (name) => !known.columns.has(name),
   );
   const where = absent.length ? "" : settings.where;
+  // Outcomes where a condition held are a look, logged only by the outcome card, so
+  // chosen labels are kept but not drawn while a condition is shaded.
+  const labels = useMemo(
+    () => (where ? NO_LABELS : chosenLabels),
+    [where, chosenLabels],
+  );
+  const labelsHidden = where !== "" && chosenLabels.length > 0;
 
   const { axis, days } = useMemo(() => {
     const spans: Span[] = [];
@@ -922,6 +936,11 @@ function Workspace({
           </span>
         )}
         {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
+        {labelsHidden && (
+          <span title="Outcomes where the condition held are read from What followed, which logs the look">
+            outcomes hidden while shading
+          </span>
+        )}
         {absent.length > 0 && (
           <span className="error">
             The condition names {absent.join(", ")}, not in the {product} panel
@@ -953,6 +972,8 @@ function Workspace({
           products={products}
           where={settings.where}
           unanswered={unanswered.current}
+          card={card}
+          onCard={setCard}
           onApply={applyWhere}
           onClose={() => setFinder(false)}
         />

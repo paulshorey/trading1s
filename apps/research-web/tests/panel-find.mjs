@@ -30,18 +30,28 @@ try {
   const shaded = page.waitForResponse(
     (r) => r.url().includes("/api/panel/window") && r.url().includes("where="),
   );
-  await page.goto(`${base}/panel/`);
+  // Start with an outcome label chosen: shading must withhold it.
+  await page.goto(`${base}/panel/#c=mom_60&o=fwd_60`);
   await page.getByRole("button", { name: "Find where" }).click();
   const sheet = page.getByRole("complementary", { name: "Find where" });
   await sheet.getByLabel("Input of clause 1").selectOption("mom_60");
   await sheet.getByLabel("Operator of clause 1").selectOption("<");
   await sheet.getByLabel("Value of clause 1").fill("0");
   await sheet.getByRole("button", { name: "Shade" }).click();
-  const window = await (await shaded).json();
+  const shadedResponse = await shaded;
+  if (new URL(shadedResponse.url()).searchParams.get("labels"))
+    failures.push(
+      `a shaded window asked for outcomes: ${shadedResponse.url()}`,
+    );
+  const window = await shadedResponse.json();
   if (!window.match?.some((v) => v > 0))
     failures.push("the window came back without matched buckets");
   if (window.condition !== "mom_60 < 0")
     failures.push(`window condition ${window.condition}`);
+  await page
+    .getByRole("status")
+    .getByText("outcomes hidden while shading")
+    .waitFor();
   const hash = new URLSearchParams(new URL(page.url()).hash.slice(1));
   if (hash.get("w") !== "mom_60 < 0")
     failures.push(`address lacks the condition: ${page.url()}`);
@@ -220,6 +230,25 @@ try {
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
   await card.getByText(/Look 2 in the log/).waitFor();
   await card.getByText(/2 looks, 1 check\./).waitFor();
+
+  // A card that arrives after the sheet closed is shown when it reopens.
+  let releaseCard;
+  const cardGate = new Promise((resolve) => (releaseCard = resolve));
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await cardGate;
+    await route.continue();
+  });
+  const cardAnswered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/outcomes"),
+  );
+  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
+  await page.keyboard.press("Escape");
+  releaseCard();
+  await cardAnswered;
+  await page.unroute("**/api/panel/outcomes*");
+  await page.keyboard.press("w");
+  await card.getByText(/Look 3 in the log/).waitFor();
+  await card.getByText(/3 looks, 1 check\./).waitFor();
   if (shot) await page.screenshot({ path: shot });
 } catch (error) {
   failures.push(String(error));

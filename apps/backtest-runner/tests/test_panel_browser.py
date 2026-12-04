@@ -81,7 +81,10 @@ def test_find_where_in_the_browser(tmp_path, monkeypatch):
         pytest.skip(run.stderr.strip())
     assert run.returncode == 0, run.stdout + run.stderr
     logged = [json.loads(line) for line in (tmp_path / "looks.jsonl").read_text().splitlines()]
+    # The lost check, retried from a reopened sheet, is one entry; the card that arrived
+    # after the sheet closed is the third.
     assert [(r["condition"], r["span"]) for r in logged] == [
         ("mom_60 < 0", "play"),
         ("mom_60 < 0", "check"),
+        ("mom_60 < 0", "play"),
     ]
