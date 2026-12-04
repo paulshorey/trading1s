@@ -38,11 +38,11 @@ Each of the three timeframes publishes these twelve, on each delivery ([definiti
 | `pivot_scale_ratio` | input | Reversal threshold at the newer confirmed side over the older: above one is expansion |
 | `high_agreement`, `low_agreement` | signal | Price class times RSI class: positive agrees, negative diverges |
 | `relative_volume` | input | Window volume over the previous session's at the same scheduled offset |
-| `volume_confirmed_direction` | signal | +1 for higher highs and lows, −1 for lower highs and lows, each only with relative volume above one; otherwise 0 |
+| `volume_confirmed_direction` | signal | +1 for higher highs and lows, −1 for lower highs and lows, each only with relative volume above one; 0 when known and not confirmed; missing when a class or the volume baseline is unknown |
 
-Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event (`EVENT.since`, `EVENT.until`), each with a flag for an approximate time. The [continuous comparison](continuous-comparison.md) derives five inputs from these: `fast_return`, `slow_return`, `price_trend`, `support_distance`, `rsi_change`.
+Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event (`EVENT.since`, `EVENT.until`), each with a flag for an approximate time. The [continuous comparison](continuous-comparison.md) reads five inputs on GC 2020 and 2022: `fast_return` and `slow_return` (the fast and slow `ret_atr`), and the middle frame's `price_trend`, `support_distance` and `rsi_change`.
 
-The decision structure adds eleven per timeframe, for the front delivery of GC 2021 ([definitions](structure-training.md#training-columns)):
+The decision structure adds eleven per timeframe; its published dataset covers the front delivery of GC 2021 ([definitions](structure-training.md#training-columns)):
 
 | Name | Kind | Measures |
 | --- | --- | --- |
@@ -56,7 +56,7 @@ The decision structure adds eleven per timeframe, for the front delivery of GC 2
 
 Kept for audit and drawn in the explorer, but not model inputs: raw ATR, each pivot's extreme and confirmation time, and the confirmed levels.
 
-**What is known about them.** They have been tested only as fixed rules on GC 2020 to 2022, listed below, in one [15-minute diagnostic](structure-training.md#forward-direction-at-15-minutes), and in the continuous comparison's [five-minute score ranking](continuous-comparison.md#gc-development-results), where no setting's pooled rank correlation reached 0.02. No model has been fitted on them, and they have not been screened across products or years, because they exist for one product-year.
+**What is known about them.** They have been tested only as fixed rules on GC 2020 to 2022, listed below, in one [15-minute diagnostic](structure-training.md#forward-direction-at-15-minutes), and in the continuous comparison's [five-minute score ranking](continuous-comparison.md#gc-development-results), where no setting's pooled rank correlation reached 0.02. No model has been fitted on them, and they have not been screened across products or years, because they exist in full only for GC 2021, with GC 2020 and 2022 prepared for one comparison.
 
 ## Panel inputs
 
@@ -211,7 +211,7 @@ Decisions every 15 minutes on six products, test years 2015 to 2022, in volatili
 
 | Rule | Definition | Result | State |
 | --- | --- | --- | --- |
-| Strong direction forecast | Take the side of a model's forecast when it is at least the 90th percentile of its training forecasts (10.6% to 11.0% of test decisions) | −0.040 (0.008) at 60 minutes, +0.002 (0.016) at 240 | Failed its screen |
+| Strong direction forecast | Take the sign of a model's forecast when its size is at least the 90th percentile of the training forecasts' sizes (10.6% to 11.0% of test decisions) | −0.040 (0.008) at 60 minutes, +0.002 (0.016) at 240 | Failed its screen |
 | Trend rule | Side of the 60-minute change when the 240-minute change agrees. Stop 1, target 2, held up to 60 or 240 minutes | −0.149 at 60 minutes, −0.075 at 240 | No edge alone. It is the base of the next rule |
 | Model-filtered trend rule, six products | The trend rule, taken only when a model's forecast of that trade exceeds its cost | +0.022 (0.009) at 60 minutes, +0.030 (0.009) at 240. One position at a time: about $13 a trade (se 6 to 7) at 60 minutes | Passed its screen. NQ supplies nearly all of it |
 | Model-filtered trend rule, NQ | The same rule read for NQ at 60 minutes with stops filled at the gap, over fifteen decision offsets | Model trained on six products: +0.034 (0.008). Trained on NQ alone: +0.009 (0.006) | [Failed its robustness check](research-loop.md#robustness-check-of-the-nq-rule). Not a candidate. Retrying it needs a new declared subject |
@@ -235,6 +235,6 @@ Probabilities are not calibrated on earlier folds. No model reads an engine inpu
 ## Gaps
 
 - **No rule registry.** Rules live in four modules, each with its own list of variants (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`, `studies.bracket_model`). There is no one place to switch a rule on or off or to combine two. The [dashboard plan](dashboard-plan.md#5-rule-registry-and-combinations) proposes one.
-- **Pivot structure is untested at scale.** The project's central idea, price and RSI pivot structure across three timeframes, exists for one product-year and has only been tried as fixed five-minute rules. The panel's range inputs approximate it and do not reproduce it.
+- **Pivot structure is untested at scale.** The project's central idea, price and RSI pivot structure across three timeframes, exists for GC only, in full for 2021, and has only been tried as fixed five-minute rules and two small diagnostics. The panel's range inputs approximate it and do not reproduce it.
 - **Nothing shows a model's or a panel rule's decisions on a chart.** Study summaries hold totals by date. The explorer draws engine inputs and simulator ledgers only.
 - **Planned inputs not built:** overnight and opening ranges, and weekly momentum beyond 20 dates.

@@ -4,7 +4,7 @@ Paul asked on December 4, 2026 for a dashboard that shows every input, trend sig
 
 ## What the signal explorer already does
 
-The [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) is one full-window chart on a trading-time axis, over every sealed delivery-feature session it finds: GC 2021 in full and the short fixtures. At display buckets from one second to one trade date it draws, sampling each series at the bucket's last decision second and thinning pivots and events in wide views:
+The [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) is one full-window chart on a trading-time axis, over every sealed delivery-feature session it finds: GC 2021 in full and the short fixtures. At display buckets from one second to one trade date it draws the following. Candles and volume aggregate the whole bucket; every other series is sampled at the bucket's last decision second. A wide view hides a timeframe's pivot markers when there are too many and shows their count:
 
 - candles, volume, confirmed price and RSI pivots with their HH, HL, LH and LL classes, and the confirmed levels;
 - RSI for each of the three timeframes;
@@ -58,7 +58,7 @@ A study run stores a trace beside its summary: for each decision, the row, the r
 - The bracket forecast and the volatility forecast are panes, each beside what happened. Only out-of-sample forecasts are drawn: a test year's values come from the model trained on earlier years.
 - The one-position ledger gets the equity pane.
 
-Storing a trace changes `studies.py`, which changes the identity of every study that hashes it, including screens and bracket runs. The 64 runs behind the [robustness verdict](research-loop.md#robustness-check-of-the-nq-rule) stay on disk as its evidence, named with their digests, and its failed state stands; a new lookup would not find them. Traces therefore get their own version tied to a run and its summary digest, and a run refitted to get a trace is shown as that new run. Tests cover a published failure followed by a missing or interrupted trace and a retry, with the original evidence and state unchanged.
+Storing a trace changes `studies.py`, which changes the identity of every study that hashes it, including screens and bracket runs. The 64 runs behind the [robustness verdict](research-loop.md#robustness-check-of-the-nq-rule) stay on disk as its evidence, named with their digests, and its failed state stands; a new lookup would not find them. A stored summary can also be rewritten in place under the same study ID, so step 4 must keep published evidence retrievable by its recorded digests. Traces get their own version tied to a run and its summary digest, and a run refitted to get a trace is shown as that new run. Step 4 adds a test that publishes a failure, interrupts a trace, retries it, and then reads all 64 original summaries against their digests with the failed verdict unchanged.
 
 ### 5. Rule registry and combinations
 
@@ -68,7 +68,7 @@ A `combine` study evaluates named combinations within one layer on identical dec
 
 ### 6. Three timeframes beyond GC 2021
 
-The engine's per-second structure exists for one product-year. Two routes extend it:
+The engine's per-second structure is published in full for GC 2021 only. Two routes extend it:
 
 - **Certified rollout** of the delivery features, one product-period at a time, under the [rollout gates](plan.md#before-expanding-to-the-full-archive). Slow by design.
 - **Exploration-grade pivots in the panel.** Close-confirmed pivots of price and RSI on minute-based frames such as 15 minutes, one hour and four hours, giving a price trend, an RSI trend, their agreement and a breach flag per frame for six products and 12.5 years. A rebuild takes about seven minutes a product. The one-hour frame steps by one minute, as the engine's slow frame does. The engine's fast and middle frames step by seconds and are not reproduced.
