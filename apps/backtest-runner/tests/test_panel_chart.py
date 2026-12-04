@@ -463,7 +463,9 @@ def test_the_inventory_names_every_engine_column_and_rule():
     json.dumps(found, allow_nan=False)
 
 
-def test_pivots_are_served_by_extreme_time_and_counted_beyond_a_limit(tmp_path, monkeypatch):
+def test_pivots_are_served_as_known_at_the_range_end_and_counted_beyond_a_limit(
+    tmp_path, monkeypatch
+):
     base, _, _ = fake_panel(tmp_path)
     ends = (base["end_ns"] // SECOND).tolist()
     charts = PanelCharts(tmp_path)
@@ -473,8 +475,12 @@ def test_pivots_are_served_by_extreme_time_and_counted_beyond_a_limit(tmp_path, 
         [ends[19], ends[9], 1, 102.25, 2],
         [ends[39], ends[29], -1, 107.25, 2],
     ]
-    # Only the extreme decides the range: the high made at the 10th minute is out.
+    # The extreme starts the range: the high made at the 10th minute is out.
     assert charts.pivots("NQ", ends[9], OPEN + 86400 * 2, 60, 100)["count"] == 3
+    # The confirmation ends it: the low made at the 30th minute is not known at the 35th.
+    assert charts.pivots("NQ", OPEN, ends[34], 60, 100)["pivots"] == [
+        [ends[19], ends[9], 1, 102.25, 2]
+    ]
     assert charts.pivots("NQ", OPEN, OPEN + 86400 * 2, 60, 3)["pivots"] is None
     assert charts.pivots("NQ", OPEN, OPEN + 86400 * 2, 60, 3)["count"] == 4
     assert charts.pivots("NQ", OPEN, OPEN + 7200, 60, 100, "other")["pivots"] == []

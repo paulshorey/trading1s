@@ -546,7 +546,11 @@ def _pivot_features(frame, add, same_era, extremes):
     minutes for `14 * w` minutes, and each missing threshold would end the pivot segment,
     so a quiet stretch in a thin market would erase the frame's structure for hours.
     Price pivots are confirmed only by printed closes, and the fields that compare a close
-    with a level are published only on a printed minute."""
+    with a level are published only on a printed minute.
+
+    Prices, candle extremes and the tick go on the engine's fixed-point grid before any
+    difference is taken, and each RSI on its own grid, so a reversal or a retest of
+    exactly one threshold or level is decided the same way in any price unit."""
     cont, era, ends, state = frame["continuous"], frame["era"], frame["end_ns"], frame["state"]
     printed = state == 1
     # A new era starts after a roll whose gap could not be measured: the series breaks there.
@@ -561,24 +565,26 @@ def _pivot_features(frame, add, same_era, extremes):
             offset = frame["close"] - cont
             top, bottom = kernels.rolling_extremes(frame["high"] - offset, frame["low"] - offset, w)
         top, bottom = np.where(valid, top, np.nan), np.where(valid, bottom, np.nan)
-        scale = kernels.phase_atr(top, bottom, cont, era, w, PIVOT_PERIOD, frame["tick"])
-        high, low = kernels.close_pivots(value, printed, scale, ends, PX)
+        fixed, scale, high, low = price_pivots(
+            value, cont, top, bottom, frame["tick"], era, printed, ends, w
+        )
         last_high, last_low, trend, leg = kernels.pivot_state(high, low, ends)
         # The engine's RSI pivots read the mean of the frame's RSI over its last window,
         # which holds every phase once, each RSI rounded first. The RSI here samples only
-        # valid windows' closes, so a gap restarts every phase it touches.
+        # valid windows' closes, so a gap restarts every phase it touches. The window's sum
+        # of rounded RSIs is that mean on an integer grid.
         rsi = kernels.phase_rsi(np.where(valid, cont, np.nan), era, w, 14)
-        mean = kernels.rolling_sum(np.rint(rsi * RSI_PRECISION) / RSI_PRECISION, w) / w
-        upper, lower = kernels.rolling_extremes(mean, mean, w)
-        floor = np.full(len(mean), RSI_PIVOT_FLOOR)
-        rsi_scale = kernels.phase_atr(upper, lower, mean, era, w, PIVOT_PERIOD, floor)
+        total = kernels.rolling_sum(np.rint(rsi * RSI_PRECISION), w)
+        upper, lower = kernels.rolling_extremes(total, total, w)
+        floor = np.full(len(total), RSI_PIVOT_FLOOR * w * RSI_PRECISION)
+        rsi_scale = kernels.phase_atr(upper, lower, total, era, w, PIVOT_PERIOD, floor)
         rsi_high, rsi_low = kernels.close_pivots(
-            mean, np.ones(len(mean), bool), rsi_scale, ends, w * RSI_PRECISION
+            total, np.ones(len(total), bool), rsi_scale, ends, 1.0
         )
         _, _, rsi_trend, _ = kernels.pivot_state(rsi_high, rsi_low, ends)
         seen = np.where(printed, 1.0, np.nan)  # a level is compared with a printed close only
-        above = (cont - last_high["level"]) * seen
-        below = (cont - last_low["level"]) * seen
+        above = (fixed - last_high["level"]) * seen
+        below = (fixed - last_low["level"]) * seen
         add(
             f"pivot_trend_{w}",
             Unit.RATIO,
@@ -628,6 +634,25 @@ def _pivot_features(frame, add, same_era, extremes):
         )
         records[f"price_{w}"] = _drawn(high, low, ends, frame["close"])
     frame["pivot_records"] = records
+
+
+def price_pivots(value, cont, top, bottom, tick, era, observed, ends, w):
+    """One frame's confirmed price pivots on the fixed-point grid (`market.PX` units).
+
+    `value` is the close the detector reads (missing where the series breaks), `cont` the
+    close each candle ends at, `top` and `bottom` the frame's window extremes (missing for
+    an invalid window), all in one adjusted price unit. Every price and the tick are put on
+    the grid first, so each true range is a difference of integers. Returns the detector's
+    values, the frozen-from ATR threshold, and the high and low records, all in grid
+    units."""
+
+    def grid(x):
+        return np.rint(np.asarray(x, np.float64) * PX)
+
+    fixed = grid(value)
+    scale = kernels.phase_atr(grid(top), grid(bottom), grid(cont), era, w, PIVOT_PERIOD, grid(tick))
+    high, low = kernels.close_pivots(fixed, observed, scale, ends, 1.0)
+    return fixed, scale, high, low
 
 
 PIVOT = np.dtype(
@@ -777,17 +802,36 @@ def _clear_stale(folder):
             shutil.rmtree(stale, ignore_errors=True)
 
 
-def _publish(partial, folder):
-    """Put a fully written panel in place with one rename. A panel's folder is named by
-    its identity, which fixes its content, so a folder that already exists is kept and the
-    new copy discarded: a published panel is never moved or rewritten, and a reader never
-    finds its folder missing. To rebuild one, delete its folder first."""
+def _published(folder, panel_id):
+    """The manifest of a published panel of this identity, None if the folder is absent.
+    A folder of this name holding anything else is an error, never a published panel."""
+    if not folder.exists():
+        return None
+    try:
+        manifest = json.loads((folder / "manifest.json").read_text())
+    except (OSError, ValueError):
+        manifest = {}
+    if manifest.get("panel_id") != panel_id:
+        raise RuntimeError(
+            f"{folder} exists but holds no complete panel of this identity; "
+            "remove it and build again"
+        )
+    return manifest | dict(folder=str(folder))
+
+
+def _publish(partial, folder, panel_id):
+    """Put a fully written panel in place with one rename, and return the published
+    manifest. A panel's folder is named by its identity, which fixes its content, so a
+    published panel of the same identity is kept and the new copy discarded: a published
+    panel is never moved or rewritten, and a reader never finds its folder missing. To
+    rebuild one, delete its folder first."""
     with _publishing(folder.parent):
-        if folder.exists():
+        published = _published(folder, panel_id)
+        if published is not None:
             shutil.rmtree(partial, ignore_errors=True)
-            return False
+            return published
         partial.rename(folder)
-        return True
+        return _published(folder, panel_id)
 
 
 def build(product, period="development", start=None, end=None, out=PANELS, purpose=""):
@@ -818,8 +862,9 @@ def build(product, period="development", start=None, end=None, out=PANELS, purpo
     )
     panel_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     folder = Path(out) / f"{product}-{period}-{panel_id[:12]}"
-    if (folder / "manifest.json").exists():  # this identity is published and unchanged
-        return json.loads((folder / "manifest.json").read_text()) | dict(folder=str(folder))
+    published = _published(folder, panel_id)
+    if published is not None:  # this identity is published and unchanged
+        return published
     # Written beside its final place and renamed whole, so a stopped build leaves the
     # previous panel of this identity intact and never a half-written one. Each build
     # stages under its own name, so two builds of one identity do not write into each other.
@@ -871,8 +916,8 @@ def build(product, period="development", start=None, end=None, out=PANELS, purpo
         **counts,
     )
     (partial / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    _publish(partial, folder)
-    return manifest | dict(folder=str(folder))
+    # Another build of this identity may have published first, perhaps with peers added.
+    return _publish(partial, folder, panel_id)
 
 
 def add_peers(folders):
@@ -882,8 +927,9 @@ def add_peers(folders):
     naming those files and the panels they came from replaces the old one in one rename.
     A reader therefore sees the old peers or the new ones, never a mixture, and a failure
     before the rename leaves the panel as it was. A peer whose panel is not given keeps
-    its columns and its recorded source. The previous generation is kept for readers that
-    opened the old manifest; older ones are removed."""
+    its columns and its recorded source. A published generation is never removed, since a
+    reader that opened an older manifest may still read it; it goes with its panel's
+    folder. A generation staged by a writer that stopped is removed by the next one."""
     folders = [Path(folder) for folder in folders]
     if not folders:
         return {}
@@ -900,14 +946,22 @@ def add_peers(folders):
         }
 
 
-def _generations(manifest):
-    return {f["path"].split("/")[0] for f in manifest["features"] if "/" in f.get("path", "")}
-
-
 def _add_peers(product, folder, manifest, loaded):
-    ends = np.load(folder / "base/end_ns.npy")
+    # Writers hold the publishing lock, so a staged generation found now is abandoned.
+    for abandoned in folder.glob(".peers-*"):
+        shutil.rmtree(abandoned, ignore_errors=True)
     generation = f"peers-{uuid.uuid4().hex[:12]}"
-    (folder / generation).mkdir()
+    staging = folder / f".{generation}"
+    staging.mkdir()
+    try:
+        return _write_peers(product, folder, manifest, loaded, generation, staging)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _write_peers(product, folder, manifest, loaded, generation, staging):
+    ends = np.load(folder / "base/end_ns.npy")
     names, sources = [], dict(manifest.get("peers", {}))
     for peer in PEERS.get(product, ()):
         if peer not in loaded:
@@ -921,7 +975,7 @@ def _add_peers(product, folder, manifest, loaded):
             values = Panel(other).feature(f"mom_{h}")[place]
             name = f"peer_{peer.lower()}_mom_{h}"
             np.save(
-                folder / generation / f"{name}.npy",
+                staging / f"{name}.npy",
                 np.where(match, values, np.nan).astype(np.float32),
             )
             names.append(name)
@@ -939,11 +993,8 @@ def _add_peers(product, folder, manifest, loaded):
     fresh = manifest | dict(features=features, peers=sources)
     staged = folder / f".manifest.{generation}.json"
     staged.write_text(json.dumps(fresh, indent=1))
+    staging.rename(folder / generation)
     os.replace(staged, folder / "manifest.json")
-    keep = _generations(fresh) | _generations(manifest)
-    for old in folder.glob("peers-*"):
-        if old.name not in keep:
-            shutil.rmtree(old, ignore_errors=True)
     return names
 
 

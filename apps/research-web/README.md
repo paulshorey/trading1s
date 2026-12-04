@@ -47,7 +47,7 @@ The server reads the latest development panel of each product under `data/resear
 - `GET /api/panel/catalog` lists the products with a development panel.
 - `GET /api/panel/timeline?product=NQ` lists every clearing date's scheduled segments, the inputs with unit, description, family and display form, the frames with stored pivots, the labels with their units, the rolls and the ladders. Its `revision` changes when the panel is rebuilt.
 - `GET /api/panel/window?product=NQ&start=…&end=…&step=300&columns=mom_60,rsi_15&labels=fwd_60` returns buckets whose last minute ends in `(start, end]`, after both are widened to the bucket grid: OHLCV, coverage quality, the named inputs and labels, and the ladder signs. A day step widens the range to the clearing dates it touches and returns the bounds of what it read. Each answer carries the `revision` it was read from, and the page reloads the timeline when that differs from its own. The page sends its `revision`, and a rebuilt panel answers with the new one and no buckets.
-- `GET /api/panel/pivots?product=NQ&frame=60&start=…&end=…&limit=400&revision=…` returns the confirmed price pivots of one frame whose extreme ends in `(start, end]` as `[confirmed, extreme, side, price, class]`, or only their count above the limit (at most 600).
+- `GET /api/panel/pivots?product=NQ&frame=60&start=…&end=…&limit=400&revision=…` returns the price pivots of one frame known at `end`, those whose extreme ends after `start` and whose confirmation ends by `end`, as `[confirmed, extreme, side, price, class]`, or only their count above the limit (at most 600).
 - `GET /api/panel/events?product=NQ&start=…&end=…&limit=200` lists calendar occurrences as the signal route does.
 
 ## Inventory

@@ -233,6 +233,39 @@ def test_a_reversal_of_exactly_one_tick_confirms_in_any_price_unit():
         assert confirmed["level"][0] == pytest.approx(100.1 * unit)
 
 
+def test_a_one_tick_reversal_and_retest_against_the_panel_atr_hold_in_any_price_unit():
+    # Candles of exactly one tick: 100.2 - 100.1 is a little over 0.1 in binary floating
+    # point, so an ATR taken from raw prices would sit above one tick and miss the reversal.
+    # The prices are also shifted by a roll offset that is not exact in binary.
+    close = np.array([100.1] * 16 + [100.2, 100.1, 100.2, 100.1, 100.2, 100.1])
+    top, bottom = np.full(len(close), 100.2), np.full(len(close), 100.1)
+    offset = 0.1 + 0.2  # 0.30000000000000004
+    ends = (np.arange(len(close), dtype=np.int64) + 1) * MINUTE
+    found = []
+    for unit in (1.0, 10.0, 0.25):
+        adjusted = [(x - offset) * unit for x in (close, top, bottom)]
+        fixed, scale, high, low = panel.price_pivots(
+            adjusted[0],
+            adjusted[0],
+            adjusted[1],
+            adjusted[2],
+            np.full(len(close), 0.1 * unit),
+            np.zeros(len(close), np.int64),
+            np.ones(len(close), bool),
+            ends,
+            1,
+        )
+        tick = np.rint(0.1 * unit * panel.PX)
+        # Integral true ranges; Wilder's seed leaves ULPs that the detector snaps away.
+        assert np.allclose(scale[np.isfinite(scale)], tick, rtol=1e-14, atol=0), unit
+        highs, lows = high[high["extreme_ns"] >= 0], low[low["extreme_ns"] >= 0]
+        found.append((highs["confirmed_ns"].tolist(), lows["confirmed_ns"].tolist()))
+        # The latest low is retested at exactly its level: neither above nor below it.
+        assert fixed[-1] - lows["level"][-1] == 0, unit
+    assert found[0][0] == [ends[17], ends[19], ends[21]]
+    assert found[0] == found[1] == found[2]
+
+
 def test_pivots_do_not_depend_on_how_rows_are_chunked():
     rng = np.random.default_rng(5)
     value = np.round(np.cumsum(rng.normal(0, 1, 5000)), 1)
@@ -303,16 +336,31 @@ def test_pivot_structure_after_a_gap_does_not_remember_prices_before_it():
 
 def test_publishing_never_moves_a_published_panel(tmp_path, monkeypatch):
     folder = tmp_path / "GC-development-abc"
-    staged = tmp_path / f".partial-{folder.name}-{panel.os.getpid()}-cafe0000"
-    staged.mkdir()
-    (staged / "manifest.json").write_text("first")
-    assert panel._publish(staged, folder) and not staged.exists()
-    # A second build of the same identity is discarded: the published folder stays put.
-    again = tmp_path / f".partial-{folder.name}-{panel.os.getpid()}-cafe0001"
-    again.mkdir()
-    (again / "manifest.json").write_text("second")
-    assert not panel._publish(again, folder) and not again.exists()
-    assert (folder / "manifest.json").read_text() == "first"
+
+    def staged(text, n):
+        partial = tmp_path / f".partial-{folder.name}-{panel.os.getpid()}-cafe000{n}"
+        partial.mkdir()
+        manifest = dict(panel_id="abc", text=text)
+        (partial / "manifest.json").write_text(panel.json.dumps(manifest))
+        return partial
+
+    first = staged("first", 0)
+    assert panel._publish(first, folder, "abc")["text"] == "first" and not first.exists()
+    # A second build of the same identity is discarded and told what was published.
+    again = staged("second", 1)
+    assert panel._publish(again, folder, "abc")["text"] == "first" and not again.exists()
+    assert panel.json.loads((folder / "manifest.json").read_text())["text"] == "first"
+    assert panel._published(folder, "abc")["folder"] == str(folder)
+    # A folder of that name without a complete panel of the identity is an error.
+    broken = tmp_path / "GC-development-def"
+    broken.mkdir()
+    for content in (None, "{", panel.json.dumps(dict(panel_id="other"))):
+        if content is not None:
+            (broken / "manifest.json").write_text(content)
+        late = staged("late", 2)
+        with pytest.raises(RuntimeError, match="no complete panel"):
+            panel._publish(late, broken, "def")
+        panel.shutil.rmtree(late)
     dead = tmp_path / f".partial-{folder.name}-999999999-deadbeef"
     alive = tmp_path / f".partial-{folder.name}-{panel.os.getpid()}-cafe0002"
     dead.mkdir()
@@ -363,6 +411,7 @@ def test_peer_columns_change_together_with_their_recorded_source(tmp_path, monke
     monkeypatch.setattr(panel.np, "save", real)
     reread = panel.Panel(es)
     assert reread.manifest == first.manifest
+    assert not list(es.glob(".peers-*"))  # the failed attempt's staged columns are gone
     assert reread.feature("peer_nq_mom_5").tolist() == [105.0] * 3
     # The retry with ES and NQ only replaces NQ's peers and keeps ZN's, with their sources.
     panel.add_peers([es, newer])
@@ -372,6 +421,13 @@ def test_peer_columns_change_together_with_their_recorded_source(tmp_path, monke
     assert after.feature("peer_zn_mom_60").tolist() == [260.0] * 3
     # A reader that opened the manifest before the update still reads its own columns.
     assert first.feature("peer_nq_mom_60").tolist() == [160.0] * 3
+    # A second complete refresh replaces every peer. Readers of both earlier manifests
+    # still read their own columns: a published generation is never removed.
+    panel.add_peers([es, peered(tmp_path, "NQ", 400), peered(tmp_path, "ZN", 500)])
+    assert panel.Panel(es).feature("peer_zn_mom_5").tolist() == [505.0] * 3
+    assert first.feature("peer_zn_mom_5").tolist() == [205.0] * 3
+    assert after.feature("peer_nq_mom_15").tolist() == [315.0] * 3
+    assert len(list(es.glob("peers-*"))) == 3
     names = [f["name"] for f in after.manifest["features"]]
     assert len(names) == len(set(names)) == 3 + 6
     with pytest.raises(ValueError, match="one folder"):

@@ -104,7 +104,7 @@ FAMILIES = (
 # How the chart draws an input: a sign of -1, 0 or +1 or a 0/1 flag as a strip row, an index
 # from 0 to 100 with RSI guides, a share from 0 to 1, a clock as a duration, else a line.
 SIGNS = ("pivot_trend_", "rsi_pivot_trend_", "pivot_agree_", "pivot_leg_")
-SHARES = ("range_pos_", "weekday")
+SHARES = ("range_pos_", "weekday", "activity_")
 PIVOT_LIMIT = 600  # pivots of one frame in a window beyond this are counted, not sent
 
 
@@ -434,7 +434,8 @@ class PanelCharts:
         return result
 
     def pivots(self, product, start, end, frame, limit, revision=None):
-        """Confirmed price pivots of one frame whose extreme falls in (start, end], as
+        """Confirmed price pivots of one frame known by `end`, whose extreme falls in
+        (start, end] and whose confirmation is no later than `end`, as
         [confirmed, extreme, side, price, classification]: side +1 for a high, the price
         the extreme close in its own contract, the classification +1 higher, -1 lower, 0
         equal and 2 first of its segment. Above `limit` only their count is returned."""
@@ -449,7 +450,7 @@ class PanelCharts:
             raise ValueError(f"The {product} panel has no {frame}-minute pivots")
         records = held.pivot_records(frame)
         chosen = records[
-            (records["extreme_ns"] > start * SECOND) & (records["extreme_ns"] <= end * SECOND)
+            (records["extreme_ns"] > start * SECOND) & (records["confirmed_ns"] <= end * SECOND)
         ]
         result["count"] = len(chosen)
         if len(chosen) > min(limit, PIVOT_LIMIT):
