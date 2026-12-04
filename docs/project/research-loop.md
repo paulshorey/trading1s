@@ -57,7 +57,7 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 
 ## Studies
 
-`uv run research study NAME PRODUCT...` runs one study on the latest development panels and writes `data/research/studies/NAME-ID/summary.json`. Each summary carries the screen that was declared before the results were read, the options, the bracket distances and contract multipliers it read, and a digest of the study and panel code. A stored summary is read back only when all of those match.
+`uv run research study NAME PRODUCT...` runs one study on the latest development panels and writes `data/research/studies/NAME-ID/summary.json`. Each summary carries the screen that was declared before the results were read, the options, the bracket distances and contract multipliers it read, the version of the model library, and a digest of the study and panel code. A stored summary is read back only when all of those match.
 
 | Study | Question |
 | --- | --- |
@@ -68,9 +68,9 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 | `volatility` | How much of forward volatility does a model explain, beyond the time of day? |
 | `direction` | Does a model's forecast of the forward move rank outcomes, and do its strongest forecasts cover their cost? |
 | `bracket` | Does a model pick the trend rule's better trades, after costs? |
-| `robustness` | Does one product's `bracket` policy survive changes that should not matter? It reads stored `bracket` runs and names any that are missing. |
+| `robustness` | Does NQ's `bracket` policy survive changes that should not matter? It reads stored `bracket` runs and names any that are missing. Its own code is not part of a bracket run's identity, so a correction to the check scores the same runs again. |
 
-Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`. The `bracket` study also takes `--stops level` or `gap`, `--offset`, `--seed` and `--inputs-of PRODUCT...`, and `robustness` takes `--product`.
+Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`. The `bracket` study also takes `--stops level` or `gap`, `--offset`, `--seed` and `--inputs-of PRODUCT...`.
 
 - **Entry.** `close` prices a decision at its own minute close. `next_open` moves the entry to the next minute's first price, which is the carried last trade when that minute has none. The bracket's stop and target stay anchored on the decision close. An entry already beyond the stop or the target is closed at once for no gain or loss and still pays its cost.
 - **Stops.** `level` fills a stop at its level. `gap` fills it at the worse of its level and that minute's first price, so a stop that the market opens beyond costs the gap. A target always fills at its level.
@@ -221,11 +221,11 @@ The next step is the robustness check below, on development data, before anythin
 
 ### Robustness check of the NQ rule
 
-`uv run research study robustness ES NQ CL GC ZN 6E --product NQ` applies marks that were written down before any of its runs were read.
+`uv run research study robustness ES NQ CL GC ZN 6E` applies marks that were written down before any of its runs were read.
 
 **Subject.** NQ's 60-minute bracket policy, entered at the next open, at base cost, with stops filled at the gap. That stop fill is harsher than in the results above.
 
-**Changes that should not matter.** Each of the fifteen decision offsets inside the quarter hour, so every run trains and tests on different minutes. Two fits: one on the six products ES, NQ, CL, GC, ZN and 6E, and one on NQ alone. Both use the 66 inputs all six panels hold (`--inputs-of`), none of them measured on another product, so the two fits differ only in the rows they train on. Every run must cover the whole development period and the test years 2015 to 2022.
+**Changes that should not matter.** Each of the fifteen decision offsets inside the quarter hour, so every run trains and tests on different minutes. Two fits: one on the six products ES, NQ, CL, GC, ZN and 6E, and one on NQ alone. Both use the 66 panel inputs all six panels hold (`--inputs-of`), pinned in the code by a digest of their names and none of them measured on another product. As in every bracket fit, the model also gets the product and the rule's side. The two fits therefore differ only in the rows they train on. Every run must cover the whole development period and the test years 2015 to 2022.
 
 **Marks.** For each fit, all four must hold:
 

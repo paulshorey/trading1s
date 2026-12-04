@@ -233,7 +233,6 @@ def main() -> None:
         nargs="+",
         help="Products whose shared inputs are the only ones `bracket` uses",
     )
-    study.add_argument("--product", help="The product `robustness` checks")
     study.add_argument("--panels", type=Path, help="Folder holding the built panels")
     study.add_argument("--out", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
@@ -265,10 +264,17 @@ def main() -> None:
                     ("offset", args.offset),
                     ("seed", args.seed),
                     ("inputs_of", args.inputs_of),
-                    ("product", args.product),
                 )
                 if v is not None
             }
+            if args.name == "robustness":
+                from . import robustness
+
+                found = robustness.run(
+                    args.products, args.panels or research.PANELS, args.out or studies.STUDIES
+                )
+                print(json.dumps(found, indent=2))
+                return
             if args.name == "spreads":
                 if not args.archive:
                     raise ValueError("Give --archive for the spreads study")

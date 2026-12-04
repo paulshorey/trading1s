@@ -12,6 +12,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from strategy_core import reference_calendar as rc
 from strategy_core import research_panel as kernels
@@ -790,202 +791,6 @@ def _ledger(product, rows, last, take, usd, dates):
     return found, held
 
 
-ROBUST_OFFSETS = tuple(range(15))
-ROBUST_SEEDS = (7, 11, 23, 37, 51)
-ROBUST_PRODUCTS = ("ES", "NQ", "CL", "GC", "ZN", "6E")  # the fit the lead came from
-ROBUST_YEARS = tuple(range(2015, 2023))  # the test years every run must hold
-ROBUST_SUBJECT = dict(horizon=60, entry="next_open", cost_model="base", stops="gap")
-
-
-def robust_runs(product, products, inputs):
-    """The stored bracket runs the robustness check reads: a label, the products of the
-    fit and the options. Every run names all seven options, so its identity is exact.
-    `inputs` are the inputs all the products' panels hold, used by every fit."""
-
-    subject = {**ROBUST_SUBJECT, "inputs": list(inputs)}
-
-    def each(label, names, **changes):
-        for offset in ROBUST_OFFSETS:
-            yield label, names, {**subject, **changes, "offset": offset, "seed": 7}
-
-    runs = [
-        *each("pooled", list(products)),
-        *each("alone", [product]),
-        *each("alone_240", [product], horizon=240),
-        *each("alone_level", [product], stops="level"),
-    ]
-    runs += [
-        ("seeds", [product], {**subject, "offset": 0, "seed": seed}) for seed in ROBUST_SEEDS[1:]
-    ]
-    return runs
-
-
-def _pooled(runs, product):
-    """One product's policy over several runs of one fit: each run on its own, then all
-    runs' decisions together by clearing date, by test year and without the best year."""
-    each, days = [], {}
-    for run in runs:
-        daily = run["daily"][product]
-        n, net = sum(daily["n"]), sum(daily["net"])
-        held, usd = sum(daily["ledger_n"]), sum(daily["ledger_usd"])
-        each.append(
-            dict(
-                offset=run["offset"],
-                seed=run["seed"],
-                policy_trades=int(n),
-                policy_net=net / n if n else np.nan,
-                ledger_trades=int(held),
-                ledger_usd=usd,
-                usd_per_trade=usd / held if held else np.nan,
-                stop_gap_share=run["by_product"][product]["stop_gap_share"],
-                stop_gap_units=run["by_product"][product]["stop_gap_units"],
-            )
-        )
-        for day, count, total in zip(daily["date"], daily["n"], daily["net"], strict=True):
-            seen = days.setdefault(day, [0.0, 0.0])
-            seen[0] += count
-            seen[1] += total
-    order = np.array(sorted(days))
-    count = np.array([days[d][0] for d in order.tolist()])
-    total = np.array([days[d][1] for d in order.tolist()])
-    years = order // 10000
-    # Every declared year is listed. One without a decision is not a number, so it
-    # cannot count as positive.
-    by_year = {
-        y: float(total[years == y].sum() / count[years == y].sum())
-        if (years == y).any()
-        else np.nan
-        for y in ROBUST_YEARS
-    }
-    best = max(ROBUST_YEARS, key=lambda y: total[years == y].sum())
-    rest = years != best
-    held = sum(r["ledger_trades"] for r in each)
-    return dict(
-        runs=each,
-        pooled=stats.ratio_by_date(total, count),
-        by_year=by_year,
-        best_year=best,
-        without_best_year=float(total[rest].sum() / count[rest].sum()) if rest.any() else np.nan,
-        usd_per_trade=float(sum(r["ledger_usd"] for r in each) / held) if held else np.nan,
-    )
-
-
-def _marks(found):
-    """The four declared pass marks for one fit."""
-    pooled, runs = found["pooled"], found["runs"]
-    years = [v for v in found["by_year"].values()]
-    marks = dict(
-        pooled_above_two_se=bool(pooled["se"] > 0 and pooled["mean"] > 2 * pooled["se"]),
-        offsets_positive=sum(r["policy_net"] > 0 for r in runs),
-        ledgers_positive=sum(r["usd_per_trade"] > 0 for r in runs),
-        years_positive=sum(v > 0 for v in years),
-        positive_without_best_year=bool(found["without_best_year"] > 0),
-    )
-    need = int(np.ceil(0.8 * len(runs)))  # 12 of 15
-    marks["passed"] = bool(
-        marks["pooled_above_two_se"]
-        and marks["offsets_positive"] >= need
-        and marks["ledgers_positive"] >= need
-        and marks["years_positive"] >= 6
-        and marks["positive_without_best_year"]
-    )
-    return marks
-
-
-def _flag(option, value):
-    """An option as the command line takes it."""
-    return f"--{ {'cost_model': 'cost'}.get(option, option) } {value}"
-
-
-def robustness(panels, product="NQ", root=research.PANELS, out=STUDIES):
-    """Does one product's model-filtered trend rule survive changes that should not
-    matter? It reads stored `bracket` runs and fits nothing itself.
-
-    Declared before reading: the subject is the product's 60-minute bracket policy
-    entered at the next open, at base cost, with a stop filled at the worse of its level
-    and that minute's first price. It is run at each of the fifteen decision offsets
-    inside the quarter hour, once fitted on the six products ES, NQ, CL, GC, ZN and 6E
-    and once on the product alone. Both fits use the inputs all six panels hold, none of
-    them measured on another product, so they differ only in the rows they train on.
-    Every run must
-    cover the whole development period and the test years 2015 to 2022. For each fit,
-    all four marks must hold:
-
-    1. Over the fifteen offsets together, the policy's mean net result per decision is
-       more than two standard errors above zero, resampling whole clearing dates. A
-       standard error of zero does not pass.
-    2. At least twelve of the fifteen offsets have a positive mean net result.
-    3. At least twelve of the fifteen one-position ledgers earn a positive amount a trade.
-    4. In volatility units, at least six of the eight test years are positive, and the
-       mean stays positive without the year that contributes most. A year without a
-       decision is not positive.
-
-    The check passes when both fits pass. Reported beside it without a mark: the
-    240-minute horizon and the stop filled at its level (both fitted on the product
-    alone), model seeds 7, 11, 23, 37 and 51 fitted on the product alone at offset zero,
-    how often a stop's minute opened beyond the stop, and every other product of the
-    six-product fit.
-
-    A pass does not undo the choice of this product from six on the same data. It says
-    the result is not an accident of the sampled minutes, of one fit or of one year.
-    """
-    by_name = {p.product: p for p in panels}
-    if tuple(p.product for p in panels) != ROBUST_PRODUCTS:
-        raise ValueError(f"Give the declared products in order: {' '.join(ROBUST_PRODUCTS)}")
-    if product not in by_name:
-        raise ValueError(f"Choose the product to check from {' '.join(ROBUST_PRODUCTS)}")
-    span = [str(d) for d in periods.DEVELOPMENT]
-    for p in panels:
-        if [p.manifest["start"], p.manifest["end"]] != span:
-            raise ValueError(f"The {p.product} panel does not cover the development period")
-    inputs = _inputs(panels)
-    labelled, missing = {}, []
-    for label, names, options in robust_runs(product, list(by_name), inputs):
-        found = stored("bracket", [by_name[n] for n in names], out, **options)
-        if found is None:
-            flags = " ".join(_flag(k, v) for k, v in options.items() if k != "inputs")
-            flags += f" --inputs-of {' '.join(ROBUST_PRODUCTS)}"
-            missing.append(
-                f"research study bracket {' '.join(names)} {flags} --panels {root} --out {out}"
-            )
-            continue
-        if tuple(f["test_year"] for f in found["folds"]) != ROBUST_YEARS:
-            raise ValueError(f"A stored {label} run does not hold the test years 2015 to 2022")
-        labelled.setdefault(label, []).append(found)
-    if missing:
-        raise ValueError(f"{len(missing)} bracket runs are not stored yet:\n" + "\n".join(missing))
-    if any(r["inputs"] != inputs for runs in labelled.values() for r in runs):
-        raise ValueError("A stored run did not use the declared inputs")
-    fits = {label: _pooled(labelled[label], product) for label in ("pooled", "alone")}
-    marks = {label: _marks(found) for label, found in fits.items()}
-    seeds = [labelled["alone"][0], *labelled["seeds"]]
-    return dict(
-        declared=robustness.__doc__.split("Declared before reading:")[1].strip(),
-        product=product,
-        subject=ROBUST_SUBJECT,
-        products=list(ROBUST_PRODUCTS),
-        inputs=inputs,
-        offsets=list(ROBUST_OFFSETS),
-        fits=fits,
-        marks=marks,
-        passed=bool(all(m["passed"] for m in marks.values())),
-        reported=dict(
-            alone_240=_pooled(labelled["alone_240"], product),
-            alone_level=_pooled(labelled["alone_level"], product),
-            seeds=_pooled(seeds, product)["runs"],
-            other_products={
-                name: {
-                    k: v
-                    for k, v in _pooled(labelled["pooled"], name).items()
-                    if k in ("pooled", "by_year", "usd_per_trade")
-                }
-                for name in by_name
-                if name != product
-            },
-        ),
-    )
-
-
 STUDY = {
     "cost": cost_map,
     "screen": screen,
@@ -994,20 +799,20 @@ STUDY = {
     "bracket": bracket_model,
     "direction": direction_model,
     "spreads": spread_calibration,
-    "robustness": robustness,
 }
-READS_STORED_RUNS = {"robustness"}
 
 
-def _identity(name, panels, options):
+def _identity(name, panels, options, also=()):
     """What a study's summary depends on: the panels in the order given, their peers,
-    the options, the bracket distances and contract multipliers read when it runs, and
-    the code of this module, the panel modules and the two it calculates with."""
+    the options, the bracket distances and contract multipliers read when it runs, the
+    version of the model library, and the code of this module, the panel modules, the
+    two it calculates with and any module named in `also`."""
     products = [p.product for p in panels]
     if len(set(products)) != len(products):
         raise ValueError("Give each product once")
     code = hashlib.sha256()
-    for module in (__file__, stats.__file__, trades.__file__, research.__file__, kernels.__file__):
+    modules = (__file__, stats.__file__, trades.__file__, research.__file__, kernels.__file__)
+    for module in (*modules, *also):
         code.update(Path(module).read_bytes())
     return dict(
         study=name,
@@ -1019,6 +824,7 @@ def _identity(name, panels, options):
             target=research.TARGET,
             multipliers={p: _multiplier(p) for p in products},
         ),
+        estimator=f"scikit-learn {sklearn.__version__}",
         code=code.hexdigest(),
     )
 
@@ -1041,6 +847,15 @@ def stored(name, panels, out=STUDIES, **options):
     return found
 
 
+def _keep(identity, result, out=STUDIES):
+    """Store a summary under its identity."""
+    study_id = _study_id(identity)
+    folder = Path(out) / f"{identity['study']}-{study_id[:12]}"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "summary.json").write_text(json.dumps(identity | result, indent=1, default=float))
+    return dict(study=identity["study"], folder=str(folder), study_id=study_id)
+
+
 def run(name, products, root=research.PANELS, out=STUDIES, inputs_of=None, **options):
     """Run one study on the latest development panels and store its summary. With
     `inputs_of`, a model uses only the inputs those products' panels all hold."""
@@ -1048,10 +863,4 @@ def run(name, products, root=research.PANELS, out=STUDIES, inputs_of=None, **opt
     if inputs_of:
         options["inputs"] = _inputs([research.latest(p, "development", root) for p in inputs_of])
     identity = _identity(name, panels, options)
-    extra = dict(root=root, out=out) if name in READS_STORED_RUNS else {}
-    result = STUDY[name](panels, **options, **extra)
-    study_id = _study_id(identity)
-    folder = Path(out) / f"{name}-{study_id[:12]}"
-    folder.mkdir(parents=True, exist_ok=True)
-    (folder / "summary.json").write_text(json.dumps(identity | result, indent=1, default=float))
-    return dict(study=name, folder=str(folder), study_id=study_id)
+    return _keep(identity, STUDY[name](panels, **options), out)
