@@ -605,6 +605,12 @@ function Workspace({
           >
             ?
           </button>
+          <a className="link" href="/panel/">
+            Panel
+          </a>
+          <a className="link" href="/inventory/">
+            Inventory
+          </a>
         </span>
       </div>
 

@@ -7,7 +7,7 @@ const INTRADAY = [
   1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 14400, 21600,
   43200,
 ];
-const SESSIONS = [1, 2, 5, 10, 20, 40, 60, 120];
+const SESSIONS = [1, 2, 5, 10, 20, 40, 60, 120, 250, 500, 1000, 2000];
 
 /**
  * Maps UTC seconds to trading seconds: the scheduled time elapsed since the first span opened.

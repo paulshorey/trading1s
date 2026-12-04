@@ -1,0 +1,295 @@
+"""Chart viewports of the research panel.
+
+A viewport buckets one product's development panel: candles from its minute bars, and each
+chosen input sampled at the bucket's last minute, the value a study would read then. Labels
+are outcomes measured after the decision. They are returned only when named, and apart from
+the inputs. The buckets are a display of the panel and never feed a model.
+"""
+
+import threading
+from pathlib import Path
+
+import numpy as np
+from strategy_core.market import SECOND
+
+from . import panel as research
+from .signal_chart import numbers
+
+MINUTE = 60
+DAY = 86400
+# Bucket widths in seconds. The last one groups a whole clearing date.
+LEVELS = (60, 300, 900, 3600, 14400, DAY)
+BUCKET_LIMIT = 6000
+COLUMN_LIMIT = 24
+
+# The sign of each lookback, stacked so timeframes can be compared at one glance. A rung is
+# (label, columns, centre): one column reads above or below its centre. Two columns are a
+# window's high and low steps, +1 when both rose and -1 when both fell.
+LADDERS = (
+    (
+        "momentum",
+        "Momentum",
+        (
+            ("5m", ("mom_5",), 0.0),
+            ("15m", ("mom_15",), 0.0),
+            ("1h", ("mom_60",), 0.0),
+            ("4h", ("mom_240",), 0.0),
+            ("23h", ("mom_1380",), 0.0),
+            ("1d", ("mom_d1",), 0.0),
+            ("5d", ("mom_d5",), 0.0),
+            ("20d", ("mom_d20",), 0.0),
+        ),
+    ),
+    (
+        "rsi",
+        "RSI against 50",
+        (("1m", ("rsi_1",), 50.0), ("15m", ("rsi_15",), 50.0), ("1h", ("rsi_60",), 50.0)),
+    ),
+    (
+        "range",
+        "Range half",
+        (
+            ("1h", ("range_pos_60",), 0.5),
+            ("4h", ("range_pos_240",), 0.5),
+            ("23h", ("range_pos_1380",), 0.5),
+        ),
+    ),
+    (
+        "structure",
+        "High and low steps",
+        (
+            ("1h", ("high_step_60", "low_step_60"), 0.0),
+            ("4h", ("high_step_240", "low_step_240"), 0.0),
+        ),
+    ),
+)
+
+FAMILIES = (
+    ("Volatility", ("vol_",)),
+    ("Momentum", ("mom_",)),
+    ("Levels", ("prev_high", "prev_low", "from_open")),
+    ("Oscillator", ("rsi_",)),
+    ("Range structure", ("range_", "high_step", "low_step")),
+    ("One-second detail", ("flow_", "activity_", "second_vol")),
+    ("Volume", ("rel_volume",)),
+    ("Clock and own session", ("clock_", "weekday", "session_")),
+    ("Event categories", ("any_",)),
+    ("Related products", ("peer_",)),
+)
+
+
+def family(name):
+    """The input family a panel column belongs to."""
+    for title, prefixes in FAMILIES:
+        if name.startswith(prefixes):
+            return title
+    if name.endswith(("_since_s", "_until_s")):
+        return "Named events"
+    return "Other"
+
+
+def _iso(day):
+    return f"{day // 10000:04d}-{day // 100 % 100:02d}-{day % 100:02d}"
+
+
+def _first(valid, starts):
+    """The index of each bucket's first valid row, or -1."""
+    far = len(valid)
+    found = np.minimum.reduceat(np.where(valid, np.arange(far), far), starts)
+    return np.where(found == far, -1, found)
+
+
+def _last(valid, starts):
+    """The index of each bucket's last valid row, or -1."""
+    return np.maximum.reduceat(np.where(valid, np.arange(len(valid)), -1), starts)
+
+
+def _sign(panel, rung, rows):
+    """One ladder rung at the given rows: -1, 0 or +1, and missing where an input is."""
+    _, columns, centre = rung
+    values = [np.asarray(panel.feature(name)[rows], dtype=np.float64) - centre for name in columns]
+    if len(values) == 1:
+        return np.sign(values[0])
+    high, low = values
+    both = np.where((high > 0) & (low > 0), 1.0, np.where((high < 0) & (low < 0), -1.0, 0.0))
+    return np.where(np.isnan(high) | np.isnan(low), np.nan, both)
+
+
+class Loaded:
+    """One product's panel with its scheduled segments laid out for a chart axis."""
+
+    def __init__(self, panel):
+        if panel.manifest["period"] != "development":
+            raise ValueError("Only a development panel is open for review")
+        self.panel = panel
+        self.end_ns = panel.base("end_ns")
+        segment = np.asarray(panel.base("segment"))
+        dates = np.asarray(panel.base("date"))
+        first = np.r_[0, np.flatnonzero(np.diff(segment)) + 1]
+        last = np.r_[first[1:] - 1, len(segment) - 1]
+        opens = np.asarray(self.end_ns[first]) // SECOND - MINUTE
+        closes = np.asarray(self.end_ns[last]) // SECOND
+        self.sessions = []
+        for day, lo, hi in zip(dates[first].tolist(), opens.tolist(), closes.tolist(), strict=True):
+            if self.sessions and self.sessions[-1]["day"] == _iso(day):
+                self.sessions[-1]["segments"].append([lo, hi])
+            else:
+                self.sessions.append(dict(day=_iso(day), segments=[[lo, hi]]))
+        self.features = {f["name"]: f for f in panel.manifest["features"]}
+        self.labels = {f["name"]: f for f in panel.manifest["labels"]}
+
+
+class PanelCharts:
+    """Serves the latest development panel of each product under one folder."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.loaded = {}
+        self.lock = threading.Lock()
+
+    def catalog(self):
+        """Products with a development panel, and the latest panel of each."""
+        found = {}
+        for path in sorted(self.root.glob("*-development-*/manifest.json")):
+            found.setdefault(path.parent.name.split("-development-")[0], None)
+        result = {}
+        for product in found:
+            manifest = research.latest(product, "development", self.root).manifest
+            result[product] = dict(
+                panel=manifest["panel_id"],
+                start=manifest["start"],
+                end=manifest["end"],
+                rows=manifest["rows"],
+            )
+        return result
+
+    def _load(self, product):
+        if not product.isalnum():
+            raise ValueError("Choose a product with a development panel")
+        panel = research.latest(product, "development", self.root)
+        with self.lock:
+            held = self.loaded.get(product)
+            if held is None or held.panel.folder != panel.folder:
+                held = self.loaded[product] = Loaded(panel)
+        return held
+
+    def timeline(self, product):
+        """Every scheduled segment of the panel on UTC seconds, and what can be drawn."""
+        held = self._load(product)
+        manifest = held.panel.manifest
+        return dict(
+            product=product,
+            panel=manifest["panel_id"],
+            start=manifest["start"],
+            end=manifest["end"],
+            calendar_edition=manifest["calendar_edition"],
+            tick=float(held.panel.base("tick")[-1]),
+            levels=list(LEVELS),
+            bucket_limit=BUCKET_LIMIT,
+            column_limit=COLUMN_LIMIT,
+            sessions=held.sessions,
+            features=[
+                [f["name"], f["unit"], f["description"], family(f["name"])]
+                for f in manifest["features"]
+            ],
+            labels=[[f["name"], f["description"]] for f in manifest["labels"]],
+            rolls=[[r["date"], r["front"]] for r in manifest["rolls"]],
+            ladders=[
+                dict(
+                    id=key,
+                    title=title,
+                    rungs=[label for label, columns, _ in rungs if self._has(held, columns)],
+                )
+                for key, title, rungs in LADDERS
+            ],
+        )
+
+    @staticmethod
+    def _has(held, columns):
+        return all(name in held.features for name in columns)
+
+    def window(self, product, start, end, step, columns=(), labels=()):
+        """Buckets whose last minute ends in (start, end], after both are widened to the
+        bucket grid. A day bucket is a whole clearing date. Candles use printed minutes
+        only, so a bucket without a print has no candle."""
+        if step not in LEVELS:
+            raise ValueError(f"Choose a resolution from {list(LEVELS)} seconds")
+        if start >= end:
+            raise ValueError("Range end must follow its start")
+        held = self._load(product)
+        panel = held.panel
+        columns, labels = list(dict.fromkeys(columns)), list(dict.fromkeys(labels))
+        if len(columns) + len(labels) > COLUMN_LIMIT:
+            raise ValueError(f"Choose at most {COLUMN_LIMIT} columns")
+        for name, known in [(n, held.features) for n in columns] + [
+            (n, held.labels) for n in labels
+        ]:
+            if name not in known:
+                raise ValueError(f"The {product} panel has no column {name}")
+        start, end = start // step * step, -(-end // step) * step
+        lo = int(np.searchsorted(held.end_ns, start * SECOND, side="right"))
+        hi = int(np.searchsorted(held.end_ns, end * SECOND, side="right"))
+        result = dict(start=start, end=end, step=step, product=product)
+        result["panel"] = panel.manifest["panel_id"]
+        empty = dict(t=[], columns={}, labels={}, ladders={})
+        if lo >= hi:
+            return result | empty
+        dates = panel.base("date")
+        if step == DAY:  # whole clearing dates at both edges
+            lo = int(np.searchsorted(dates, dates[lo], side="left"))
+            hi = int(np.searchsorted(dates, dates[hi - 1], side="right"))
+        rows = hi - lo
+        if rows * MINUTE / step > BUCKET_LIMIT * 1.2:
+            raise ValueError("Zoom in or choose a coarser resolution for this range")
+        ends = np.asarray(held.end_ns[lo:hi]) // SECOND
+        if step == DAY:
+            key = np.asarray(dates[lo:hi]).astype(np.int64)
+        else:
+            # A bucket never joins two segments, so a closure cannot hide inside a candle.
+            segment = np.asarray(panel.base("segment")[lo:hi]).astype(np.int64)
+            key = segment * (1 << 40) + -(-ends // step)
+        starts = np.r_[0, np.flatnonzero(np.diff(key)) + 1]
+        if len(starts) > BUCKET_LIMIT:
+            raise ValueError("Zoom in or choose a coarser resolution for this range")
+        lasts = np.r_[starts[1:] - 1, rows - 1]
+        state = np.asarray(panel.base("state")[lo:hi])
+        printed = state == 1
+
+        def price(name):
+            return np.where(printed, np.asarray(panel.base(name)[lo:hi]), np.nan)
+
+        def pick(values, at):
+            return np.where(at < 0, np.nan, values[np.maximum(at, 0)])
+
+        volume = np.where(printed, np.asarray(panel.base("volume")[lo:hi]), 0.0)
+        any_print = np.maximum.reduceat(printed, starts)
+        any_unknown = np.minimum.reduceat(state, starts) < 0
+        at = lo + lasts
+        result.update(
+            t=ends[lasts].tolist(),
+            quality=np.where(any_unknown, 2, np.where(any_print, 0, 1)).tolist(),
+            o=numbers(pick(price("open"), _first(printed, starts))),
+            h=numbers(np.fmax.reduceat(price("high"), starts)),
+            l=numbers(np.fmin.reduceat(price("low"), starts)),
+            c=numbers(pick(price("close"), _last(printed, starts))),
+            v=numbers(np.add.reduceat(volume, starts)),
+            columns={name: numbers(panel.feature(name)[at], 5) for name in columns},
+            labels={name: numbers(panel.label(name)[at], 5) for name in labels},
+            ladders={
+                key: {
+                    rung[0]: numbers(_sign(panel, rung, at))
+                    for rung in rungs
+                    if self._has(held, rung[1])
+                }
+                for key, _, rungs in LADDERS
+            },
+        )
+        return result
+
+    def events(self, product, start, end, limit):
+        """Calendar occurrences that apply to a product with a panel. The overlay reader
+        stops at the end of the dates open for review."""
+        from .chart_overlays import EVENT_LIMIT, events
+
+        self._load(product)
+        return events(product, start, end, min(EVENT_LIMIT, limit))

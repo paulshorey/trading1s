@@ -1,0 +1,689 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  TimeChart,
+  TradingAxis,
+  type Span,
+  type TimeChartHandle,
+  type View,
+} from "@lib/research-charts";
+import { levelFor, type EventsData } from "@/signals/data";
+import { dayLabel, levelName, timeFormatter, ZONES } from "@/signals/format";
+import { Panel as Sheet } from "@/signals/panels";
+import {
+  buildPanelContent,
+  PANEL_DEFAULTS,
+  type PanelSettings,
+} from "@/panel/content";
+import {
+  panels,
+  type PanelCatalog,
+  type PanelTimeline,
+  type PanelWindow,
+} from "@/panel/data";
+import { unitName } from "@/units";
+import "@/signals/signals.css";
+import "@/panel/panel.css";
+
+const SETTINGS_KEY = "trading1s.panel.settings.v1";
+const TOOLBAR = 46;
+const PAD = 0.6;
+const RANGES: [string, number | "session" | "all"][] = [
+  ["4h", 14400],
+  ["1D", "session"],
+  ["1W", 5],
+  ["1M", 21],
+  ["1Y", 252],
+  ["All", "all"],
+];
+
+const readHash = () => new URLSearchParams(location.hash.slice(1));
+const list = (text: string | null) =>
+  text ? text.split(",").filter(Boolean) : null;
+
+function loadSettings(): PanelSettings {
+  let stored: Partial<PanelSettings> = {};
+  try {
+    stored = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}");
+  } catch {
+    // Unreadable settings fall back to the defaults.
+  }
+  const hash = readHash();
+  return {
+    ...PANEL_DEFAULTS,
+    ...stored,
+    ladders: { ...PANEL_DEFAULTS.ladders, ...stored.ladders },
+    // An address that names columns shows exactly those.
+    columns: list(hash.get("c")) ?? stored.columns ?? PANEL_DEFAULTS.columns,
+    labels: hash.has("c") ? (list(hash.get("o")) ?? []) : (stored.labels ?? []),
+  };
+}
+
+function Picker({
+  timeline,
+  settings,
+  change,
+  onClose,
+}: {
+  timeline: PanelTimeline;
+  settings: PanelSettings;
+  change(patch: Partial<PanelSettings>): void;
+  onClose(): void;
+}) {
+  const [find, setFind] = useState("");
+  const chosen = settings.columns.length + settings.labels.length;
+  const full = chosen >= timeline.column_limit;
+  const match = (text: string) =>
+    text.toLowerCase().includes(find.trim().toLowerCase());
+  const families = useMemo(() => {
+    const groups = new Map<string, PanelTimeline["features"]>();
+    for (const feature of timeline.features)
+      groups.set(feature[3], [...(groups.get(feature[3]) ?? []), feature]);
+    return [...groups];
+  }, [timeline]);
+  const toggle = (key: "columns" | "labels", name: string, on: boolean) =>
+    change({
+      [key]: on
+        ? [...settings[key], name]
+        : settings[key].filter((n) => n !== name),
+    });
+  return (
+    <Sheet title="Inputs and outcomes" wide onClose={onClose}>
+      <input
+        className="find"
+        type="search"
+        placeholder="Find an input"
+        aria-label="Find an input"
+        value={find}
+        onChange={(e) => setFind(e.target.value)}
+      />
+      <p className="hint">
+        {chosen} of {timeline.column_limit} drawn. Each value is the one known
+        at the bucket's last minute.{" "}
+        <a href="/inventory/">What each input has shown</a>
+      </p>
+      <h3>Timeframe ladders</h3>
+      {timeline.ladders.map((ladder) => (
+        <label className="check" key={ladder.id}>
+          <input
+            type="checkbox"
+            checked={Boolean(settings.ladders[ladder.id])}
+            onChange={(e) =>
+              change({
+                ladders: { ...settings.ladders, [ladder.id]: e.target.checked },
+              })
+            }
+          />
+          <span>{ladder.title}</span>
+          <small>{ladder.rungs.join(" ")}</small>
+        </label>
+      ))}
+      <h3>Chart</h3>
+      {(
+        [
+          ["volume", "Volume"],
+          ["events", "Calendar events"],
+          ["sessions", "Session opens"],
+        ] as const
+      ).map(([key, label]) => (
+        <label className="check" key={key}>
+          <input
+            type="checkbox"
+            checked={settings[key]}
+            onChange={(e) => change({ [key]: e.target.checked })}
+          />
+          <span>{label}</span>
+        </label>
+      ))}
+      <label className="field">
+        Time zone
+        <select
+          value={settings.zone}
+          onChange={(e) => change({ zone: e.target.value })}
+        >
+          {ZONES.map(([id, label]) => (
+            <option key={id} value={id}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      {families.map(([name, features]) => {
+        const shown = features.filter(([n, , d]) => match(n) || match(d));
+        if (!shown.length) return null;
+        return (
+          <section key={name}>
+            <h3>{name}</h3>
+            {shown.map(([n, unit, description]) => {
+              const on = settings.columns.includes(n);
+              return (
+                <label
+                  className="check"
+                  key={n}
+                  title={description}
+                  aria-disabled={!on && full}
+                >
+                  <input
+                    type="checkbox"
+                    checked={on}
+                    disabled={!on && full}
+                    onChange={(e) => toggle("columns", n, e.target.checked)}
+                  />
+                  <span>{n}</span>
+                  <small>{unitName(unit)}</small>
+                </label>
+              );
+            })}
+          </section>
+        );
+      })}
+      <section className="hindsight">
+        <h3>Outcomes, known only afterwards</h3>
+        <p className="hint">
+          A label measures what happened after the decision. It scores an idea
+          and is never an input.
+        </p>
+        {timeline.labels
+          .filter(([n, d]) => match(n) || match(d))
+          .map(([n, description]) => {
+            const on = settings.labels.includes(n);
+            return (
+              <label
+                className="check"
+                key={n}
+                title={description}
+                aria-disabled={!on && full}
+              >
+                <input
+                  type="checkbox"
+                  checked={on}
+                  disabled={!on && full}
+                  onChange={(e) => toggle("labels", n, e.target.checked)}
+                />
+                <span>{n}</span>
+              </label>
+            );
+          })}
+      </section>
+    </Sheet>
+  );
+}
+
+function Workspace({
+  product,
+  products,
+  onProduct,
+  timeline,
+}: {
+  product: string;
+  products: string[];
+  onProduct(product: string): void;
+  timeline: PanelTimeline;
+}) {
+  const hash = useMemo(readHash, []);
+  const chart = useRef<TimeChartHandle>(null);
+  const [settings, setSettings] = useState(loadSettings);
+  const [range, setRange] = useState<View | null>(null);
+  const [width, setWidth] = useState(1200);
+  const [data, setData] = useState<PanelWindow | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string>();
+  const [events, setEvents] = useState<EventsData | null>(null);
+  const [picker, setPicker] = useState(false);
+  const [weights, setWeights] = useState<Record<string, number>>();
+  const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
+
+  const change = useCallback((patch: Partial<PanelSettings>) => {
+    setSettings((current) => {
+      const next = { ...current, ...patch };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  // A column another product's panel lacks is dropped from the request, not from the choice.
+  const known = useMemo(
+    () => ({
+      columns: new Set(timeline.features.map(([name]) => name)),
+      labels: new Set(timeline.labels.map(([name]) => name)),
+    }),
+    [timeline],
+  );
+  const columns = useMemo(
+    () => settings.columns.filter((name) => known.columns.has(name)),
+    [settings.columns, known],
+  );
+  const labels = useMemo(
+    () => settings.labels.filter((name) => known.labels.has(name)),
+    [settings.labels, known],
+  );
+
+  const { axis, days } = useMemo(() => {
+    const spans: Span[] = [];
+    const days: { day: string; first: number; last: number }[] = [];
+    timeline.sessions.forEach((session) => {
+      const first = spans.length;
+      for (const [start, end] of session.segments)
+        spans.push({
+          start,
+          end,
+          key: session.day,
+          // Twelve years fit in one view, so every label carries its year.
+          label: dayLabel(session.day),
+        });
+      days.push({ day: session.day, first, last: spans.length - 1 });
+    });
+    return { axis: new TradingAxis(spans), days };
+  }, [timeline]);
+
+  const format = useMemo(() => timeFormatter(settings.zone), [settings.zone]);
+
+  const dayView = useCallback(
+    (index: number): View => {
+      const entry = days[Math.max(0, Math.min(days.length - 1, index))];
+      const last = axis.spans[entry.last];
+      return {
+        u0: axis.offsets[entry.first],
+        u1: axis.offsets[entry.last] + last.end - last.start,
+      };
+    },
+    [axis, days],
+  );
+  const dayAt = useCallback(
+    (u: number) => {
+      const key =
+        axis.spans[axis.indexAt(Math.max(0, Math.min(u, axis.total - 1)))].key;
+      // Sessions are in date order, so a binary search finds the day.
+      let lo = 0;
+      let hi = days.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (days[mid].day < key!) lo = mid + 1;
+        else hi = mid;
+      }
+      return lo;
+    },
+    [axis, days],
+  );
+  const center = range ? (range.u0 + range.u1) / 2 : axis.total;
+  const today = days[dayAt(center)];
+
+  // Opening view: the range in the address, or the latest month.
+  useEffect(() => {
+    const a = Number(hash.get("a"));
+    const b = Number(hash.get("b"));
+    const month = { u0: dayView(days.length - 21).u0, u1: axis.total };
+    const view =
+      hash.get("p") === product && a && b > a
+        ? { u0: axis.toU(a), u1: axis.toU(b) }
+        : month;
+    chart.current?.setView(view.u1 > view.u0 ? view : month);
+    setRange(chart.current?.getView() ?? view);
+  }, [axis]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const plan = useMemo(() => {
+    if (!range) return null;
+    const u0 = Math.max(0, range.u0);
+    const u1 = Math.min(axis.total, range.u1);
+    if (u1 <= u0) return null;
+    const budget = Math.max(400, Math.min(1800, width / 1.2));
+    let step =
+      settings.resolution === "auto"
+        ? levelFor(timeline.levels, u1 - u0, budget)
+        : settings.resolution;
+    const limit = timeline.bucket_limit / (1 + 2 * PAD);
+    while ((u1 - u0) / step > limit) {
+      const next = timeline.levels[timeline.levels.indexOf(step) + 1];
+      if (!next) break;
+      step = next;
+    }
+    return { u0, u1, step };
+  }, [range, axis, width, settings.resolution, timeline]);
+
+  // Load buckets around the view. The previous range stays on screen meanwhile.
+  useEffect(() => {
+    if (!plan) return;
+    const key = `${product}|${plan.step}|${columns.join(",")}|${labels.join(",")}`;
+    const have = loaded.current;
+    if (
+      have?.key === key &&
+      (have.u0 <= plan.u0 || have.u0 <= 0) &&
+      (have.u1 >= plan.u1 || have.u1 >= axis.total)
+    ) {
+      setLoading(false);
+      setError(undefined);
+      return;
+    }
+    const span = plan.u1 - plan.u0;
+    const u0 = Math.max(0, plan.u0 - span * PAD);
+    const u1 = Math.min(axis.total, plan.u1 + span * PAD);
+    const controller = new AbortController();
+    setLoading(true);
+    panels
+      .window(
+        product,
+        Math.floor(axis.toT(u0)),
+        Math.ceil(axis.toT(u1)),
+        plan.step,
+        columns,
+        labels,
+        controller.signal,
+      )
+      .then((next) => {
+        loaded.current = { key, u0, u1 };
+        setData(next);
+        setError(undefined);
+        setLoading(false);
+      })
+      .catch((e: Error) => {
+        if (controller.signal.aborted) return;
+        setError(e.message);
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [plan, product, axis, columns, labels]);
+
+  // Events follow the loaded range.
+  const eventWidth = useRef(width);
+  eventWidth.current = width;
+  const loadedStart = data?.start;
+  const loadedEnd = data?.end;
+  useEffect(() => {
+    setEvents(null);
+    if (
+      loadedStart === undefined ||
+      loadedEnd === undefined ||
+      !settings.events
+    )
+      return;
+    const controller = new AbortController();
+    const limit = Math.round(((1 + 2 * PAD) * eventWidth.current) / 55);
+    panels
+      .events(product, loadedStart, loadedEnd, limit, controller.signal)
+      .then(setEvents)
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [product, loadedStart, loadedEnd, settings.events]);
+
+  // Keep the address shareable.
+  useEffect(() => {
+    if (!range) return;
+    const next = new URLSearchParams({
+      p: product,
+      a: String(Math.round(axis.toT(Math.max(0, range.u0)))),
+      b: String(Math.round(axis.toT(Math.min(axis.total, range.u1) - 1) + 1)),
+      c: settings.columns.join(","),
+    });
+    if (settings.labels.length) next.set("o", settings.labels.join(","));
+    history.replaceState(
+      null,
+      "",
+      "#" + next.toString().replaceAll("%2C", ","),
+    );
+  }, [range, product, axis, settings.columns, settings.labels]);
+
+  const built = useMemo(
+    () =>
+      buildPanelContent({
+        timeline,
+        axis,
+        data,
+        settings: { ...settings, columns, labels },
+        events,
+        inset: TOOLBAR,
+        format,
+      }),
+    [timeline, axis, data, settings, columns, labels, events, format],
+  );
+
+  const go = useCallback(
+    (view: View, animate = true) => chart.current?.setView(view, animate),
+    [],
+  );
+  const current = () => chart.current?.getView() ?? { u0: 0, u1: axis.total };
+  const shift = (fraction: number) => {
+    const view = current();
+    const by = (view.u1 - view.u0) * fraction;
+    go({ u0: view.u0 + by, u1: view.u1 + by });
+  };
+  const zoom = (factor: number) => {
+    const view = current();
+    const mid = (view.u0 + view.u1) / 2;
+    const half = ((view.u1 - view.u0) * factor) / 2;
+    go({ u0: mid - half, u1: mid + half });
+  };
+  const preset = (size: number | "session" | "all") => {
+    const view = current();
+    const mid = (view.u0 + view.u1) / 2;
+    if (size === "all") return go({ u0: 0, u1: axis.total });
+    if (size === "session") return go(dayView(dayAt(mid)));
+    const span = size > 300 ? size : size * (axis.total / days.length);
+    go({ u0: mid - span / 2, u1: mid + span / 2 });
+  };
+  const stepDay = (by: number) =>
+    go(dayView(dayAt((current().u0 + current().u1) / 2) + by));
+
+  const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  keys.current = (event) => {
+    const target = event.target as HTMLElement;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
+    const actions: Record<string, () => void> = {
+      ArrowLeft: () => shift(-0.2),
+      ArrowRight: () => shift(0.2),
+      ArrowUp: () => zoom(0.6),
+      ArrowDown: () => zoom(1 / 0.6),
+      "+": () => zoom(0.6),
+      "=": () => zoom(0.6),
+      "-": () => zoom(1 / 0.6),
+      "[": () => stepDay(-1),
+      "]": () => stepDay(1),
+      f: () => preset("session"),
+      a: () => preset("all"),
+      i: () => setPicker((open) => !open),
+      Escape: () => setPicker(false),
+    };
+    const action = actions[event.key];
+    if (!action) return;
+    event.preventDefault();
+    action();
+  };
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => keys.current(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+
+  const usedStep = data?.step ?? plan?.step;
+  const missing = settings.columns.filter((name) => !known.columns.has(name));
+
+  return (
+    <div className="workspace panel-view">
+      <TimeChart
+        ref={chart}
+        axis={axis}
+        content={built.content}
+        weights={weights}
+        formatTime={format}
+        label={`${product} front contract with research panel inputs over time`}
+        onView={(view, settled) => {
+          if (!settled) return;
+          setRange(view);
+          setWidth(chart.current?.plotWidth() ?? 1200);
+        }}
+        onWeights={setWeights}
+        onDoubleClick={(at) => go(dayView(dayAt(axis.toU(at.t))))}
+      />
+
+      <div className="toolbar" role="toolbar" aria-label="Chart controls">
+        <a className="brand" href="/" title="Data catalog">
+          T<span>1S</span>
+        </a>
+        <select
+          aria-label="Product"
+          value={product}
+          onChange={(e) => onProduct(e.target.value)}
+        >
+          {products.map((p) => (
+            <option key={p}>{p}</option>
+          ))}
+        </select>
+        <span className="group">
+          <button
+            className="icon"
+            aria-label="Previous date"
+            title="Previous date  ["
+            onClick={() => stepDay(-1)}
+          >
+            ‹
+          </button>
+          <input
+            type="date"
+            aria-label="Clearing date"
+            value={today.day}
+            min={days[0].day}
+            max={days.at(-1)!.day}
+            onChange={(e) => {
+              const index = days.findIndex((d) => d.day >= e.target.value);
+              if (e.target.value)
+                go(dayView(index < 0 ? days.length - 1 : index));
+            }}
+          />
+          <button
+            className="icon"
+            aria-label="Next date"
+            title="Next date  ]"
+            onClick={() => stepDay(1)}
+          >
+            ›
+          </button>
+        </span>
+        <span className="group ranges">
+          {RANGES.map(([label, size]) => (
+            <button key={label} onClick={() => preset(size)}>
+              {label}
+            </button>
+          ))}
+        </span>
+        <select
+          aria-label="Bucket resolution"
+          title="Bucket resolution"
+          value={settings.resolution}
+          onChange={(e) =>
+            change({
+              resolution:
+                e.target.value === "auto" ? "auto" : Number(e.target.value),
+            })
+          }
+        >
+          <option value="auto">
+            Auto{usedStep ? ` · ${levelName(usedStep)}` : ""}
+          </option>
+          {timeline.levels.map((step) => (
+            <option key={step} value={step}>
+              {levelName(step)} buckets
+            </option>
+          ))}
+        </select>
+        <span className="spacer" />
+        <span className="group">
+          <button
+            aria-pressed={picker}
+            title="Choose inputs, ladders and outcomes  I"
+            onClick={() => setPicker(!picker)}
+          >
+            Inputs · {columns.length + labels.length}
+          </button>
+          <a className="link" href="/inventory/">
+            Inventory
+          </a>
+          <a className="link" href="/signals/">
+            Signals
+          </a>
+        </span>
+      </div>
+
+      <div className="status" role="status">
+        {loading && <span className="busy">Loading…</span>}
+        {error && <span className="error">{error}</span>}
+        <span>Research panel · one minute · no fills</span>
+        {usedStep && <span>{levelName(usedStep)} buckets</span>}
+        {data && <span>{data.t.length.toLocaleString()} loaded</span>}
+        {missing.length > 0 && (
+          <span title={missing.join(", ")}>
+            {missing.length} chosen input{missing.length > 1 ? "s" : ""} not in
+            the {product} panel
+          </span>
+        )}
+        {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
+        {built.notes.map((note) => (
+          <span key={note}>{note}</span>
+        ))}
+      </div>
+
+      {picker && (
+        <Picker
+          timeline={timeline}
+          settings={settings}
+          change={change}
+          onClose={() => setPicker(false)}
+        />
+      )}
+    </div>
+  );
+}
+
+function PanelExplorer() {
+  const [catalog, setCatalog] = useState<PanelCatalog>();
+  const [choice, setChoice] = useState(() => readHash().get("p") ?? "");
+  const [timeline, setTimeline] = useState<PanelTimeline>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    panels
+      .catalog()
+      .then(setCatalog, (e: Error) =>
+        setError(
+          e.message === "Resource not found"
+            ? "The research API is older than this page. Restart it (pnpm dev, or uv run research serve)."
+            : e.message,
+        ),
+      );
+  }, []);
+  const products = Object.keys(catalog ?? {}).sort();
+  const product = products.includes(choice)
+    ? choice
+    : products.includes("NQ")
+      ? "NQ"
+      : products[0];
+  useEffect(() => {
+    if (!product) return;
+    const controller = new AbortController();
+    panels
+      .timeline(product, controller.signal)
+      .then(setTimeline, (e: Error) => {
+        if (!controller.signal.aborted) setError(e.message);
+      });
+    return () => controller.abort();
+  }, [product]);
+  if (timeline && timeline.product === product)
+    return (
+      <Workspace
+        key={product}
+        product={product}
+        products={products}
+        onProduct={setChoice}
+        timeline={timeline}
+      />
+    );
+  return (
+    <div className="message" role={error ? "alert" : "status"}>
+      {error ||
+        (catalog && !product
+          ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
+          : "Loading the research panel…")}
+      <a href="/">Data catalog</a>
+    </div>
+  );
+}
+
+createRoot(document.getElementById("root")!).render(<PanelExplorer />);

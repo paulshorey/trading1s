@@ -57,6 +57,36 @@ def signals_route(name, params):
     return chart.window(product, one("symbol"), start, end, int(one("step")))
 
 
+@cache
+def panel_charts():
+    from .panel_chart import PanelCharts
+
+    return PanelCharts(ROOT / "data/research/panel")
+
+
+def panel_route(name, params):
+    """Read-only chart data from the research panel. Every range is UTC seconds."""
+
+    def one(key):
+        return params[key][0]
+
+    def names(key):
+        return [name for name in params.get(key, [""])[0].split(",") if name]
+
+    charts = panel_charts()
+    if name == "catalog":
+        return charts.catalog()
+    if name not in ("timeline", "window", "events"):
+        raise FileNotFoundError("Unknown panel route")
+    product = one("product")
+    if name == "timeline":
+        return charts.timeline(product)
+    start, end = int(one("start")), int(one("end"))
+    if name == "events":
+        return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
+    return charts.window(product, start, end, int(one("step")), names("columns"), names("labels"))
+
+
 class BarHandler(JsonHandler):
     def route(self):
         url = urlparse(self.path)
@@ -69,6 +99,14 @@ class BarHandler(JsonHandler):
             return signals_route(
                 path.removeprefix("/api/signals/"), parse_qs(url.query, max_num_fields=8)
             )
+        if self.command == "GET" and path.startswith("/api/panel/"):
+            return panel_route(
+                path.removeprefix("/api/panel/"), parse_qs(url.query, max_num_fields=8)
+            )
+        if self.command == "GET" and path == "/api/inventory":
+            from .inventory import inventory
+
+            return inventory()
         raise FileNotFoundError("Unknown OHLCV route")
 
 
