@@ -103,7 +103,7 @@ def label_unit(name):
     return "atr"
 
 
-# No served minute may end after the development period's last UTC day.
+# Every served minute must end before the UTC day after the development period.
 CUTOFF_NS = int(datetime.combine(DEVELOPMENT[1] + timedelta(days=1), time(), UTC).timestamp())
 CUTOFF_NS *= SECOND
 
@@ -132,7 +132,7 @@ def reviewable(panel):
         or last > DEVELOPMENT[1]
         # Every stored row, in whatever order the rows are.
         or (len(dates) and not lower <= int(dates.min()) <= int(dates.max()) <= upper)
-        or (len(ends) and int(ends.max()) > CUTOFF_NS)
+        or (len(ends) and int(ends.max()) >= CUTOFF_NS)
         or any(date.fromisoformat(r["date"]) > DEVELOPMENT[1] for r in manifest["rolls"])
     ):
         raise ValueError("Only a development panel is open for review")

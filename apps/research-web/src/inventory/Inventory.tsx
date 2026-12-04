@@ -35,6 +35,8 @@ type Rule = {
 };
 type InventoryData = {
   products: string[];
+  /** The products with rows to chart. */
+  charted: string[];
   panels: Record<
     string,
     { panel: string; start: string; end: string; rows: number }
@@ -108,7 +110,7 @@ function Inputs({ data }: { data: InventoryData }) {
   const [find, setFind] = useState("");
   const [only, setOnly] = useState(false);
   const [product, setProduct] = useState(
-    data.products.includes("NQ") ? "NQ" : data.products[0],
+    data.charted.includes("NQ") ? "NQ" : data.charted[0],
   );
   const text = find.trim().toLowerCase();
   const groups = useMemo(() => {
@@ -176,7 +178,7 @@ function Inputs({ data }: { data: InventoryData }) {
         <label>
           Open charts on{" "}
           <select value={product} onChange={(e) => setProduct(e.target.value)}>
-            {data.products.map((name) => (
+            {data.charted.map((name) => (
               <option key={name}>{name}</option>
             ))}
           </select>
@@ -225,7 +227,8 @@ function Inputs({ data }: { data: InventoryData }) {
                 </tr>
                 {inputs.map((input) => {
                   const cells = input.screen[entry] ?? {};
-                  const has = input.products.includes(product);
+                  const has =
+                    product !== undefined && input.products.includes(product);
                   return (
                     <tr key={input.name}>
                       <th>

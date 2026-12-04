@@ -1,6 +1,7 @@
 """Chart viewports of the research panel and the inventory built from it."""
 
 import json
+import os
 
 import numpy as np
 import pytest
@@ -231,10 +232,14 @@ def test_only_a_development_panel_is_served(tmp_path):
     assert PanelCharts(tmp_path / "rows").timeline("NQ")["panel"] == "testNQ"
     # A minute that ends after the period, under a clearing date inside it, is refused too.
     ends = base["end_ns"]
-    np.save(folder / "base" / "end_ns.npy", np.where(middle, panel_chart.CUTOFF_NS + SECOND, ends))
-    for read in (lambda c: c.timeline("NQ"), lambda c: c.window("NQ", OPEN, OPEN + 600, 60)):
-        with pytest.raises(ValueError, match="Only a development panel"):
-            read(PanelCharts(tmp_path / "rows"))
+    # Midnight is already the next period's first decision time.
+    for last in (panel_chart.CUTOFF_NS, panel_chart.CUTOFF_NS + SECOND):
+        np.save(folder / "base" / "end_ns.npy", np.where(middle, last, ends))
+        for read in (lambda c: c.timeline("NQ"), lambda c: c.window("NQ", OPEN, OPEN + 600, 60)):
+            with pytest.raises(ValueError, match="Only a development panel"):
+                read(PanelCharts(tmp_path / "rows"))
+    np.save(folder / "base" / "end_ns.npy", np.where(middle, panel_chart.CUTOFF_NS - SECOND, ends))
+    assert PanelCharts(tmp_path / "rows").timeline("NQ")["panel"] == "testNQ"
     np.save(folder / "base" / "end_ns.npy", ends)
     # So is a roll dated after it.
     path = folder / "manifest.json"
@@ -265,11 +270,19 @@ def test_staged_and_empty_panels_are_not_offered(tmp_path):
     assert list(charts.catalog()) == ["ES"]
     with pytest.raises(ValueError, match="no rows to draw"):
         charts.timeline("NQ")
+    # The inventory keeps its schema and offers no chart of it.
+    found = inventory.inventory(tmp_path, tmp_path / "studies", PAIR)
+    assert found["products"] == ["ES", "NQ"] and found["charted"] == ["ES"]
+    # A republished NQ panel with rows is offered again.
+    os.utime(folder / "manifest.json", ns=(1, 1))
+    fake_panel(tmp_path / "next", "NQ")
+    (tmp_path / "next" / "NQ-development-testNQ").rename(tmp_path / "NQ-development-newer")
+    assert list(charts.catalog()) == ["ES", "NQ"]
+    assert inventory.inventory(tmp_path, tmp_path / "studies", PAIR)["charted"] == ["ES", "NQ"]
+    assert charts.timeline("NQ")["panel"] == "testNQ"
 
 
 def test_a_window_names_the_panel_revision_it_was_read_from(tmp_path):
-    import os
-
     fake_panel(tmp_path)
     charts = PanelCharts(tmp_path)
     first = charts.timeline("NQ")

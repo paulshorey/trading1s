@@ -292,6 +292,8 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
     ]
     return dict(
         products=products,
+        # The products the chart offers: a panel without rows has a schema and no chart.
+        charted=[p.product for p in panels if len(p.base("end_ns"))],
         screened=list(order),
         panels={
             p.product: dict(
