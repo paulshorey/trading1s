@@ -57,7 +57,7 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 
 ## Studies
 
-`uv run research study NAME PRODUCT...` runs one study on the latest development panels and writes `data/research/studies/NAME-ID/summary.json`. Each summary carries the screen that was declared before the results were read, the options and a digest of the study code.
+`uv run research study NAME PRODUCT...` runs one study on the latest development panels and writes `data/research/studies/NAME-ID/summary.json`. Each summary carries the screen that was declared before the results were read, the options, the bracket distances and contract multipliers it read, the version of the model library, and a digest of the study and panel code. A stored summary is read back only when all of those match.
 
 | Study | Question |
 | --- | --- |
@@ -68,13 +68,17 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 | `volatility` | How much of forward volatility does a model explain, beyond the time of day? |
 | `direction` | Does a model's forecast of the forward move rank outcomes, and do its strongest forecasts cover their cost? |
 | `bracket` | Does a model pick the trend rule's better trades, after costs? |
+| `robustness` | Does NQ's `bracket` policy survive changes that should not matter? It reads stored `bracket` runs and names any that are missing. Its own code is not part of a bracket run's identity, so a correction to the check scores the same runs again. |
 
-Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`.
+Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`. The `bracket` study also takes `--stops level` or `gap`, `--offset`, `--seed` and `--inputs-of PRODUCT...`.
 
 - **Entry.** `close` prices a decision at its own minute close. `next_open` moves the entry to the next minute's first price, which is the carried last trade when that minute has none. The bracket's stop and target stay anchored on the decision close. An entry already beyond the stop or the target is closed at once for no gain or loss and still pays its cost.
+- **Stops.** `level` fills a stop at its level. `gap` fills it at the worse of its level and that minute's first price, so a stop that the market opens beyond costs the gap. A target always fills at its level.
+- **Offset and seed.** Decisions are sampled every 15 scheduled minutes from row `--offset`. `--seed` sets the models' random state.
+- **Inputs.** A model uses the inputs every panel of its fit holds. A fit on the six products has 66: it has no input measured on another product, because no peer is shared by all six, and none tied to one product's calendar. A fit on NQ alone would also get two inputs for Treasury coupon auctions and six from ES and ZN. `--inputs-of ES NQ CL GC ZN 6E` holds any fit to the inputs those products share.
 - **Cost.** `base` charges one adverse tick and $2.50 a side. `spread` is a stress. It charges each side the larger of one tick and the whole quoted spread, twice the half spread a market order crosses, taking the spread as the product's 2026 ratio of spread to volatility times the minute's volatility. It is never below the base. Its ratios come from confirmation-period quotes, so it checks a candidate and does not select one.
 
-Intervals in the `screen`, `direction` and `bracket` studies resample whole clearing dates, with every product together, because minutes that share a date are not independent. The `events` study uses simpler errors, described with its results. The `screen` study's era test ranks each product over its whole history and then splits the ranks by era. Its product test asks for agreement in all but one of the products supplied: that is the declared five of six only when all six are given, and a run on fewer products is a weaker test under the same `passed` field. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
+Intervals in the `screen`, `direction` and `bracket` studies resample whole clearing dates, with every product together, because minutes that share a date are not independent. The `events` study uses simpler errors, described with its results. The `screen` study's era test ranks each product over its whole history and then splits the ranks by era. Its product test asks for agreement in all but one product when five or six are given, and in every product when fewer are. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
 
 ## Results on the development period
 
@@ -211,13 +215,56 @@ By product, in the 60-minute run with the close entry and base cost:
 1. Volatility can be forecast well beyond the time of day. This is the firmest result, and it can size brackets and positions whatever the direction signal.
 2. At horizons under an hour the visible relation is reversal, and it is small against base costs. No policy was tested there.
 3. Events change the size of moves. Direction after them is a lead in two places (after CPI in ES and NQ, after the FOMC statement in GC and 6E), untested as a rule.
-4. One lead is worth more work: the model-filtered trend rule in NQ. It is not a finding. Six bracket runs and four direction runs were read on the same data, the pooled ledger is two standard errors from zero, the other five products add nothing reliable, and nothing here models a fill.
+4. One lead was worth more work: the model-filtered trend rule in NQ. It then failed the robustness check below, so it is not a candidate. It was never a finding. Six bracket runs and four direction runs were read on the same data, the pooled ledger is two standard errors from zero, the other five products add nothing reliable, and nothing here models a fill.
 
-The next step is a declared robustness check on development data, before anything is frozen: the NQ policy across model seeds and across the fifteen decision offsets within the quarter hour, fitted with and without the other products. If it holds, certification must then show whether it survives second-by-second replay, quoted spreads in 2020 and 2021, and the confirmation period.
+The robustness check below was the next step, on development data, before anything could be frozen.
+
+### Robustness check of the NQ rule
+
+`uv run research study robustness ES NQ CL GC ZN 6E` applies marks that were written down before any of its runs were read.
+
+**Subject.** NQ's 60-minute bracket policy, entered at the next open, at base cost, with stops filled at the gap. That stop fill is harsher than in the results above.
+
+**Changes that should not matter.** Each of the fifteen decision offsets inside the quarter hour, so every run trains and tests on different minutes. Two fits: one on the six products ES, NQ, CL, GC, ZN and 6E, and one on NQ alone. Both use the 66 panel inputs all six panels hold (`--inputs-of`), pinned in the code by a digest of their names and none of them measured on another product. As in every bracket fit, the model also gets the product and the rule's side. The two fits therefore differ only in the rows they train on. Every run must cover the whole development period and the test years 2015 to 2022.
+
+**Marks.** For each fit, all four must hold:
+
+1. Over the fifteen offsets together, the policy's mean net result per decision is more than two standard errors above zero, resampling whole clearing dates. A standard error of zero does not pass.
+2. At least twelve of the fifteen offsets have a positive mean net result.
+3. At least twelve of the fifteen one-position ledgers earn a positive amount a trade.
+4. In volatility units, at least six of the eight test years are positive, and the mean stays positive without the year that contributes most. A year without a decision is not positive.
+
+In the code, a standard error below a billionth of the mean counts as zero: it is the rounding left when every date returns the same. The check passes when both fits pass. Reported beside it without a mark: the 240-minute horizon and stops filled at their level (both fitted on NQ alone), model seeds 7, 11, 23, 37 and 51 fitted on NQ alone at offset zero, how often a stop's minute opened beyond the stop, and the other five products of the pooled fit.
+
+A pass would not undo the choice of NQ from six products on the same data. It would say the result is not an accident of the sampled minutes, of one fit or of one year. A failure ends this lead before it costs a certification or a confirmation read.
+
+**Result (December 4, 2026): the check fails.** The six-product fit holds all four marks. The fit on NQ alone holds the two offset marks and fails the other two: its mean is 1.5 standard errors above zero, and five of the eight years are positive where six were needed. Both fits had to pass. The summary is `robustness-50313b7f4ed8`, scored from 64 stored bracket runs. It names each run's summary folder and the SHA-256 of that file. Those digests are part of its ID, so runs stored again under the same IDs make a new verdict.
+
+| Fit | Decisions | Mean net (se) | Offsets above zero | Ledgers above zero | Years above zero | Without 2021, the best year | Ledger a trade | Marks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Six products | 280,785 | +0.034 (0.008) | 15 of 15 | 14 of 15 | 7 of 8 | +0.029 | $11.77 | all four hold |
+| NQ alone | 461,534 | +0.009 (0.006) | 15 of 15 | 12 of 15 | 5 of 8 | +0.004 | $4.84 | 1 and 4 fail |
+
+Decisions and ledger trades are counted over the fifteen offsets together. The offsets sample overlapping trades of one rule, so their dollars do not add up to an account.
+
+| NQ's mean net result by test year | 2015 | 2016 | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Six products | +0.051 | +0.055 | −0.002 | +0.070 | +0.041 | +0.032 | +0.054 | +0.007 |
+| NQ alone | −0.027 | −0.017 | +0.012 | +0.010 | +0.008 | +0.024 | +0.035 | −0.001 |
+
+- **What failed.** Trained on NQ's own rows with the same 66 inputs, the model takes more of the rule's trades (29,372 to 32,722 decisions an offset, against 17,713 to 20,877) and earns about a quarter as much on each. It loses in 2015 and 2016, the two years with the least training history, and is flat in 2022.
+- **What held.** The sampled minute does not matter to the sign: all 30 runs are positive per decision. In the six-product fit NQ ranges from +0.028 to +0.042 across offsets, is positive in seven years and keeps +0.029 without 2021. That result is not an accident of one offset or one year. It does depend on training with the other five products' rows, and the check cannot say why. Those rows may teach a better filter. Or the six-product fit may be the one configuration, of those read on this data, that happened to favor NQ.
+- **The ledger moves with the sampled minute.** One position at a time earned from −$4.42 to $24.60 a trade across the fifteen offsets of the six-product fit, and from −$3.11 to $10.62 for NQ alone. A single ledger, as in the tables above, is one draw from that range.
+- **Seeds (not marked).** On NQ alone at offset zero, five seeds give +0.005 to +0.014 per decision and $3.22 to $8.27 a trade. The model's random state moves the result by as much as the result itself.
+- **Stops at the gap (not marked).** Between 0.4% and 0.9% of stops opened beyond their level, which cost 0.005 units a stop (each run's mean over all its stops, averaged over the thirty runs). With stops at their level NQ alone gives +0.010 (0.006), six years positive. At one-minute bars the gap fill changes little, and it is still a last trade and not a fill.
+- **240 minutes, NQ alone (not marked).** +0.028 (0.009) over 679,970 decisions, fifteen offsets and fourteen ledgers positive, six years positive, +0.022 without 2021, $14.68 a ledger trade. This horizon was a diagnostic and was not the subject. It carries no pass.
+- **The other five products (not marked).** In the six-product fit none is two standard errors above zero: ES +0.023 (0.016), GC +0.027 (0.018), 6E +0.038 (0.029), CL −0.004 (0.016), and ZN has 963 decisions.
+
+**What follows.** The NQ rule is not frozen, nothing is certified, and no signal or outcome from the confirmation period was read. Any return to this rule, such as the six-product model as its own subject or the 240-minute horizon, is a new subject. It needs its own declaration before it is read, and it would be one more read of the same development data.
 
 ## What exploration cannot show
 
-- **No fills.** A decision is priced at the minute close or at the next minute's first price, both last trades and not quotes. A stop or target is assumed to fill at its level. The base cost is a fixed charge. The spread cost assumes the 2026 ratio of spread to volatility held in earlier years, which was not measured.
+- **No fills.** A decision is priced at the minute close or at the next minute's first price, both last trades and not quotes. A target is assumed to fill at its level, and so is a stop unless the run uses `--stops gap`. The base cost is a fixed charge. The spread cost assumes the 2026 ratio of spread to volatility held in earlier years, which was not measured.
 - **Overlapping decisions.** Decisions are sampled every few minutes and their horizons overlap. The date resampling accounts for the dependence inside a date, and a per-decision mean is not a portfolio return. A 240-minute label can end on the next clearing date, which single-date resampling does not cover. The bracket ledger takes one position per product at a time. It is still one contract with no margin, sizing or portfolio limit.
 - **Eligibility set in hindsight.** A decision whose horizon reaches a roll or an unknown minute has no outcome and is left out of the studies and the ledger. Whole days and segments are marked unknown from data availability. A live rule needs its own answer for both.
 - **One model, no tuning and no calibration.** The models use one configuration. Probabilities are not calibrated on earlier folds.

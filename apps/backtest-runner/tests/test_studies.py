@@ -82,7 +82,7 @@ def test_a_bracket_at_the_close_equals_the_stored_label_and_a_later_entry_shifts
     gold = panels[0]
     rows = studies._rows(gold, 5)
     side = np.where(np.arange(len(rows)) % 2, 1.0, -1.0)
-    result, ending, last = studies._bracket(gold, rows, side, 15, "close")
+    result, ending, last, gap = studies._bracket(gold, rows, side, 15, "close")
     move = np.where(side > 0, gold.label("long_move_15")[rows], gold.label("short_move_15")[rows])
     hit = np.where(side > 0, gold.label("long_hit_15")[rows], gold.label("short_hit_15")[rows])
     known = ~np.isnan(move)
@@ -92,7 +92,7 @@ def test_a_bracket_at_the_close_equals_the_stored_label_and_a_later_entry_shifts
     assert ((last[known] > rows[known]) & (last[known] <= rows[known] + 15)).all()
     # Inside the bracket a later entry changes the result by the distance between the two
     # entry prices and nothing else.
-    later, same, _ = studies._bracket(gold, rows, side, 15, "next_open")
+    later, same, _, _ = studies._bracket(gold, rows, side, 15, "next_open")
     shift = side * studies._entry_shift(gold, rows, 15, "next_open")
     inside = known & (shift > -0.9) & (shift < 1.9)
     assert inside.sum() > 1000 and np.array_equal(same[inside], ending[inside])
@@ -100,6 +100,15 @@ def test_a_bracket_at_the_close_equals_the_stored_label_and_a_later_entry_shifts
     assert np.isnan(studies._bracket(gold, rows, np.zeros(len(rows)), 15, "close")[0]).all()
     with pytest.raises(ValueError, match="entry"):
         studies._bracket(gold, rows, side, 15, "midpoint")
+    # A stop filled at the gap is never better than one filled at its level, and differs
+    # exactly where the stop's minute opened beyond it.
+    worse, _, _, again = studies._bracket(gold, rows, side, 15, "close", "gap")
+    assert np.array_equal(again, gap, equal_nan=True) and (gap[known] >= 0).all()
+    assert np.allclose(worse[known], result[known] - gap[known], atol=1e-9)
+    assert (gap[known & (ending != -1)] == 0).all()
+    with pytest.raises(ValueError, match="stops"):
+        studies._bracket(gold, rows, side, 15, "close", "market")
+    assert studies._rows(gold, 5, 3)[0] % 5 == 3 and len(studies._rows(gold, 5, 3)) > 1000
 
 
 def test_training_stops_two_clearing_dates_before_the_test_year(panels):
@@ -118,18 +127,19 @@ def test_the_ledger_holds_one_position_a_product_and_its_drawdown_ignores_produc
     usd = np.array([-100.0, 999.0, 50.0, -100.0, 200.0])
     dates = np.array([20200102, 20200102, 20200103, 20200102, 20200103])
     take = np.ones(5, bool)
-    book = studies._ledger(product, rows, last, take, usd, dates)
+    book, held = studies._ledger(product, rows, last, take, usd, dates)
+    assert held.tolist() == [True, False, True, True, True]
     assert book["A"]["trades"] == 2 and book["A"]["net_usd"] == -50.0  # row 5 was skipped
     assert book["B"]["trades"] == 2 and book["B"]["net_usd"] == 100.0
     assert book["all"]["trades"] == 4 and book["all"]["net_usd"] == 50.0
     assert book["all"]["daily_drawdown_usd"] == 200.0  # both losses fall on the first date
     assert book["all"]["by_year"] == {2020: 50.0}
     order = np.array([3, 4, 0, 1, 2])
-    flipped = studies._ledger(
+    flipped, _ = studies._ledger(
         product[order], rows[order], last[order], take, usd[order], dates[order]
     )
     assert flipped["all"] == book["all"]
-    none = studies._ledger(product, rows, last, np.zeros(5, bool), usd, dates)
+    none, _ = studies._ledger(product, rows, last, np.zeros(5, bool), usd, dates)
     assert none["all"]["trades"] == 0 and none["all"]["daily_drawdown_usd"] == 0.0
 
 
@@ -141,6 +151,12 @@ def test_peers_are_matched_on_the_minute_and_recorded_in_the_manifest(tmp_path, 
     again = panel.Panel(gold.folder)
     assert again.manifest["peers"] == {"CL": "test-CL"}
     assert panel.Panel(crude.folder).manifest["peers"] == {}
+    # A fit on one product can be held to the inputs several products share.
+    shared = studies._inputs([again, crude])
+    assert "peer_cl_mom_15" in studies._inputs([again]) and "peer_cl_mom_15" not in shared
+    assert studies._inputs([again], shared) == shared
+    with pytest.raises(ValueError, match=r"Inputs not in every panel.*peer_cl_mom_15"):
+        studies._inputs([crude], [*shared, "peer_cl_mom_15"])
     assert "peer_cl_mom_15" in again.feature_names
     mine, theirs = np.asarray(again.base("end_ns")), np.asarray(crude.base("end_ns"))
     shared, here, there = np.intersect1d(mine, theirs, return_indices=True)
@@ -151,6 +167,48 @@ def test_peers_are_matched_on_the_minute_and_recorded_in_the_manifest(tmp_path, 
         equal_nan=True,
     )
     assert not list(gold.folder.glob("*.partial"))
+
+
+def test_a_study_is_identified_by_its_ordered_products_and_exact_options(panels, tmp_path):
+    gold, crude = panels
+    one = studies._identity("bracket", [gold, crude], dict(horizon=60))
+    assert one["panels"] == [["GC", "test-GC"], ["CL", "test-CL"]]
+    ids = {
+        studies._study_id(studies._identity("bracket", order, options))
+        for order in ([gold, crude], [crude, gold], [gold])
+        for options in (dict(horizon=60), dict(horizon=60, offset=0))
+    }
+    assert len(ids) == 6  # the order of the products and every option count
+    with pytest.raises(ValueError, match="once"):
+        studies._identity("bracket", [gold, gold], {})
+    assert studies.stored("bracket", [gold], tmp_path, horizon=60) is None
+    folder = tmp_path / f"bracket-{studies._study_id(one)[:12]}"
+    folder.mkdir()
+    (folder / "summary.json").write_text(json.dumps(one | dict(found=True)))
+    assert studies.stored("bracket", [gold, crude], tmp_path, horizon=60)["found"]
+    # A summary in the right folder that does not carry the same identity is refused.
+    (folder / "summary.json").write_text(json.dumps(one | dict(code="other")))
+    with pytest.raises(ValueError, match="was not made by this study"):
+        studies.stored("bracket", [gold, crude], tmp_path, horizon=60)
+
+
+def test_a_study_made_with_other_contract_terms_or_bracket_distances_is_another_study(
+    panels, monkeypatch
+):
+    def study_id():
+        return studies._study_id(studies._identity("bracket", panels, dict(horizon=60)))
+
+    first = study_id()
+    assert studies._identity("bracket", panels, {})["terms"] == dict(
+        stop=1.0, target=2.0, multipliers=dict(GC=100.0, CL=1000.0)
+    )
+    monkeypatch.setattr(studies.research, "TARGET", 3.0)
+    second = study_id()
+    monkeypatch.setattr(studies, "_multiplier", lambda product: 50.0)
+    third = study_id()
+    assert studies._identity("bracket", panels, {})["estimator"].startswith("scikit-learn 1.")
+    monkeypatch.setattr(studies.sklearn, "__version__", "0.0")
+    assert len({first, second, third, study_id()}) == 4
 
 
 def test_the_screen_passes_a_planted_input_and_not_noise(panels):
@@ -195,6 +253,27 @@ def test_models_walk_forward_and_report_against_their_baselines(tmp_path):
     assert bracket["entry"] == "next_open" and set(bracket["by_product"]) == {"GC"}
     assert bracket["cost_model"] == "spread" and direction["cost_model"] == "base"
     json.dumps(bracket, default=float)  # a summary holds only plain values
+    assert (bracket["offset"], bracket["seed"], bracket["stops"]) == (0, 7, "level")
+    daily = bracket["daily"]["GC"]
+    assert sum(daily["n"]) == bracket["policy"]["rows"]
+    assert sum(daily["net"]) == pytest.approx(bracket["policy"]["mean"] * bracket["policy"]["rows"])
+    assert sum(daily["ledger_n"]) == bracket["ledger"]["GC"]["trades"]
+    assert sum(daily["ledger_usd"]) == pytest.approx(bracket["ledger"]["GC"]["net_usd"])
+    assert 0 <= bracket["by_product"]["GC"]["stop_gap_share"] <= 1
+    moved = studies.bracket_model(
+        made,
+        horizon=15,
+        every=5,
+        first_test=2018,
+        offset=2,
+        seed=11,
+        stops="gap",
+        inputs=["mom_15", "mom_60", "mom_240"],
+    )
+    assert moved["inputs"] == ["mom_15", "mom_240", "mom_60"]
+    assert bracket["inputs"] == sorted(made[0].feature_names)
+    assert (moved["offset"], moved["seed"], moved["stops"]) == (2, 11, "gap")
+    assert moved["rule"]["rows"] != bracket["rule"]["rows"] or moved["rule"] != bracket["rule"]
     book = bracket["ledger"]
     assert set(book) == {"GC", "all"} and book["all"]["trades"] == book["GC"]["trades"]
     assert book["GC"]["trades"] <= bracket["policy"]["rows"]  # one position at a time

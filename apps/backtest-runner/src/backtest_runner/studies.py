@@ -12,12 +12,15 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import sklearn
 from sklearn.ensemble import HistGradientBoostingClassifier, HistGradientBoostingRegressor
 from strategy_core import reference_calendar as rc
+from strategy_core import research_panel as kernels
 from strategy_core import research_stats as stats
 from strategy_core import research_trades as trades
 
 from . import panel as research
+from . import periods
 from .databento_common import ROOT
 
 STUDIES = ROOT / "data/research/studies"
@@ -78,9 +81,9 @@ def _entry_shift(panel, rows, horizon, entry):
     return np.asarray(panel.label("next_open"))[rows].astype(np.float64) / np.sqrt(horizon)
 
 
-def _rows(panel, every):
-    """Decision rows: every `every`-th scheduled minute with a known price."""
-    index = np.arange(0, len(panel.base("state")), every)
+def _rows(panel, every, offset=0):
+    """Decision rows: every `every`-th scheduled minute from `offset` with a known price."""
+    index = np.arange(offset, len(panel.base("state")), every)
     return index[np.asarray(panel.base("state"))[index] >= 0]
 
 
@@ -140,8 +143,8 @@ def screen(panels, every=5, resamples=300, only=None, entry="close"):
 
     Declared before reading: an input passes for a label when the pooled correlation is
     at least four standard errors from zero, has the same sign in all three eras, and has
-    that sign in at least five of six products. Direction also needs |ic| >= 0.01 and
-    volatility |ic| >= 0.05.
+    that sign in at least five of six products. With fewer than five products given, every
+    one must have that sign. Direction also needs |ic| >= 0.01 and volatility |ic| >= 0.05.
     """
     targets = [f"{kind}_{h}" for kind in ("fwd", "lvol") for h in research.HORIZONS]
     names = sorted(set.intersection(*(set(p.feature_names) for p in panels)))
@@ -181,7 +184,8 @@ def screen(panels, every=5, resamples=300, only=None, entry="close"):
                 pooled["se"] > 0
                 and abs(pooled["ic"]) >= max(4 * pooled["se"], floor)
                 and all(np.sign(v) == sign for v in eras.values())
-                and sum(np.sign(v) == sign for v in each.values()) >= len(each) - 1
+                and sum(np.sign(v) == sign for v in each.values())
+                >= (len(each) - 1 if len(each) >= 5 else len(each))
             )
             found.append(
                 dict(feature=name, label=target, **pooled, eras=eras, products=each, passed=passed)
@@ -242,11 +246,11 @@ def event_study(panels):
     )
 
 
-def _matrix(panels, every, names):
+def _matrix(panels, every, names, offset=0):
     """Pooled decision rows: features, product code, dates and the panels' row indices."""
     blocks, codes, dates, picks = [], [], [], []
     for code, panel in enumerate(panels):
-        rows = _rows(panel, every)
+        rows = _rows(panel, every, offset)
         blocks.append(np.column_stack([np.asarray(panel.feature(n))[rows] for n in names]))
         codes.append(np.full(len(rows), code, np.float32))
         dates.append(np.asarray(panel.base("date"))[rows])
@@ -274,14 +278,11 @@ def _fit(model, x, y, train):
     return _Fitted(model, x, y, train)
 
 
-def _regressor():
-    return HistGradientBoostingRegressor(
-        max_iter=200,
-        learning_rate=0.05,
-        min_samples_leaf=200,
-        l2_regularization=1.0,
-        random_state=7,
-    )
+BOOSTING = dict(max_iter=200, learning_rate=0.05, min_samples_leaf=200, l2_regularization=1.0)
+
+
+def _regressor(seed=7):
+    return HistGradientBoostingRegressor(**BOOSTING, random_state=seed)
 
 
 def _folds(dates, first_test):
@@ -351,7 +352,28 @@ def _fold_means(folds):
     return {k: float(np.mean([f[k] for f in folds])) for k in keys}
 
 
-def bracket_model(panels, horizon=60, every=15, first_test=2015, entry="close", cost_model="base"):
+def _inputs(panels, only=None):
+    """The inputs every panel holds, or exactly the named ones when `only` is given."""
+    names = sorted(set.intersection(*(set(p.feature_names) for p in panels)))
+    if only is None:
+        return names
+    if set(only) - set(names):
+        raise ValueError(f"Inputs not in every panel: {sorted(set(only) - set(names))}")
+    return sorted(only)
+
+
+def bracket_model(
+    panels,
+    horizon=60,
+    every=15,
+    first_test=2015,
+    entry="close",
+    cost_model="base",
+    offset=0,
+    seed=7,
+    stops="level",
+    inputs=None,
+):
     """Does a model pick the trend rule's better trades, after costs?
 
     Declared before reading: the rule takes the side of the 60-minute change when the
@@ -368,23 +390,31 @@ def bracket_model(panels, horizon=60, every=15, first_test=2015, entry="close", 
 
     A decision whose horizon reaches a roll or unknown coverage has no outcome and is
     left out, in the ledger too. That drops it for a reason not known at the decision.
+
+    `offset` moves the decision rows inside the sampling interval and `seed` sets the
+    models' random state. `stops` is `level` for a stop filled at its level, or `gap` for
+    one filled at the worse of its level and that minute's first price. `inputs` names
+    the model's inputs, so fits on different products can use the same ones. Without it
+    the model uses every input all its panels hold.
     """
-    names = sorted(set.intersection(*(set(p.feature_names) for p in panels)))
-    x, dates, picks = _matrix(panels, every, names)
+    names = _inputs(panels, inputs)
+    x, dates, picks = _matrix(panels, every, names, offset)
     fast, slow = x[:, names.index("mom_60")], x[:, names.index("mom_240")]
     side = np.where(np.sign(fast) == np.sign(slow), np.sign(fast), 0.0)
-    gross, hit, last, dollars = [], [], [], []
+    gross, hit, last, gap, dollars = [], [], [], [], []
     start = 0
     for p, r in zip(panels, picks, strict=True):
-        found = _bracket(p, r, side[start : start + len(r)], horizon, entry)
+        found = _bracket(p, r, side[start : start + len(r)], horizon, entry, stops)
         gross.append(found[0])
         hit.append(found[1])
         last.append(found[2])
+        gap.append(found[3])
         dollars.append(
             np.asarray(p.base("sigma"), np.float64)[r] * np.sqrt(horizon) * _multiplier(p.product)
         )
         start += len(r)
     gross, hit, last = np.concatenate(gross), np.concatenate(hit), np.concatenate(last)
+    gap = np.concatenate(gap)
     dollars = np.concatenate(dollars)  # US dollars of one unit of result, for one contract
     product = np.concatenate(
         [np.full(len(r), p.product) for p, r in zip(panels, picks, strict=True)]
@@ -410,14 +440,8 @@ def bracket_model(panels, horizon=60, every=15, first_test=2015, entry="close", 
     for train, test_year in _folds(dates, first_test):
         train = train & usable
         test = (years == test_year) & usable
-        forecast = _fit(_regressor(), x, gross, train).predict(x[test])
-        classifier = HistGradientBoostingClassifier(
-            max_iter=200,
-            learning_rate=0.05,
-            min_samples_leaf=200,
-            l2_regularization=1.0,
-            random_state=7,
-        )
+        forecast = _fit(_regressor(seed), x, gross, train).predict(x[test])
+        classifier = HistGradientBoostingClassifier(**BOOSTING, random_state=seed)
         chance = _fit(classifier, x, (hit > 0).astype(float), train).chance(x[test])
         reached = (hit[test] > 0).astype(float)
         prevalence = float((hit[train] > 0).mean())
@@ -450,6 +474,8 @@ def bracket_model(panels, horizon=60, every=15, first_test=2015, entry="close", 
                 where[test],
                 last[test],
                 dollars[test],
+                hit[test],
+                gap[test],
             )
         )
     all_dates = np.concatenate([k[0] for k in kept])
@@ -460,10 +486,22 @@ def bracket_model(panels, horizon=60, every=15, first_test=2015, entry="close", 
     rule = stats.mean_by_date(net, all_dates)
     policy = stats.mean_by_date(np.where(take, net, np.nan), all_dates)
     names_of = np.concatenate([k[5] for k in kept])
-    by_product = {}
+    stopped = np.concatenate([k[9] for k in kept]) < 0
+    gapped = np.concatenate([k[10] for k in kept])
+    usd = net * np.concatenate([k[8] for k in kept])
+    ledger, held = _ledger(
+        names_of,
+        np.concatenate([k[6] for k in kept]),
+        np.concatenate([k[7] for k in kept]),
+        take,
+        usd,
+        all_dates,
+    )
+    by_product, daily = {}, {}
     for name in dict.fromkeys(names_of.tolist()):
         mine = names_of == name
         chosen = stats.mean_by_date(np.where(take & mine, net, np.nan), all_dates)
+        ends = take & mine & stopped
         by_product[name] = dict(
             rule_net=float(net[mine].mean()),
             policy_trades=int((take & mine).sum()),
@@ -472,23 +510,35 @@ def bracket_model(panels, horizon=60, every=15, first_test=2015, entry="close", 
             policy_net_ticks=float(net_ticks[take & mine].mean())
             if (take & mine).any()
             else np.nan,
+            policy_stops=int(ends.sum()),
+            # Stops whose minute opened beyond the stop, and that distance over all stops.
+            stop_gap_share=float((gapped[ends] > 0).mean()) if ends.any() else np.nan,
+            stop_gap_units=float(gapped[ends].mean()) if ends.any() else np.nan,
         )
-    ledger = _ledger(
-        names_of,
-        np.concatenate([k[6] for k in kept]),
-        np.concatenate([k[7] for k in kept]),
-        take,
-        net * np.concatenate([k[8] for k in kept]),
-        all_dates,
-    )
+        # Per clearing date: the policy's decisions and their net result in units, and the
+        # one-position ledger's trades and US dollars. Enough to pool runs afterwards.
+        days, day = np.unique(all_dates[take & mine], return_inverse=True)
+        book = np.searchsorted(days, all_dates[held & mine])
+        daily[name] = dict(
+            date=days.tolist(),
+            n=np.bincount(day, minlength=len(days)).tolist(),
+            net=np.bincount(day, weights=net[take & mine], minlength=len(days)).tolist(),
+            ledger_n=np.bincount(book, minlength=len(days)).tolist(),
+            ledger_usd=np.bincount(book, weights=usd[held & mine], minlength=len(days)).tolist(),
+        )
     return dict(
         declared=bracket_model.__doc__.split("Declared before reading:")[1].strip(),
         horizon=horizon,
         entry=entry,
         cost_model=cost_model,
+        offset=offset,
+        seed=seed,
+        stops=stops,
+        inputs=names,
         by_product=by_product,
         ledger=ledger,
-        sampling=f"every {every} scheduled minutes",
+        daily=daily,
+        sampling=f"every {every} scheduled minutes from row {offset}",
         units="volatility over the horizon; net subtracts the round-trip cost",
         folds=folds,
         rule=dict(**rule, gross=float(gross_all.mean()), net_ticks=float(net_ticks.mean())),
@@ -593,8 +643,6 @@ def spread_calibration(panels, archive):
     """
     import databento as db
 
-    from . import periods
-
     chicago = rc.zone("America/Chicago")
     products = [p.product for p in panels]
     # Logged before any file is opened, so a run that fails part-way is still on record.
@@ -656,27 +704,31 @@ def spread_calibration(panels, archive):
     )
 
 
-def _bracket(panel, rows, side, horizon, entry):
+def _bracket(panel, rows, side, horizon, entry, stops="level"):
     """Each decision's bracket trade on its side: the result in volatility units, the
-    ending (+1 target, -1 stop, 0 neither) and the row where it ends. Missing where there
-    is no side or the horizon leaves the decision's contract or known coverage.
+    ending (+1 target, -1 stop, 0 neither), the row where it ends and how far the stop's
+    minute opened beyond the stop. Missing where there is no side or the horizon leaves
+    the decision's contract or known coverage.
 
     The stop and target stay anchored on the decision close. `close` enters there.
     `next_open` enters at the next minute's first price, which is the carried last trade
     when that minute has none. An entry already beyond the stop or the target is closed
-    at once for no gain or loss, and still pays its cost.
+    at once for no gain or loss, and still pays its cost. With `stops` set to `gap`, a
+    stop whose minute opened beyond it fills at that first price.
     """
     if entry not in ("close", "next_open"):
         raise ValueError("Choose entry at the close or at the next_open")
+    if stops not in ("level", "gap"):
+        raise ValueError("Choose stops filled at their level or at the gap")
     cont = np.asarray(panel.base("continuous"), np.float64)
     offset = np.asarray(panel.base("close"), np.float64) - cont
     known = (side != 0) & ~np.isnan(np.asarray(panel.label(f"fwd_{horizon}"))[rows])
     at = rows[known]
-    paid = cont[at]
-    if entry == "next_open":
-        paid = (np.asarray(panel.base("open"), np.float64) - offset)[at + 1]
+    first = np.asarray(panel.base("open"), np.float64) - offset
+    paid = first[at + 1] if entry == "next_open" else cont[at]
     unit = np.asarray(panel.base("sigma"), np.float64)[at] * np.sqrt(horizon)
     found = trades.bracket_trades(
+        first,
         np.asarray(panel.base("high"), np.float64) - offset,
         np.asarray(panel.base("low"), np.float64) - offset,
         cont,
@@ -688,12 +740,14 @@ def _bracket(panel, rows, side, horizon, entry):
         horizon,
         research.STOP,
         research.TARGET,
+        stops == "gap",
     )
     result = np.full(len(rows), np.nan)
     ending = np.full(len(rows), np.nan)
     last = np.full(len(rows), -1, np.int64)
-    result[known], ending[known], last[known] = found
-    return result, ending, last
+    gap = np.full(len(rows), np.nan)
+    result[known], ending[known], last[known], gap[known] = found
+    return result, ending, last, gap
 
 
 def _ledger(product, rows, last, take, usd, dates):
@@ -701,12 +755,15 @@ def _ledger(product, rows, last, take, usd, dates):
     taken only when the previous trade of that product has ended. Results are in US
     dollars for one contract, by the trade's decision date. A product's drawdown follows
     its trades in order. The combined drawdown is on daily totals over all products, so
-    it does not depend on the order of trades inside a date."""
+    it does not depend on the order of trades inside a date. Also returns a mask of the
+    decisions the ledger took."""
     found, everything = {}, []
+    held = np.zeros(len(product), bool)
     for name in dict.fromkeys(product.tolist()):
         mine = np.flatnonzero((product == name) & take)
         mine = mine[np.argsort(rows[mine], kind="stable")]
         kept = mine[trades.sequential(rows[mine], last[mine])]
+        held[kept] = True
         dollars = usd[kept]
         years = dates[kept] // 10000
         found[name] = dict(
@@ -731,7 +788,7 @@ def _ledger(product, rows, last, take, usd, dates):
         daily_drawdown_usd=trades.drawdown(daily),
         by_year={int(y): float(daily[days // 10000 == y].sum()) for y in np.unique(days // 10000)},
     )
-    return found
+    return found, held
 
 
 STUDY = {
@@ -745,22 +802,65 @@ STUDY = {
 }
 
 
-def run(name, products, root=research.PANELS, out=STUDIES, **options):
-    """Run one study on the latest development panels and store its summary."""
-    panels = [research.latest(p, "development", root) for p in products]
-    result = STUDY[name](panels, **options)
+def _identity(name, panels, options, also=()):
+    """What a study's summary depends on: the panels in the order given, their peers,
+    the options, the bracket distances and contract multipliers read when it runs, the
+    version of the model library, and the code of this module, the panel modules, the
+    two it calculates with and any module named in `also`."""
+    products = [p.product for p in panels]
+    if len(set(products)) != len(products):
+        raise ValueError("Give each product once")
     code = hashlib.sha256()
-    for module in (Path(__file__), Path(stats.__file__), Path(trades.__file__)):
-        code.update(module.read_bytes())
-    identity = dict(
+    modules = (__file__, stats.__file__, trades.__file__, research.__file__, kernels.__file__)
+    for module in (*modules, *also):
+        code.update(Path(module).read_bytes())
+    return dict(
         study=name,
-        panels={p.product: p.manifest["panel_id"] for p in panels},
+        panels=[[p.product, p.manifest["panel_id"]] for p in panels],
         peers={p.product: p.manifest.get("peers", {}) for p in panels},
         options=options,
+        terms=dict(
+            stop=research.STOP,
+            target=research.TARGET,
+            multipliers={p: _multiplier(p) for p in products},
+        ),
+        estimator=f"scikit-learn {sklearn.__version__}",
         code=code.hexdigest(),
     )
-    study_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    folder = Path(out) / f"{name}-{study_id[:12]}"
+
+
+def _study_id(identity):
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
+def stored(name, panels, out=STUDIES, **options):
+    """The stored summary of a study on these panels with exactly these options, built
+    with the current code, or None."""
+    identity = _identity(name, panels, options)
+    path = Path(out) / f"{name}-{_study_id(identity)[:12]}" / "summary.json"
+    if not path.exists():
+        return None
+    found = json.loads(path.read_text())
+    # The folder name is a short prefix: the summary must carry the whole identity.
+    if {k: found.get(k) for k in identity} != json.loads(json.dumps(identity)):
+        raise ValueError(f"{path} was not made by this study on these inputs")
+    return found
+
+
+def _keep(identity, result, out=STUDIES):
+    """Store a summary under its identity."""
+    study_id = _study_id(identity)
+    folder = Path(out) / f"{identity['study']}-{study_id[:12]}"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "summary.json").write_text(json.dumps(identity | result, indent=1, default=float))
-    return dict(study=name, folder=str(folder), study_id=study_id)
+    return dict(study=identity["study"], folder=str(folder), study_id=study_id)
+
+
+def run(name, products, root=research.PANELS, out=STUDIES, inputs_of=None, **options):
+    """Run one study on the latest development panels and store its summary. With
+    `inputs_of`, a model uses only the inputs those products' panels all hold."""
+    panels = [research.latest(p, "development", root) for p in products]
+    if inputs_of:
+        options["inputs"] = _inputs([research.latest(p, "development", root) for p in inputs_of])
+    identity = _identity(name, panels, options)
+    return _keep(identity, STUDY[name](panels, **options), out)

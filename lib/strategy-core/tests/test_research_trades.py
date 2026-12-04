@@ -8,14 +8,18 @@ LOW = np.array([10, 9.5, 10.0, 8.8, 10.0, 10.0])
 CLOSE = np.array([10, 10.2, 11.0, 9.0, 10.0, 10.0])
 
 
-def trade(entry, base, unit, row, side, horizon):
+FIRST = np.array([10, 10.0, 10.4, 9.9, 10.0, 10.0])
+
+
+def trade(entry, base, unit, row, side, horizon, gaps=False, detail=False):
     """One bracket with a stop of 1 and a target of 2: result, ending and last row."""
     one = lambda v, kind=np.float64: np.array([v], kind)  # noqa: E731
     found = trades.bracket_trades(
-        HIGH, LOW, CLOSE, one(entry), one(base), one(unit), one(row, np.int64), one(side),
-        horizon, 1.0, 2.0,
+        FIRST, HIGH, LOW, CLOSE, one(entry), one(base), one(unit), one(row, np.int64), one(side),
+        horizon, 1.0, 2.0, gaps,
     )  # fmt: skip
-    return float(found[0][0]), int(found[1][0]), int(found[2][0])
+    answer = float(found[0][0]), int(found[1][0]), int(found[2][0])
+    return (*answer, float(found[3][0])) if detail else answer
 
 
 def test_a_bracket_ends_at_the_first_touch_or_at_its_horizon():
@@ -44,6 +48,18 @@ def test_an_entry_beyond_a_level_is_closed_at_once_for_nothing():
     assert trade(9.0, 10.0, 1.0, 0, 1, 4) == (0.0, 0, 1)  # at the stop exactly
     assert trade(12.5, 10.0, 1.0, 0, 1, 4) == (0.0, 0, 1)  # past the target
     assert trade(11.5, 10.0, 1.0, 0, -1, 4) == (0.0, 0, 1)  # a short above its stop
+
+
+def test_a_stop_whose_minute_opens_beyond_it_fills_at_that_first_price_when_asked():
+    # A long from 11 with unit 1 has its stop at 10. Row 3 opens at 9.9, under the stop.
+    level = trade(11.0, 11.0, 1.0, 2, 1, 3, detail=True)
+    assert level[:3] == (-1.0, -1, 3) and level[3] == np.float64(10.0 - 9.9)  # gap measured
+    worse = trade(11.0, 11.0, 1.0, 2, 1, 3, gaps=True, detail=True)
+    assert worse[1:3] == (-1, 3) and worse[0] == (9.9 - 11.0) / 1.0 and worse[3] == level[3]
+    # A stop met inside its minute has no gap and fills at its level either way.
+    assert trade(10.0, 10.0, 1.0, 2, 1, 3, gaps=True, detail=True) == (-1.0, -1, 3, 0.0)
+    # A target never fills better than its level.
+    assert trade(10.0, 10.0, 1.0, 0, 1, 4, gaps=True, detail=True) == (2.0, 1, 2, 0.0)
 
 
 def test_a_single_position_skips_decisions_made_while_it_is_open():
