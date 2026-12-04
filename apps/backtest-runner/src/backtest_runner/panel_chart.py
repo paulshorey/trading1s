@@ -7,12 +7,14 @@ the inputs. The buckets are a display of the panel and never feed a model.
 """
 
 import threading
+from datetime import date
 from pathlib import Path
 
 import numpy as np
 from strategy_core.market import SECOND
 
 from . import panel as research
+from .periods import DEVELOPMENT
 from .signal_chart import numbers
 
 MINUTE = 60
@@ -21,6 +23,8 @@ DAY = 86400
 LEVELS = (60, 300, 900, 3600, 14400, DAY)
 BUCKET_LIMIT = 6000
 COLUMN_LIMIT = 24
+# A range outside these UTC seconds (1970 to 2100) is refused before any arithmetic on it.
+FAR = 4_102_444_800
 
 # The sign of each lookback, stacked so timeframes can be compared at one glance. A rung is
 # (label, columns, centre): one column reads above or below its centre. Two columns are a
@@ -88,6 +92,38 @@ def family(name):
     return "Other"
 
 
+def label_unit(name):
+    """The unit an outcome is measured in, from its name."""
+    if name.startswith("same_date"):
+        return "flag"
+    if name.endswith(tuple(f"_hit_{h}" for h in research.HORIZONS)):
+        return "bracket_result"
+    if name.startswith("lvol"):
+        return "log_ratio"
+    return "atr"
+
+
+def reviewable(panel):
+    """Refuse a panel that is not wholly inside the development period, whatever its
+    folder is called."""
+    manifest = panel.manifest
+    first, last = (date.fromisoformat(manifest[k]) for k in ("start", "end"))
+    dates = panel.base("date")
+    limit = DEVELOPMENT[1].year * 10000 + DEVELOPMENT[1].month * 100 + DEVELOPMENT[1].day
+    if (
+        manifest["period"] != "development"
+        or first < DEVELOPMENT[0]
+        or last > DEVELOPMENT[1]
+        or (len(dates) and int(dates[-1]) > limit)
+    ):
+        raise ValueError("Only a development panel is open for review")
+
+
+def _range(start, end):
+    if not 0 <= start < end <= FAR:
+        raise ValueError("Range end must follow its start, in UTC seconds")
+
+
 def _iso(day):
     return f"{day // 10000:04d}-{day // 100 % 100:02d}-{day % 100:02d}"
 
@@ -118,10 +154,11 @@ def _sign(panel, rung, rows):
 class Loaded:
     """One product's panel with its scheduled segments laid out for a chart axis."""
 
-    def __init__(self, panel):
-        if panel.manifest["period"] != "development":
-            raise ValueError("Only a development panel is open for review")
+    def __init__(self, panel, revision):
+        reviewable(panel)
         self.panel = panel
+        # Changes when the panel is rebuilt or its manifest is rewritten in place.
+        self.revision = revision
         self.end_ns = panel.base("end_ns")
         segment = np.asarray(panel.base("segment"))
         dates = np.asarray(panel.base("date"))
@@ -147,14 +184,19 @@ class PanelCharts:
         self.loaded = {}
         self.lock = threading.Lock()
 
-    def catalog(self):
-        """Products with a development panel, and the latest panel of each."""
+    def _products(self):
         found = {}
         for path in sorted(self.root.glob("*-development-*/manifest.json")):
             found.setdefault(path.parent.name.split("-development-")[0], None)
+        return list(found)
+
+    def catalog(self):
+        """Products with a development panel, and the latest panel of each."""
         result = {}
-        for product in found:
-            manifest = research.latest(product, "development", self.root).manifest
+        for product in self._products():
+            panel = research.latest(product, "development", self.root)
+            reviewable(panel)
+            manifest = panel.manifest
             result[product] = dict(
                 panel=manifest["panel_id"],
                 start=manifest["start"],
@@ -166,11 +208,14 @@ class PanelCharts:
     def _load(self, product):
         if not product.isalnum():
             raise ValueError("Choose a product with a development panel")
-        panel = research.latest(product, "development", self.root)
+        # Resolved under the lock, so a slow request cannot put an older panel back.
         with self.lock:
+            panel = research.latest(product, "development", self.root)
+            stamp = (panel.folder / "manifest.json").stat().st_mtime_ns
+            revision = f"{panel.manifest['panel_id']}.{stamp}"
             held = self.loaded.get(product)
-            if held is None or held.panel.folder != panel.folder:
-                held = self.loaded[product] = Loaded(panel)
+            if held is None or held.revision != revision:
+                held = self.loaded[product] = Loaded(panel, revision)
         return held
 
     def timeline(self, product):
@@ -180,6 +225,7 @@ class PanelCharts:
         return dict(
             product=product,
             panel=manifest["panel_id"],
+            revision=held.revision,
             start=manifest["start"],
             end=manifest["end"],
             calendar_edition=manifest["calendar_edition"],
@@ -192,7 +238,9 @@ class PanelCharts:
                 [f["name"], f["unit"], f["description"], family(f["name"])]
                 for f in manifest["features"]
             ],
-            labels=[[f["name"], f["description"]] for f in manifest["labels"]],
+            labels=[
+                [f["name"], f["description"], label_unit(f["name"])] for f in manifest["labels"]
+            ],
             rolls=[[r["date"], r["front"]] for r in manifest["rolls"]],
             ladders=[
                 dict(
@@ -210,12 +258,14 @@ class PanelCharts:
 
     def window(self, product, start, end, step, columns=(), labels=()):
         """Buckets whose last minute ends in (start, end], after both are widened to the
-        bucket grid. A day bucket is a whole clearing date. Candles use printed minutes
-        only, so a bucket without a print has no candle."""
+        bucket grid. Below a day, a bucket never joins two segments. A day bucket is one
+        whole clearing date with every segment it holds, and the range widens to the
+        clearing dates it touches: the returned start and end are the bounds of what came
+        back. Candles use printed minutes only, so a bucket without a print has no candle.
+        The revision names the panel the buckets were read from."""
         if step not in LEVELS:
             raise ValueError(f"Choose a resolution from {list(LEVELS)} seconds")
-        if start >= end:
-            raise ValueError("Range end must follow its start")
+        _range(start, end)
         held = self._load(product)
         panel = held.panel
         columns, labels = list(dict.fromkeys(columns)), list(dict.fromkeys(labels))
@@ -226,11 +276,12 @@ class PanelCharts:
         ]:
             if name not in known:
                 raise ValueError(f"The {product} panel has no column {name}")
-        start, end = start // step * step, -(-end // step) * step
+        if step != DAY:  # a clearing date has no place on a UTC grid
+            start, end = start // step * step, -(-end // step) * step
         lo = int(np.searchsorted(held.end_ns, start * SECOND, side="right"))
         hi = int(np.searchsorted(held.end_ns, end * SECOND, side="right"))
         result = dict(start=start, end=end, step=step, product=product)
-        result["panel"] = panel.manifest["panel_id"]
+        result.update(panel=panel.manifest["panel_id"], revision=held.revision)
         empty = dict(t=[], columns={}, labels={}, ladders={})
         if lo >= hi:
             return result | empty
@@ -238,6 +289,8 @@ class PanelCharts:
         if step == DAY:  # whole clearing dates at both edges
             lo = int(np.searchsorted(dates, dates[lo], side="left"))
             hi = int(np.searchsorted(dates, dates[hi - 1], side="right"))
+            result["start"] = int(held.end_ns[lo]) // SECOND - MINUTE
+            result["end"] = int(held.end_ns[hi - 1]) // SECOND
         rows = hi - lo
         if rows * MINUTE / step > BUCKET_LIMIT * 1.2:
             raise ValueError("Zoom in or choose a coarser resolution for this range")
@@ -264,6 +317,10 @@ class PanelCharts:
         volume = np.where(printed, np.asarray(panel.base("volume")[lo:hi]), 0.0)
         any_print = np.maximum.reduceat(printed, starts)
         any_unknown = np.minimum.reduceat(state, starts) < 0
+        # A bucket with no known minute has no measured volume. Zero would say it was quiet.
+        total = np.where(
+            np.maximum.reduceat(state, starts) < 0, np.nan, np.add.reduceat(volume, starts)
+        )
         at = lo + lasts
         result.update(
             t=ends[lasts].tolist(),
@@ -272,7 +329,7 @@ class PanelCharts:
             h=numbers(np.fmax.reduceat(price("high"), starts)),
             l=numbers(np.fmin.reduceat(price("low"), starts)),
             c=numbers(pick(price("close"), _last(printed, starts))),
-            v=numbers(np.add.reduceat(volume, starts)),
+            v=numbers(total),
             columns={name: numbers(panel.feature(name)[at], 5) for name in columns},
             labels={name: numbers(panel.label(name)[at], 5) for name in labels},
             ladders={
@@ -291,5 +348,8 @@ class PanelCharts:
         stops at the end of the dates open for review."""
         from .chart_overlays import EVENT_LIMIT, events
 
+        _range(start, end)
+        if limit < 1:
+            raise ValueError("Ask for at least one event")
         self._load(product)
         return events(product, start, end, min(EVENT_LIMIT, limit))

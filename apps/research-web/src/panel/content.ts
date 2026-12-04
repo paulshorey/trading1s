@@ -7,7 +7,14 @@ import type {
   VLine,
 } from "@lib/research-charts";
 import type { EventsData } from "@/signals/data";
-import { compact, duration, fixed, signed, title } from "@/signals/format";
+import {
+  compact,
+  duration,
+  fixed,
+  signed,
+  tickDigits,
+  title,
+} from "@/signals/format";
 import { DOWN, EVENT_COLORS, FLAT, UP, WARN } from "@/signals/panes";
 import type { PanelTimeline, PanelWindow } from "@/panel/data";
 import { unitName } from "@/units";
@@ -60,6 +67,19 @@ function form(name: string, unit: string) {
   if (name.startsWith("range_pos"))
     return { range: [0, 1] as [number, number], guides: [0.5], show: fixed };
   if (name.startsWith("activity_")) return { guides: [], show: fixed };
+  if (unit === "flag")
+    return {
+      range: [0, 1] as [number, number],
+      guides: [],
+      show: (v: number | null | undefined) => fixed(v, 0),
+    };
+  if (unit === "bracket_result")
+    return {
+      range: [-1, 1] as [number, number],
+      guides: [0],
+      show: (v: number | null | undefined) =>
+        v == null ? "—" : v > 0 ? "target" : v < 0 ? "stop" : "neither",
+    };
   return { guides: [0], show: signed };
 }
 
@@ -86,12 +106,11 @@ export function buildPanelContent(input: {
   const { t, step } = data;
   const gap = step >= 86400 ? Infinity : Math.max(step * 1.5, 90);
   const units = new Map(timeline.features.map(([name, unit]) => [name, unit]));
-  const price = (v: number | null | undefined) =>
-    v == null
-      ? "—"
-      : v.toFixed(
-          Math.min(6, Math.max(0, -Math.floor(Math.log10(timeline.tick)))),
-        );
+  const outcomes = new Map(
+    timeline.labels.map(([name, , unit]) => [name, unit]),
+  );
+  const digits = tickDigits(timeline.tick);
+  const price = (v: number | null | undefined) => fixed(v, digits);
 
   const panes: Pane[] = [
     {
@@ -144,8 +163,17 @@ export function buildPanelContent(input: {
             ((data.c![i] ?? 0) >= (data.o![i] ?? 0) ? UP : DOWN) + "b0",
         },
       ],
-      legend: (i) =>
-        i === null ? [] : [{ label: "volume", value: compact(data.v![i]) }],
+      legend: (i) => {
+        if (i === null) return [];
+        // Unknown minutes add nothing, so the total of a bucket that holds one is partial.
+        const partial = data.quality?.[i] === 2 && data.v![i] != null;
+        return [
+          {
+            label: partial ? "volume of the known minutes" : "volume",
+            value: data.v![i] == null ? "unknown" : compact(data.v![i]),
+          },
+        ];
+      },
     });
 
   const line = (
@@ -197,7 +225,13 @@ export function buildPanelContent(input: {
     line(`in:${name}`, name, name, units.get(name) ?? "", LINE);
   // Outcomes are known only after the decision, so they wear the warning colour.
   for (const name of settings.labels)
-    line(`out:${name}`, `Outcome · ${name}`, name, "volatility units", WARN);
+    line(
+      `out:${name}`,
+      `Outcome · ${name}`,
+      name,
+      outcomes.get(name) ?? "",
+      WARN,
+    );
 
   const rows = timeline.ladders.flatMap((ladder) =>
     settings.ladders[ladder.id]

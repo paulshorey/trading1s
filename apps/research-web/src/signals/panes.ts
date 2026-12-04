@@ -18,7 +18,7 @@ import type {
   Trades,
   WindowData,
 } from "@/signals/data";
-import { compact, fixed, signed, title } from "@/signals/format";
+import { compact, fixed, signed, tickDigits, title } from "@/signals/format";
 
 // Identity colors for the three timeframes and a polarity pair, validated together on the
 // chart surface for colour-vision separation.
@@ -207,15 +207,7 @@ export function buildContent(input: {
   const t = data.t;
   const step = data.step;
   const gap = step >= 86400 ? Infinity : Math.max(step * 1.5, 90);
-  // Enough decimals to write a price on the tick grid exactly (ZN trades in 64ths).
-  let digits = 0;
-  while (
-    digits < 6 &&
-    Math.abs(
-      timeline.tick * 10 ** digits - Math.round(timeline.tick * 10 ** digits),
-    ) > 1e-9
-  )
-    digits++;
+  const digits = tickDigits(timeline.tick);
   const price = (v: number | null | undefined) => fixed(v, digits);
   const frame = (i: number) => data.frames[frames[i]] ?? {};
   const structure = (i: number, field: string) =>

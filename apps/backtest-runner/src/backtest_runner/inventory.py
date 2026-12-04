@@ -6,6 +6,7 @@ rules are a hand-kept record of what has been tried: each result is copied from 
 it links to, and a rule that is `off` is kept without being a candidate.
 """
 
+import math
 from pathlib import Path
 
 from strategy_core import decision_structure
@@ -13,7 +14,7 @@ from strategy_core.delivery_features import CLOCKS, FEATURES
 from strategy_core.native_windows import FRAMES
 
 from . import panel as research
-from .panel_chart import family
+from .panel_chart import family, label_unit, reviewable
 
 ENGINE = {
     "rsi": ("input", "Same-phase Wilder RSI"),
@@ -218,13 +219,25 @@ def _screens(panels, out):
 
     found = {}
     for entry in ENTRIES:
-        try:
-            summary = studies.stored("screen", panels, out or studies.STUDIES, entry=entry)
-        except ValueError:
-            summary = None
-        if summary:
-            found[entry] = summary
+        # A screen run without --entry prices at the close and stores no option.
+        for options in (dict(entry=entry), {}) if entry == "close" else (dict(entry=entry),):
+            try:
+                summary = studies.stored("screen", panels, out or studies.STUDIES, **options)
+            except ValueError:
+                summary = None
+            if summary:
+                found[entry] = summary
+                break
     return found
+
+
+def _finite(value):
+    """A stored statistic for JSON: an undefined one (too few observations) is None."""
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, float) and not math.isfinite(value):
+        return None
+    return value
 
 
 def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN", "6E")):
@@ -236,6 +249,8 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
     }
     products = [p for p in order if p in built] + sorted(built - set(order))
     panels = [research.latest(p, "development", root) for p in products]
+    for panel in panels:
+        reviewable(panel)
     inputs = {}
     for panel in panels:
         for f in panel.manifest["features"]:
@@ -251,12 +266,15 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
                 ),
             )
             row["products"].append(panel.product)
-    screens = _screens(panels, out) if panels else {}
+    # The screen was declared on the research products together. A panel of any other
+    # product is listed, and does not change which stored screen is looked up.
+    screened = [p for p in panels if p.product in order]
+    screens = _screens(screened, out) if screened else {}
     for entry, summary in screens.items():
         for r in summary["rows"]:
             cell = dict(ic=r["ic"], se=r["se"], passed=r["passed"], eras=r["eras"])
             cell["products"] = r["products"]
-            inputs[r["feature"]]["screen"].setdefault(entry, {})[r["label"]] = cell
+            inputs[r["feature"]]["screen"].setdefault(entry, {})[r["label"]] = _finite(cell)
     frames = [f.name for f in FRAMES]
     engine = [
         dict(name=name, unit=unit.value, kind=ENGINE[name][0], description=ENGINE[name][1], per=per)
@@ -269,6 +287,7 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
     ]
     return dict(
         products=products,
+        screened=[p.product for p in screened],
         panels={
             p.product: dict(
                 panel=p.manifest["panel_id"],
@@ -279,7 +298,9 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
             for p in panels
         },
         inputs=list(inputs.values()),
-        labels=panels[0].manifest["labels"] if panels else [],
+        labels=[f | dict(unit=label_unit(f["name"])) for f in panels[0].manifest["labels"]]
+        if panels
+        else [],
         screens={
             entry: dict(
                 declared=s["declared"],

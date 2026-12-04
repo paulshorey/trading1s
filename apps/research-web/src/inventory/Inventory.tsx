@@ -4,12 +4,13 @@ import { api } from "@/api";
 import { unitName } from "@/units";
 import "@/inventory/inventory.css";
 
+/** A statistic is null when too few observations defined it. */
 type Cell = {
-  ic: number;
-  se: number;
+  ic: number | null;
+  se: number | null;
   passed: boolean;
-  eras: Record<string, number>;
-  products: Record<string, number>;
+  eras: Record<string, number | null>;
+  products: Record<string, number | null>;
 };
 type Input = {
   name: string;
@@ -39,7 +40,9 @@ type InventoryData = {
     { panel: string; start: string; end: string; rows: number }
   >;
   inputs: Input[];
-  labels: { name: string; description: string }[];
+  /** The products whose panels the screen reads together. */
+  screened: string[];
+  labels: { name: string; description: string; unit: string }[];
   screens: Record<
     string,
     { declared: string; sampling: string; pairs_tested: number; passed: number }
@@ -64,16 +67,24 @@ const STATES: Record<string, string> = {
   passed: "Passed its screen",
   off: "Kept, switched off",
 };
-const signed = (v: number, digits = 3) =>
-  (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(digits);
+const signed = (v: number | null, digits = 3) =>
+  v == null
+    ? "not defined"
+    : (v > 0 ? "+" : v < 0 ? "−" : "") + Math.abs(v).toFixed(digits);
 
 /** A correlation as a tinted cell: green above zero, red below, stronger when larger. */
 function Value({ cell, full }: { cell?: Cell; full: number }) {
   if (!cell) return <td className="none">·</td>;
+  if (cell.ic == null)
+    return (
+      <td className="none" title="Too few observations to define it">
+        n/a
+      </td>
+    );
   const strength = Math.min(1, Math.abs(cell.ic) / full);
   const tint = cell.ic >= 0 ? "0, 168, 136" : "235, 98, 99";
   const detail = [
-    `${signed(cell.ic)} (se ${cell.se.toFixed(4)})${cell.passed ? ", passed" : ""}`,
+    `${signed(cell.ic)} (se ${cell.se == null ? "not defined" : cell.se.toFixed(4)})${cell.passed ? ", passed" : ""}`,
     ...Object.entries(cell.eras).map(([k, v]) => `${k}: ${signed(v)}`),
     ...Object.entries(cell.products).map(([k, v]) => `${k}: ${signed(v)}`),
   ].join("\n");
@@ -128,9 +139,10 @@ function Inputs({ data }: { data: InventoryData }) {
         {data.panels[product]?.end}. Each cell is a rank correlation with what
         followed: the move (direction) and the volatility over the next 5, 15,
         60 and 240 minutes. Negative direction means the input points against
-        the next move. Outlined cells passed the declared screen. Hover a cell
-        for eras and products. These are exploration results on development
-        data, without fills.
+        the next move. Outlined cells passed the declared screen. A dot means
+        the input is not in every screened panel, so the screen did not read it.
+        Hover a cell for eras and products. These are exploration results on
+        development data, without fills.
       </p>
       <div className="controls">
         <input
@@ -179,7 +191,7 @@ function Inputs({ data }: { data: InventoryData }) {
         <p className="declared">
           No stored screen matches the current panels and code. Run{" "}
           <code>
-            uv run research study screen {data.products.join(" ")} --entry
+            uv run research study screen {data.screened.join(" ")} --entry
             next_open
           </code>
           .
@@ -430,6 +442,7 @@ function App() {
                   {data.labels.map((label) => (
                     <tr key={label.name}>
                       <th>{label.name}</th>
+                      <td>{unitName(label.unit)}</td>
                       <td>{label.description}</td>
                     </tr>
                   ))}

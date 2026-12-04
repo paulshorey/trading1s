@@ -15,7 +15,7 @@ INPUTS = dict(
 )
 
 
-def fake_panel(root, product="NQ", extra=(), period="development"):
+def fake_panel(root, product="NQ", extra=(), period="development", end="2022-12-31"):
     """Two clearing dates of minute rows. The first has one 120-minute segment. The second
     has two of 60 minutes, fifteen minutes apart."""
     segments = [(20200106, OPEN, 120), (20200107, OPEN + 86400, 60), (20200107, OPEN + 90900, 60)]
@@ -52,7 +52,7 @@ def fake_panel(root, product="NQ", extra=(), period="development"):
         **{name: np.arange(n, dtype=float) for name in extra},
     )
     features = {k: np.where(state < 0, np.nan, v).astype(np.float32) for k, v in features.items()}
-    labels = dict(fwd_60=(wave * 2).astype(np.float32))
+    labels = dict(fwd_60=(wave * 2).astype(np.float32), long_hit_60=np.sign(wave))
     folder = root / f"{product}-{period}-test{product}"
     for part, columns in (("base", base), ("features", features), ("labels", labels)):
         (folder / part).mkdir(parents=True)
@@ -63,13 +63,13 @@ def fake_panel(root, product="NQ", extra=(), period="development"):
         product=product,
         period=period,
         start="2010-06-07",
-        end="2022-12-31",
+        end=end,
         calendar_edition="test",
         rows=n,
         features=[
             dict(name=k, unit=INPUTS.get(k, "seconds"), description=f"About {k}") for k in features
         ],
-        labels=[dict(name="fwd_60", description="Close change over the horizon")],
+        labels=[dict(name=name, description=f"About {name}") for name in labels],
         rolls=[dict(date="2020-01-07", front="2020-03", gap=1.5)],
     )
     (folder / "manifest.json").write_text(json.dumps(manifest))
@@ -90,6 +90,16 @@ def test_the_timeline_lays_out_segments_and_what_can_be_drawn(tmp_path):
     ]
     assert found["features"][0] == ["mom_5", "atr", "About mom_5", "Momentum"]
     assert found["rolls"] == [["2020-01-07", "2020-03"]] and found["tick"] == 0.25
+    # An outcome carries its own unit: a bracket result is a code, not a size.
+    assert found["labels"] == [
+        ["fwd_60", "About fwd_60", "atr"],
+        ["long_hit_60", "About long_hit_60", "bracket_result"],
+    ]
+    assert [panel_chart.label_unit(n) for n in ("same_date_60", "lvol_60", "next_open")] == [
+        "flag",
+        "log_ratio",
+        "atr",
+    ]
     # Only rungs whose inputs this panel holds are offered.
     ladders = {ladder["id"]: ladder["rungs"] for ladder in found["ladders"]}
     assert ladders == dict(momentum=["5m", "1h"], rsi=["15m"], range=[], structure=["1h"])
@@ -108,6 +118,8 @@ def test_a_window_buckets_printed_minutes_and_samples_inputs_at_the_last_one(tmp
     # A quiet minute has no candle and an unknown minute is marked.
     assert minute["c"][5] is None and minute["quality"][5] == 1
     assert minute["c"][12] is None and minute["quality"][12] == 2
+    # Quiet is a measured zero. Unknown is not a measurement.
+    assert minute["v"][5] == 0.0 and minute["v"][12] is None
     assert minute["columns"]["mom_5"][12] is None and minute["labels"] == {}
 
     five = charts.window("NQ", OPEN + 30, OPEN + 1170, 300, ["mom_5", "rsi_15"], ["fwd_60"])
@@ -138,11 +150,21 @@ def test_buckets_stop_at_segments_and_a_day_bucket_is_a_whole_date(tmp_path):
     # An hour bucket would span the fifteen-minute closure on the second date.
     hours = charts.window("NQ", OPEN + 86400, OPEN + 94500, 3600)
     assert hours["t"] == [OPEN + 90000, OPEN + 93600, OPEN + 94500]
-    # A range inside each date still returns both whole dates.
+    # A day bucket is deliberately one whole clearing date: it joins the date's segments.
+    # A range that touches two dates returns both, and the bounds say what came back.
     days = charts.window("NQ", OPEN + 3600, OPEN + 86400 + 600, 86400)
     assert days["t"] == [OPEN + 7200, OPEN + 94500]
+    assert (days["start"], days["end"]) == (OPEN, OPEN + 94500)
     assert days["o"] == [99.75, 129.75] and days["c"] == [129.75, 159.75]
     assert days["v"] == [1140.0, 1200.0] and days["quality"] == [2, 0]
+    # A range inside one date returns that date alone, whatever UTC day it falls in.
+    for start, end in ((OPEN + 60, OPEN + 120), (OPEN + 3600, OPEN + 7200)):
+        one = charts.window("NQ", start, end, 86400)
+        assert one["t"] == [OPEN + 7200] and (one["start"], one["end"]) == (OPEN, OPEN + 7200)
+    later = charts.window("NQ", OPEN + 90000, OPEN + 90900, 86400)  # only the closure
+    assert later["t"] == []
+    later = charts.window("NQ", OPEN + 90000, OPEN + 90960, 86400)
+    assert later["t"] == [OPEN + 94500] and later["start"] == OPEN + 86400
     assert charts.window("NQ", OPEN - 7200, OPEN - 3600, 60)["t"] == []
 
 
@@ -151,8 +173,13 @@ def test_a_window_refuses_what_it_cannot_draw(tmp_path, monkeypatch):
     charts = PanelCharts(tmp_path)
     with pytest.raises(ValueError, match="Choose a resolution"):
         charts.window("NQ", OPEN, OPEN + 600, 120)
-    with pytest.raises(ValueError, match="Range end must follow"):
-        charts.window("NQ", OPEN, OPEN, 60)
+    for start, end in ((OPEN, OPEN), (OPEN + 600, OPEN), (-(10**30), OPEN), (OPEN, 10**30)):
+        with pytest.raises(ValueError, match="Range end must follow"):
+            charts.window("NQ", start, end, 60)
+        with pytest.raises(ValueError, match="Range end must follow"):
+            charts.events("NQ", start, end, 10)
+    with pytest.raises(ValueError, match="at least one event"):
+        charts.events("NQ", OPEN, OPEN + 600, -5)
     with pytest.raises(ValueError, match="no column fwd_60"):
         charts.window("NQ", OPEN, OPEN + 600, 60, ["fwd_60"])  # a label is not an input
     with pytest.raises(ValueError, match="no column mom_5"):
@@ -174,7 +201,49 @@ def test_only_a_development_panel_is_served(tmp_path):
         charts.timeline("NQ")
     # A panel loaded directly is refused as well.
     with pytest.raises(ValueError, match="Only a development panel"):
-        panel_chart.Loaded(research.latest("NQ", "confirmation", tmp_path))
+        panel_chart.Loaded(research.latest("NQ", "confirmation", tmp_path), "r")
+    # So is one whose folder says development and whose dates run past it.
+    fake_panel(tmp_path / "named", end="2023-01-03")
+    with pytest.raises(ValueError, match="Only a development panel"):
+        PanelCharts(tmp_path / "named").timeline("NQ")
+    with pytest.raises(ValueError, match="Only a development panel"):
+        inventory.inventory(tmp_path / "named", tmp_path / "studies")
+    base, _, _ = fake_panel(tmp_path / "rows")
+    folder = tmp_path / "rows" / "NQ-development-testNQ"
+    np.save(folder / "base" / "date.npy", np.where(base["date"] > 20200106, 20230103, 20200106))
+    with pytest.raises(ValueError, match="Only a development panel"):
+        PanelCharts(tmp_path / "rows").timeline("NQ")
+
+
+def test_a_window_names_the_panel_revision_it_was_read_from(tmp_path):
+    import os
+
+    fake_panel(tmp_path)
+    charts = PanelCharts(tmp_path)
+    first = charts.timeline("NQ")
+    assert charts.window("NQ", OPEN, OPEN + 600, 60)["revision"] == first["revision"]
+    # The builder adds related-product inputs by rewriting the manifest in place.
+    path = tmp_path / "NQ-development-testNQ" / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["features"].append(dict(name="peer_es_mom_60", unit="atr", description="Peer"))
+    np.save(path.parent / "features" / "peer_es_mom_60.npy", np.zeros(manifest["rows"]))
+    path.write_text(json.dumps(manifest))
+    stamp = path.stat().st_mtime_ns + 1_000_000
+    os.utime(path, ns=(stamp, stamp))
+    window = charts.window("NQ", OPEN, OPEN + 600, 60, ["peer_es_mom_60"])
+    assert window["revision"] != first["revision"]
+    second = charts.timeline("NQ")
+    assert second["revision"] == window["revision"]
+    assert second["features"][-1][0] == "peer_es_mom_60"
+    # A newer build of the same product replaces it for every later request.
+    (tmp_path / "NQ-development-testNQ").rename(tmp_path / "NQ-development-older")
+    fake_panel(tmp_path)
+    newest = tmp_path / "NQ-development-testNQ" / "manifest.json"
+    os.utime(newest, ns=(stamp + 10**9, stamp + 10**9))
+    third = charts.timeline("NQ")
+    assert third["revision"] not in (first["revision"], second["revision"])
+    assert third["features"][-1][0] != "peer_es_mom_60"
+    assert charts.window("NQ", OPEN, OPEN + 600, 60)["revision"] == third["revision"]
 
 
 def test_the_panel_route_reads_names_and_ranges(tmp_path, monkeypatch):
@@ -187,6 +256,8 @@ def test_the_panel_route_reads_names_and_ranges(tmp_path, monkeypatch):
     assert bar_cli.panel_route("timeline", dict(product=["NQ"]))["panel"] == "testNQ"
     with pytest.raises(FileNotFoundError):
         bar_cli.panel_route("unknown", params)
+    with pytest.raises(ValueError, match="at least one event"):
+        bar_cli.panel_route("events", params | dict(limit=["0"]))
 
 
 def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
@@ -199,7 +270,8 @@ def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
     assert rows["mom_5"]["products"] == ["ES", "NQ"] and rows["mom_5"]["family"] == "Momentum"
     assert rows["us_cpi_since_s"]["products"] == ["NQ"]
     assert rows["us_cpi_since_s"]["family"] == "Named events" and rows["mom_5"]["screen"] == {}
-    assert [label["name"] for label in found["labels"]] == ["fwd_60"]
+    assert found["labels"][0] == dict(name="fwd_60", description="About fwd_60", unit="atr")
+    assert found["screened"] == ["ES", "NQ"]
 
     # A screen stored by the current code on exactly these panels is shown.
     loaded = [research.latest(p, "development", panels) for p in ("ES", "NQ")]
@@ -229,7 +301,33 @@ def test_the_inventory_joins_panels_with_their_stored_screen(tmp_path):
         eras={"2010-2014": -0.02},
         products=dict(ES=-0.01, NQ=-0.03),
     )
-    # A screen of other panels is not.
+    # A screen run without --entry priced at the close and stored no option. A statistic
+    # that too few observations left undefined reaches the page as null.
+    empty = dict(eras={"2010-2014": float("nan")}, products=dict(ES=0.01, NQ=float("nan")))
+    row = dict(feature="rsi_15", label="fwd_60", ic=float("nan"), se=float("nan"), passed=False)
+    studies._keep(
+        studies._identity("screen", loaded, {}), summary | dict(passed=[], rows=[row | empty]), out
+    )
+    found = inventory.inventory(panels, out)
+    assert list(found["screens"]) == ["next_open", "close"]
+    cell = {row["name"]: row for row in found["inputs"]}["rsi_15"]["screen"]["close"]["fwd_60"]
+    assert cell == dict(
+        ic=None, se=None, passed=False, eras={"2010-2014": None}, products=dict(ES=0.01, NQ=None)
+    )
+    json.dumps(found, allow_nan=False)
+    # An explicit close entry is found first.
+    studies._keep(
+        studies._identity("screen", loaded, dict(entry="close")),
+        summary | dict(pairs_tested=7),
+        out,
+    )
+    assert inventory.inventory(panels, out)["screens"]["close"]["pairs_tested"] == 7
+    # A panel of a product outside the research set is listed and leaves the screen in place.
+    fake_panel(panels, "YM")
+    found = inventory.inventory(panels, out)
+    assert found["products"] == ["ES", "NQ", "YM"] and found["screened"] == ["ES", "NQ"]
+    assert list(found["screens"]) == ["next_open", "close"]
+    # A screen of other panels is not shown.
     fake_panel(panels / "later", "NQ")
     assert inventory.inventory(panels / "later", out)["screens"] == {}
 

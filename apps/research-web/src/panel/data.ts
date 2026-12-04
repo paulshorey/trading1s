@@ -6,6 +6,8 @@ export type PanelSession = { day: string; segments: [number, number][] };
 export type PanelTimeline = {
   product: string;
   panel: string;
+  /** Changes when the panel is rebuilt. A window carries the revision it was read from. */
+  revision: string;
   start: string;
   end: string;
   calendar_edition: string;
@@ -16,8 +18,8 @@ export type PanelTimeline = {
   sessions: PanelSession[];
   /** Name, unit, description, family. */
   features: [string, string, string, string][];
-  /** Outcomes measured after the decision: name, description. */
-  labels: [string, string][];
+  /** Outcomes measured after the decision: name, description, unit. */
+  labels: [string, string, string][];
   /** Clearing date and the delivery month that became the front on it. */
   rolls: [string, string][];
   ladders: { id: string; title: string; rungs: string[] }[];
@@ -29,6 +31,7 @@ export type PanelWindow = {
   step: number;
   product: string;
   panel: string;
+  revision: string;
   t: number[];
   quality?: number[];
   o?: Column;

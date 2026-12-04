@@ -53,8 +53,10 @@ function loadSettings(): PanelSettings {
     ...PANEL_DEFAULTS,
     ...stored,
     ladders: { ...PANEL_DEFAULTS.ladders, ...stored.ladders },
-    // An address that names columns shows exactly those.
-    columns: list(hash.get("c")) ?? stored.columns ?? PANEL_DEFAULTS.columns,
+    // An address that names columns shows exactly those, and an empty list is a choice.
+    columns: hash.has("c")
+      ? (list(hash.get("c")) ?? [])
+      : (stored.columns ?? PANEL_DEFAULTS.columns),
     labels: hash.has("c") ? (list(hash.get("o")) ?? []) : (stored.labels ?? []),
   };
 }
@@ -98,8 +100,8 @@ function Picker({
         onChange={(e) => setFind(e.target.value)}
       />
       <p className="hint">
-        {chosen} of {timeline.column_limit} drawn. Each value is the one known
-        at the bucket's last minute.{" "}
+        {chosen} of {timeline.column_limit} drawn. An input is the value known
+        at the bucket's last minute. An outcome is measured after it.{" "}
         <a href="/inventory/">What each input has shown</a>
       </p>
       <h3>Timeframe ladders</h3>
@@ -185,7 +187,7 @@ function Picker({
         </p>
         {timeline.labels
           .filter(([n, d]) => match(n) || match(d))
-          .map(([n, description]) => {
+          .map(([n, description, unit]) => {
             const on = settings.labels.includes(n);
             return (
               <label
@@ -201,6 +203,7 @@ function Picker({
                   onChange={(e) => toggle("labels", n, e.target.checked)}
                 />
                 <span>{n}</span>
+                <small>{unitName(unit)}</small>
               </label>
             );
           })}
@@ -214,13 +217,17 @@ function Workspace({
   products,
   onProduct,
   timeline,
+  onStale,
 }: {
   product: string;
   products: string[];
   onProduct(product: string): void;
   timeline: PanelTimeline;
+  /** The server answered from a newer panel than this timeline describes. */
+  onStale(): void;
 }) {
   const hash = useMemo(readHash, []);
+  const stale = useRef(false);
   const chart = useRef<TimeChartHandle>(null);
   const [settings, setSettings] = useState(loadSettings);
   const [range, setRange] = useState<View | null>(null);
@@ -370,6 +377,12 @@ function Workspace({
         controller.signal,
       )
       .then((next) => {
+        // Buckets of a rebuilt panel do not belong on this timeline's sessions and inputs.
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
         loaded.current = { key, u0, u1 };
         setData(next);
         setError(undefined);
@@ -381,7 +394,7 @@ function Workspace({
         setLoading(false);
       });
     return () => controller.abort();
-  }, [plan, product, axis, columns, labels]);
+  }, [plan, product, axis, columns, labels, timeline.revision, onStale]);
 
   // Events follow the loaded range.
   const eventWidth = useRef(width);
@@ -467,6 +480,12 @@ function Workspace({
   keys.current = (event) => {
     const target = event.target as HTMLElement;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
+    // Escape closes the picker from inside its search box and checkboxes too.
+    if (event.key === "Escape" && picker) {
+      event.preventDefault();
+      setPicker(false);
+      return;
+    }
     if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
     const actions: Record<string, () => void> = {
       ArrowLeft: () => shift(-0.2),
@@ -592,7 +611,8 @@ function Workspace({
             title="Choose inputs, ladders and outcomes  I"
             onClick={() => setPicker(!picker)}
           >
-            Inputs · {columns.length + labels.length}
+            Inputs · {columns.length}
+            {labels.length > 0 && ` · outcomes ${labels.length}`}
           </button>
           <a className="link" href="/inventory/">
             Inventory
@@ -638,6 +658,19 @@ function PanelExplorer() {
   const [choice, setChoice] = useState(() => readHash().get("p") ?? "");
   const [timeline, setTimeline] = useState<PanelTimeline>();
   const [error, setError] = useState<string>();
+  // Counts panel rebuilds seen and addresses followed, so each starts from a fresh view.
+  const [rebuilt, setRebuilt] = useState(0);
+  const [visit, setVisit] = useState(0);
+  const reload = useCallback(() => setRebuilt((n) => n + 1), []);
+  useEffect(() => {
+    // The page rewrites its own address without this event, so it marks a followed link.
+    const follow = () => {
+      setChoice(readHash().get("p") ?? "");
+      setVisit((n) => n + 1);
+    };
+    window.addEventListener("hashchange", follow);
+    return () => window.removeEventListener("hashchange", follow);
+  }, []);
   useEffect(() => {
     panels
       .catalog()
@@ -664,15 +697,16 @@ function PanelExplorer() {
         if (!controller.signal.aborted) setError(e.message);
       });
     return () => controller.abort();
-  }, [product]);
+  }, [product, rebuilt]);
   if (timeline && timeline.product === product)
     return (
       <Workspace
-        key={product}
+        key={`${product}|${timeline.revision}|${visit}`}
         product={product}
         products={products}
         onProduct={setChoice}
         timeline={timeline}
+        onStale={reload}
       />
     );
   return (
