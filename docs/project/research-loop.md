@@ -215,9 +215,9 @@ By product, in the 60-minute run with the close entry and base cost:
 1. Volatility can be forecast well beyond the time of day. This is the firmest result, and it can size brackets and positions whatever the direction signal.
 2. At horizons under an hour the visible relation is reversal, and it is small against base costs. No policy was tested there.
 3. Events change the size of moves. Direction after them is a lead in two places (after CPI in ES and NQ, after the FOMC statement in GC and 6E), untested as a rule.
-4. One lead is worth more work: the model-filtered trend rule in NQ. It is not a finding. Six bracket runs and four direction runs were read on the same data, the pooled ledger is two standard errors from zero, the other five products add nothing reliable, and nothing here models a fill.
+4. One lead was worth more work: the model-filtered trend rule in NQ. It then failed the robustness check below, so it is not a candidate. It was never a finding. Six bracket runs and four direction runs were read on the same data, the pooled ledger is two standard errors from zero, the other five products add nothing reliable, and nothing here models a fill.
 
-The next step is the robustness check below, on development data, before anything is frozen.
+The robustness check below was the next step, on development data, before anything could be frozen.
 
 ### Robustness check of the NQ rule
 
@@ -238,7 +238,29 @@ The check passes when both fits pass. Reported beside it without a mark: the 240
 
 A pass would not undo the choice of NQ from six products on the same data. It would say the result is not an accident of the sampled minutes, of one fit or of one year. A failure ends this lead before it costs a certification or a confirmation read.
 
-**Result.** Not run yet.
+**Result (December 4, 2026): the check fails.** The six-product fit holds all four marks. The fit on NQ alone holds the two offset marks and fails the other two: its mean is 1.5 standard errors above zero, and five of the eight years are positive where six were needed. Both fits had to pass. The summary is `robustness-277ee98a6b1d`, scored from 64 stored bracket runs.
+
+| Fit | Decisions | Mean net (se) | Offsets above zero | Ledgers above zero | Years above zero | Without 2021, the best year | Ledger a trade | Marks |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Six products | 280,785 | +0.034 (0.008) | 15 of 15 | 14 of 15 | 7 of 8 | +0.029 | $11.77 | all four hold |
+| NQ alone | 461,534 | +0.009 (0.006) | 15 of 15 | 12 of 15 | 5 of 8 | +0.004 | $4.84 | 1 and 4 fail |
+
+Decisions and ledger trades are counted over the fifteen offsets together. The offsets sample overlapping trades of one rule, so their dollars do not add up to an account.
+
+| NQ's mean net result by test year | 2015 | 2016 | 2017 | 2018 | 2019 | 2020 | 2021 | 2022 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Six products | +0.051 | +0.055 | −0.002 | +0.070 | +0.041 | +0.032 | +0.054 | +0.007 |
+| NQ alone | −0.027 | −0.017 | +0.012 | +0.010 | +0.008 | +0.024 | +0.035 | −0.001 |
+
+- **What failed.** Trained on NQ's own rows with the same 66 inputs, the model takes more of the rule's trades (29,372 to 32,722 decisions an offset, against 17,713 to 20,877) and earns about a quarter as much on each. It loses in 2015 and 2016, the two years with the least training history, and is flat in 2022.
+- **What held.** The sampled minute does not matter to the sign: all 30 runs are positive per decision. In the six-product fit NQ ranges from +0.028 to +0.042 across offsets, is positive in seven years and keeps +0.029 without 2021. That result is not an accident of one offset or one year. It does depend on training with the other five products' rows, and the check cannot say why. Those rows may teach a better filter. Or the six-product fit may be the one configuration, of those read on this data, that happened to favor NQ.
+- **The ledger moves with the sampled minute.** One position at a time earned from −$4.42 to $24.60 a trade across the fifteen offsets of the six-product fit, and from −$3.11 to $10.62 for NQ alone. A single ledger, as in the tables above, is one draw from that range.
+- **Seeds (not marked).** On NQ alone at offset zero, five seeds give +0.005 to +0.014 per decision and $3.22 to $8.27 a trade. The model's random state moves the result by as much as the result itself.
+- **Stops at the gap (not marked).** Between 0.4% and 0.9% of stops opened beyond their level, which cost 0.005 units averaged over all stops. With stops at their level NQ alone gives +0.010 (0.006), six years positive. At one-minute bars the gap fill changes little, and it is still a last trade and not a fill.
+- **240 minutes, NQ alone (not marked).** +0.028 (0.009) over 679,970 decisions, fifteen offsets and fourteen ledgers positive, six years positive, +0.022 without 2021, $14.68 a ledger trade. This horizon was a diagnostic and was not the subject. It carries no pass.
+- **The other five products (not marked).** In the six-product fit none is two standard errors above zero: ES +0.023 (0.016), GC +0.027 (0.018), 6E +0.038 (0.029), CL −0.004 (0.016), and ZN has 963 decisions.
+
+**What follows.** The NQ rule is not frozen, nothing is certified, and no signal or outcome from the confirmation period was read. Any return to this rule, such as the six-product model as its own subject or the 240-minute horizon, is a new subject. It needs its own declaration before it is read, and it would be one more read of the same development data.
 
 ## What exploration cannot show
 
