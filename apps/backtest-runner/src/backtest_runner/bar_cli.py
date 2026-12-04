@@ -76,7 +76,7 @@ def panel_route(name, params):
     charts = panel_charts()
     if name == "catalog":
         return charts.catalog()
-    if name not in ("timeline", "window", "events"):
+    if name not in ("timeline", "window", "events", "pivots"):
         raise FileNotFoundError("Unknown panel route")
     product = one("product")
     if name == "timeline":
@@ -84,6 +84,15 @@ def panel_route(name, params):
     start, end = int(one("start")), int(one("end"))
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
+    if name == "pivots":
+        return charts.pivots(
+            product,
+            start,
+            end,
+            int(one("frame")),
+            int(params.get("limit", ["400"])[0]),
+            params.get("revision", [None])[0],
+        )
     return charts.window(
         product,
         start,

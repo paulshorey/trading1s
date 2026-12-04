@@ -107,25 +107,36 @@ def phase_rsi(close, era, step, period):
 @njit(cache=True)
 def rolling_extremes(high, low, window):
     """Highest high and lowest low over the last `window` rows including the current one.
-    Missing when any row in the window is missing."""
+    Missing when any row in the window has a missing high. One pass with monotonic queues,
+    so the cost does not grow with the window."""
     n = len(high)
     top = np.full(n, np.nan)
     bottom = np.full(n, np.nan)
-    for i in range(window - 1, n):
-        hi = -np.inf
-        lo = np.inf
-        ok = True
-        for j in range(i - window + 1, i + 1):
-            if high[j] != high[j]:
-                ok = False
-                break
-            if high[j] > hi:
-                hi = high[j]
-            if low[j] < lo:
-                lo = low[j]
-        if ok:
-            top[i] = hi
-            bottom[i] = lo
+    tops = np.empty(n, np.int64)  # rows whose highs decrease from head to tail
+    bottoms = np.empty(n, np.int64)  # rows whose lows increase from head to tail
+    t_head = t_tail = b_head = b_tail = 0
+    missing = -1
+    for i in range(n):
+        if high[i] != high[i]:
+            missing = i
+            t_head = t_tail = b_head = b_tail = 0
+            continue
+        while t_tail > t_head and high[tops[t_tail - 1]] <= high[i]:
+            t_tail -= 1
+        tops[t_tail] = i
+        t_tail += 1
+        while b_tail > b_head and low[bottoms[b_tail - 1]] >= low[i]:
+            b_tail -= 1
+        bottoms[b_tail] = i
+        b_tail += 1
+        first = i - window + 1
+        while tops[t_head] < first:
+            t_head += 1
+        while bottoms[b_head] < first:
+            b_head += 1
+        if first > missing and first >= 0:
+            top[i] = high[tops[t_head]]
+            bottom[i] = low[bottoms[b_head]]
     return top, bottom
 
 
@@ -248,23 +259,38 @@ def phase_atr(high, low, close, era, step, period, floor):
     return out
 
 
-def close_pivots(value, observed, scale, ends):
+def close_pivots(value, observed, scale, ends, precision, chunk=1 << 18):
     """Confirmed pivots of one minute series with the engine's swing detector
-    (`native_pivots.ClosePivots`): a high is confirmed by the first observed close at least
-    one `scale` below it, with the threshold frozen as the row before. `value` is missing
-    where the series breaks, which ends the segment and publishes an unknown record, so
-    nothing before a break is compared with anything after it. Returns the high and the
-    low records (`native_pivots.RECORD`) in time order, unknown records included. A record
-    is known from its `asof_ns`, the end of the minute that confirmed it."""
-    from .native_pivots import ClosePivots
+    (`native_pivots.ClosePivots`): a high is confirmed by the first observed value at least
+    one `scale` below it, with the threshold frozen from the row before the high was set.
 
-    value = np.asarray(value, np.float64)
-    scale = np.asarray(scale, np.float64)
-    # The floor is already in `scale`; a zero floor leaves it as given.
-    detector = ClosePivots(1, np.zeros(len(value)))
-    rows = np.arange(len(value), dtype=np.int64)
-    found = detector.advance(value, np.asarray(observed, bool), scale, rows, np.asarray(ends))
-    return found["high"], found["low"]
+    The detector compares fixed-point values, as the engine does: `value` and `scale` are
+    multiplied by `precision` and the values rounded, so a reversal of exactly one
+    threshold confirms whatever the price unit. A missing value ends the segment and
+    publishes an unknown record, so nothing before a break is compared with anything after
+    it. Rows are fed in chunks that carry the detector's state, which bounds its buffers.
+
+    Returns the high and the low records (`native_pivots.RECORD`, levels back in the
+    value's unit) in time order, unknown records included. A record is known from its
+    `asof_ns`, the end of the minute that confirmed it."""
+    from .native_pivots import RECORD, ClosePivots
+
+    fixed = np.rint(np.asarray(value, np.float64) * precision)
+    threshold = np.asarray(scale, np.float64) * precision
+    observed = np.asarray(observed, bool)
+    ends = np.asarray(ends, np.int64)
+    detector = ClosePivots(1, 0.0, precision)
+    found = {"high": [], "low": []}
+    for first in range(0, len(fixed), chunk):
+        part = slice(first, first + chunk)
+        rows = np.arange(first, min(first + chunk, len(fixed)), dtype=np.int64)
+        result = detector.advance(fixed[part], observed[part], threshold[part], rows, ends[part])
+        for side in found:
+            found[side].append(result[side])
+    return tuple(
+        np.concatenate(found[side]) if found[side] else np.empty(0, RECORD)
+        for side in ("high", "low")
+    )
 
 
 def pivot_state(high, low, ends):

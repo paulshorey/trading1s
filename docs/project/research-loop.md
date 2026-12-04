@@ -21,7 +21,7 @@ The GC 2021 panel was compared with the certified GC benchmark. The five rolls f
 
 ### Inputs
 
-Each panel holds 74 to 76 inputs, depending on which events apply to the product. All are divided by a volatility scale, a range or a count, or are elapsed time.
+Each panel holds 95 to 97 inputs, depending on which events apply to the product. All are divided by a volatility scale, a range or a count, or are elapsed time.
 
 | Family | Inputs | Unit |
 | --- | --- | --- |
@@ -30,6 +30,7 @@ Each panel holds 74 to 76 inputs, depending on which events apply to the product
 | Levels | `prev_high`, `prev_low` (distance from the previous date's extremes), `from_open` (since the date's first known open) | daily volatility units |
 | Oscillator | `rsi_1`, `rsi_15`, `rsi_60` (same-phase Wilder RSI) and each one's change over its last step | index, RSI points |
 | Range structure | `range_pos_*` and `range_width_*` over 60, 240 and 1380 minutes. `high_step_*`, `low_step_*`: the window's high and low against the window before | ratio, volatility units |
+| Pivot structure | For the 15-, 60- and 240-minute frames: `pivot_trend_*`, `rsi_pivot_trend_*`, `pivot_agree_*`, `pivot_leg_*`, `pivot_high_*`, `pivot_low_*`, `pivot_breach_*`. See [pivot structure](#pivot-structure) | sign, that frame's ATR, flag |
 | One-second detail | `flow_5`, `flow_15`, `flow_60` (up-second against down-second volume), `activity_5` (share of seconds that traded), `second_vol_5` | ratio, log ratio |
 | Volume | `rel_volume_15` against the same clock minutes over the previous 20 dates | log ratio |
 | Clock | `clock_sin`, `clock_cos` (Chicago time of day), `weekday`, and the four own-session distances | ratio, seconds |
@@ -39,6 +40,26 @@ Each panel holds 74 to 76 inputs, depending on which events apply to the product
 `vol_ticks` is the volatility scale divided by the tick. It is the one input that depends on the tick size, and the cost studies need it.
 
 Every input is causal: its value at a minute reads bars completed by that minute's end. Tests change later bars and check that earlier values do not move, multiply sizes by a constant and check that nothing changes, and move the price level across an unmeasured roll and check the same.
+
+### Pivot structure
+
+The project's central idea, price and RSI pivot structure across timeframes, is published by the verified engine for GC 2021 only. The panel carries an exploration-grade copy for its six products and 12.5 years, on three frames of 15, 60 and 240 minutes. Each frame's candle covers that many minutes and steps by one minute, as the engine's one-hour frame does.
+
+- **Threshold.** The frame's same-phase Wilder ATR (period 14) of its candles, floored at one tick. A pivot high is confirmed by the first printed close at least one threshold below it, with the threshold frozen from the minute before the high was set. Detection reuses the engine's swing detector on fixed-point prices, so a reversal of exactly one tick confirms in any price unit. Lows mirror highs.
+- **RSI pivots.** The same detection on the mean of the frame's RSI over its window, which holds each phase once, with each RSI rounded to a millionth of a point first and a threshold floored at a quarter point, as in the engine.
+- **Breaks.** A window counts only when all its minutes are known and it lies in one era. A gap makes every window that holds it invalid, so the frame's ATR and RSI restart together and the pivot segment ends: nothing after it is compared with anything before it. Measured rolls continue the adjusted front series, where the engine keeps each delivery's own history.
+- **Quiet minutes.** A window in which nothing printed is a flat candle at the carried close. The engine resets such a window instead. In the panel, resetting one phase would leave its threshold missing every few minutes for hours, and each missing threshold ends the segment.
+
+| Input | Meaning |
+| --- | --- |
+| `pivot_trend_*` | +1 after a higher high and a higher low, −1 after a lower high and a lower low, 0 for other known pairs, missing until both comparisons exist |
+| `rsi_pivot_trend_*` | The same for the RSI pivots |
+| `pivot_agree_*` | Price trend times RSI trend |
+| `pivot_leg_*` | +1 when the latest confirmation was a low (rising since), −1 when it was a high |
+| `pivot_high_*`, `pivot_low_*` | Printed close minus the latest confirmed high or low, in the frame's ATR |
+| `pivot_breach_*` | 1 when a printed close is beyond the level that supports the trend: below the low in an uptrend, above the high in a downtrend |
+
+A pivot is known from the end of the minute whose close confirmed it, never from the extreme. The fields that compare a close with a level are published on printed minutes only. Each panel also stores every confirmed price pivot of each frame under `pivots/`, with its extreme time, confirmation time and the extreme close in its own contract, for the chart.
 
 ### Labels
 
