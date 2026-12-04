@@ -1,6 +1,6 @@
 # Inventory: inputs, signals, rules and models
 
-Everything the project computes or has tested, as of December 4, 2026, with each item's result and state. Update this page in the same PR that adds or retires an input, a rule or a model. The names in code and in the stored manifests are the source of truth: a panel's `manifest.json` lists every column with its unit, and `delivery_features.FEATURES` and `decision_structure.COLUMNS` in `lib/strategy-core` declare the engine's.
+Everything the project computes or has tested, as of December 4, 2026, with each item's result and state. Update this page, and the rule record behind the [inventory page](../../apps/research-web/README.md#inventory), in the same PR that adds or retires an input, a rule or a model. The names in code and in the stored manifests are the source of truth: a panel's `manifest.json` lists every column with its unit, and `delivery_features.FEATURES` and `decision_structure.COLUMNS` in `lib/strategy-core` declare the engine's.
 
 | Term | Meaning here |
 | --- | --- |
@@ -236,5 +236,5 @@ Probabilities are not calibrated on earlier folds. No model reads an engine inpu
 
 - **No rule registry.** Rules live in four modules, each with its own list of variants (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`, `studies.bracket_model`). There is no one place to switch a rule on or off or to combine two. The [dashboard plan](dashboard-plan.md#5-rule-registry-and-combinations) proposes one.
 - **Pivot structure is untested at scale.** The project's central idea, price and RSI pivot structure across three timeframes, is published in full for GC 2021 only (CL, RTY and ZN have short fixtures), and has only been tried as fixed five-minute rules and two small diagnostics. The panel's range inputs approximate it and do not reproduce it.
-- **Nothing shows a model's or a panel rule's decisions on a chart.** Study summaries hold totals by date. The explorer draws engine inputs and simulator ledgers only.
+- **Nothing shows a model's or a panel rule's decisions on a chart.** Study summaries hold totals by date. The signal explorer draws engine inputs and simulator ledgers, and the panel explorer draws panel inputs and labels.
 - **Planned inputs not built:** overnight and opening ranges, and weekly momentum beyond 20 dates.

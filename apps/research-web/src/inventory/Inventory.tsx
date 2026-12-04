@@ -65,7 +65,7 @@ const STATES: Record<string, string> = {
   failed: "Failed its screen",
   base: "No edge alone",
   passed: "Passed its screen",
-  off: "Kept, switched off",
+  unconfirmed: "Failed its robustness check",
 };
 const signed = (v: number | null, digits = 3) =>
   v == null
@@ -319,8 +319,9 @@ function App() {
             </h2>
             <p className="lede">
               Every rule tried so far, on development data. No rule has earned
-              its cost in a test that models fills. A rule that is switched off
-              is kept as a lead and is not a candidate for certification.
+              its cost in a test that models fills. A rule that failed its
+              robustness check stays on record and is not a candidate for
+              certification. Rules cannot yet be switched or combined here.
             </p>
             <div className="cards">
               {data.rules.map((rule) => (

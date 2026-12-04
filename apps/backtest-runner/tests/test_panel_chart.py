@@ -371,7 +371,7 @@ def test_the_inventory_names_every_engine_column_and_rule():
     assert len(names) == len(set(names)) == 12 + 11 + 4
     assert {item["kind"] for item in found["engine"]} == {"input", "signal"}
     states = {rule["id"]: rule["state"] for rule in found["rules"]}
-    assert states["trend_filtered_nq"] == "off" and len(states) == len(found["rules"])
+    assert states["trend_filtered_nq"] == "unconfirmed" and len(states) == len(found["rules"])
     for rule in found["rules"]:
         assert rule["layer"] in ("engine", "panel") and rule["results"]
         assert all(len(result) == 3 for result in rule["results"])

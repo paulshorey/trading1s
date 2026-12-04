@@ -50,10 +50,14 @@ ENGINE = {
 }
 
 ENGINE_NOTE = "One GC contract, ten-tick stop, twenty-tick target, five-minute exit, assumed fills"
-PANEL_NOTE = "Six products, decisions every 15 minutes, test years 2015 to 2022, no fills"
+PANEL_NOTE = (
+    "Six products, decisions every 15 minutes entered at the next open, test years 2015 to "
+    "2022, no fills. A mean is over the decisions taken, which overlap"
+)
 
 # state: `lost` and `failed` are closed, `base` feeds another rule, `passed` met its declared
-# screen on development data, and `off` is a lead kept without being a candidate.
+# screen on development data, and `unconfirmed` passed a screen and then failed the check
+# that would have made it a candidate. It stays on record, and no code switches it on.
 RULES = (
     dict(
         id="simulator",
@@ -83,7 +87,7 @@ RULES = (
         "within 300 seconds of an FOMC statement, CPI or employment report.",
         guide="docs/project/calendar-engine.md",
         state="lost",
-        results=[["calendar", 7555, "−$27.43 a trade"]],
+        results=[["price_rsi_volume_calendar", 7555, "−$27.43 a trade"]],
     ),
     dict(
         id="structure",
@@ -121,10 +125,10 @@ RULES = (
         guide="docs/project/continuous-comparison.md",
         state="lost",
         results=[
-            ["control", 32544, "−$26.60 and −$27.05 a trade"],
-            ["distance", 27412, "−$26.97 and −$27.84 a trade"],
-            ["rsi_change", 23908, "−$26.77 and −$27.98 a trade"],
-            ["both", 21655, "−$27.10 and −$28.77 a trade"],
+            ["control", 32544, "−$26.60 a trade in 2020, −$27.05 in 2022"],
+            ["distance", 27412, "−$26.97 a trade in 2020, −$27.84 in 2022"],
+            ["rsi_change", 23908, "−$26.77 a trade in 2020, −$27.98 in 2022"],
+            ["both", 21655, "−$27.10 a trade in 2020, −$28.77 in 2022"],
         ],
     ),
     dict(
@@ -133,8 +137,8 @@ RULES = (
         layer="panel",
         sample="Six products",
         note=PANEL_NOTE,
-        definition="Take the side of a model's forecast of the forward move when it is in "
-        "the model's largest tenth.",
+        definition="Take the sign of a model's forecast of the forward move when its size "
+        "is at least the 90th percentile of the training forecasts' sizes.",
         guide="docs/project/research-loop.md",
         state="failed",
         results=[
@@ -178,10 +182,11 @@ RULES = (
         layer="panel",
         sample="NQ, fifteen decision offsets",
         note=PANEL_NOTE,
-        definition="The same rule read for NQ. It failed its declared robustness check: it "
-        "holds when the model is trained on six products and not on NQ alone.",
+        definition="The same rule read for NQ at 60 minutes with stops filled at the gap. "
+        "It failed its declared robustness check: it holds when the model is trained on "
+        "six products and not on NQ alone. Retrying it needs a new declared subject.",
         guide="docs/project/research-loop.md",
-        state="off",
+        state="unconfirmed",
         results=[
             ["trained on six products", 280785, "+0.034 (0.008) per decision"],
             ["trained on NQ alone", 461534, "+0.009 (0.006) per decision"],

@@ -54,6 +54,6 @@ Open [Inventory](http://localhost:4400/inventory/). One page lists every panel i
 
 A screen cell is the rank correlation of the input with the move or the volatility over the next 5, 15, 60 and 240 minutes. An outlined cell passed the screen that was declared before it was read. The screen reads the inputs that all six panels share, so an input that only some products have has no cell. The page shows only a `screen` summary stored by the current code on the current panels of the six research products, and none until all six have a panel: after a panel or study change, run `uv run research study screen ES NQ CL GC ZN 6E --entry next_open` again (about half an hour).
 
-`GET /api/inventory` returns the whole list. Panel names, units and descriptions come from the panel manifests, and engine names from `strategy_core`. The rules and models are a hand-kept record in `backtest_runner/inventory.py`: add a rule there, with the guide its result comes from, in the PR that tries it.
+`GET /api/inventory` returns the whole list. Panel names, units and descriptions come from the panel manifests, and engine names from `strategy_core`. The rules and models are a hand-kept record in `backtest_runner/inventory.py`, with the same results as the [written inventory](../../docs/project/inventory.md): add a rule to both, with the guide its result comes from, in the PR that tries it.
 
 To run a second checkout beside the first, set other ports for both servers, for example `RESEARCH_WEB_PORT=4410 RESEARCH_API_PORT=8011 pnpm dev`.
