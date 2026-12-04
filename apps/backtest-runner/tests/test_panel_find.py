@@ -206,6 +206,28 @@ def test_the_routes_serve_find_on_get_and_outcomes_on_post_only(tmp_path, monkey
     assert len(bar_cli.panel_route("window", window)["match"]) == 4
 
 
+def test_a_retry_after_a_lost_answer_is_the_same_look(tmp_path, monkeypatch):
+    outcome_panel(tmp_path / "panel")
+    charts = PanelCharts(tmp_path / "panel")
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    looks = tmp_path / "looks.jsonl"
+    params = dict(products=["ES"], where=["mom_60 > 0"], span=["check"], read=["page-read-1"])
+    # The look is logged, then the answer is lost; the page retries with the same read.
+    lost = bar_cli.panel_route("outcomes", params, "POST")
+    retry = bar_cli.panel_route("outcomes", params | dict(where=["mom_60>0"]), "POST")
+    assert lost["look"] == retry["look"] == dict(number=1, condition_looks=1, condition_checks=1)
+    assert len(looks.read_text().splitlines()) == 1
+    assert json.loads(looks.read_text())["read"] == "page-read-1"
+    # A new read is a new look, and a read ID cannot name another card.
+    other = panel_find.outcomes(charts, ["ES"], "mom_60 > 0", "check", read="page-read-2")
+    assert other["look"] == dict(number=2, condition_looks=2, condition_checks=2)
+    with pytest.raises(ValueError, match="another card"):
+        panel_find.outcomes(charts, ["ES"], "rsi_15 < 55", "check", read="page-read-1")
+    with pytest.raises(ValueError, match="read ID"):
+        panel_find.outcomes(charts, ["ES"], "mom_60 > 0", read="bad id")
+    assert len(looks.read_text().splitlines()) == 2
+
+
 def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
     import threading
     import urllib.error

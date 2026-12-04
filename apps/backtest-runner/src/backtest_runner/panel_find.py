@@ -16,6 +16,7 @@ exploration results without fills.
 
 import fcntl
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -32,6 +33,7 @@ SPANS = {
 }
 DETAIL = 60  # the horizon the card first breaks down by year and by product
 ENTRIES = ("next_open", "close")
+READ = re.compile(r"[A-Za-z0-9-]{8,64}")
 
 
 def _rows(panel):
@@ -84,11 +86,17 @@ def _read(charts, held, clauses, span, entry):
     return found, [], held
 
 
-def outcomes(charts, products, where, span="play", entry="next_open", looks=None, revision=None):
+def outcomes(
+    charts, products, where, span="play", entry="next_open", looks=None, revision=None, read=None
+):
     """The outcome card of a condition over the given products, logged as one look.
 
     `revision`, when given, is the panel revision the caller drew for the first product;
-    a card from a rebuilt panel is refused before anything is logged."""
+    a card from a rebuilt panel is refused before anything is logged. `read`, when given,
+    names the reader's request: a retry with the same name, after an answer was lost, is
+    the same look and is not logged again."""
+    if read is not None and not READ.fullmatch(read):
+        raise ValueError("A read ID is 8 to 64 letters, digits or hyphens")
     if span not in SPANS:
         raise ValueError("Choose the play years or the check years")
     if entry not in ENTRIES:
@@ -115,10 +123,17 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
     if not parts:
         raise ValueError("No chosen product has every input the condition names")
 
-    def joined(key, h=None):
-        if h is None:
-            return np.concatenate([part[key] for part in parts.values()])
-        return np.concatenate([part["horizons"][h][key] for part in parts.values()])
+    def joined(key):
+        return np.concatenate([part[key] for part in parts.values()])
+
+    # Each horizon's outcomes are joined once and shared by all its summaries.
+    outcome = {
+        h: {
+            key: np.concatenate([part["horizons"][h][key] for part in parts.values()])
+            for key in ("move", "cost", "volatility", "ticks")
+        }
+        for h in research.HORIZONS
+    }
 
     # Products share calendar dates, and a date's moves are related across products, so
     # whole dates are resampled together.
@@ -128,13 +143,9 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
     owner = np.concatenate([np.full(len(part["day"]), p) for p, part in parts.items()])
 
     def card(h, mask):
+        found = outcome[h]
         return conditions.summary(
-            joined("move", h),
-            joined("cost", h),
-            joined("volatility", h),
-            codes,
-            mask,
-            ticks=joined("ticks", h),
+            found["move"], found["cost"], found["volatility"], codes, mask, ticks=found["ticks"]
         )
 
     horizons = {
@@ -167,8 +178,10 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
         products=list(parts),
         panels={p: panels[p] for p in parts},
         revisions={p: revisions[p] for p in parts},
-        rows=int((match & np.isfinite(joined("move", DETAIL))).sum()),
+        rows=int((match & np.isfinite(outcome[DETAIL]["move"])).sum()),
     )
+    if read is not None:
+        record["read"] = read
     card = dict(
         condition=text,
         span=span,
@@ -199,7 +212,9 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
 
 def log_look(path, record):
     """Append one look and return the running counts: all looks, and this condition's
-    looks and checks. A condition is the same in any order of its clauses."""
+    looks and checks. A condition is the same in any order of its clauses. A record whose
+    `read` is already logged is a retry of that look: nothing is appended and its counts
+    are returned again."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as handle:
@@ -207,16 +222,34 @@ def log_look(path, record):
         try:
             handle.seek(0)
             earlier = [json.loads(line) for line in handle if line.strip()]
-            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
-            handle.flush()
+            read = record.get("read")
+            retried = next(
+                (k for k, r in enumerate(earlier) if read is not None and r.get("read") == read),
+                None,
+            )
+            if retried is None:
+                handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+                handle.flush()
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
+    if retried is not None:
+        first = earlier[retried]
+        if (_key(first["condition"]), first.get("span")) != (
+            _key(record["condition"]),
+            record["span"],
+        ):
+            raise ValueError("That read ID belongs to another card")
+        return _counts(earlier[:retried], first)
+    return _counts(earlier, record)
 
-    def same_as(condition):
-        return conditions.key(conditions.parse(condition))
 
-    this = same_as(record["condition"])
-    same = [r for r in earlier if r.get("condition") and same_as(r["condition"]) == this]
+def _key(condition):
+    return conditions.key(conditions.parse(condition))
+
+
+def _counts(earlier, record):
+    this = _key(record["condition"])
+    same = [r for r in earlier if r.get("condition") and _key(r["condition"]) == this]
     return dict(
         number=len(earlier) + 1,
         condition_looks=len(same) + 1,

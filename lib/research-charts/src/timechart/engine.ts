@@ -33,6 +33,10 @@ export type EngineOptions = {
   minSpan?: number;
   formatTime(t: number, kind: "time" | "seconds" | "date" | "full"): string;
   onView?(view: View, settled: boolean): void;
+  /** A user gesture committed an animated move of the view. Called before the animation,
+   * which reports `onView` only when it ends, so a caller can drop work that would move
+   * the view in the meantime. */
+  onNavigate?(): void;
   onCursor?(cursor: Cursor | null): void;
   onClick?(cursor: Cursor): void;
   onDoubleClick?(cursor: Cursor): void;
@@ -1120,6 +1124,7 @@ export class TimeChartEngine {
     else if (drag.kind === "select" && drag.moved) {
       const a = this.uAt(Math.min(drag.x, p.x));
       const b = this.uAt(Math.max(drag.x, p.x));
+      this.options.onNavigate?.();
       this.setView({ u0: a, u1: b }, true);
     } else if (!drag.moved && event.type === "pointerup") {
       this.pointer = p;

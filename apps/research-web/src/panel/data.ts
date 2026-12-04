@@ -183,10 +183,19 @@ export const panels = {
     entry: "next_open" | "close",
     /** The revision drawn for the first product: a rebuilt panel refuses the card. */
     revision: string,
+    /** Names this read: a retry after a lost answer reuses it and is not logged again. */
+    read: string,
   ) =>
     api<OutcomeCard>(
       "panel/outcomes?" +
-        query({ products: products.join(","), where, span, entry, revision }),
+        query({
+          products: products.join(","),
+          where,
+          span,
+          entry,
+          revision,
+          read,
+        }),
       // The server records looks only from a request carrying this header.
       { method: "POST", headers: { "X-Research-Client": "research-web" } },
     ),

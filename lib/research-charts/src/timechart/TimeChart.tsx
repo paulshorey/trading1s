@@ -42,6 +42,7 @@ export const TimeChart = forwardRef<TimeChartHandle, TimeChartProps>(
         minSpan: latest.current.minSpan,
         formatTime: (t, kind) => latest.current.formatTime(t, kind),
         onView: (view, settled) => latest.current.onView?.(view, settled),
+        onNavigate: () => latest.current.onNavigate?.(),
         onCursor: (cursor) => latest.current.onCursor?.(cursor),
         onClick: (cursor) => latest.current.onClick?.(cursor),
         onDoubleClick: (cursor) => latest.current.onDoubleClick?.(cursor),

@@ -620,13 +620,19 @@ function Workspace({
 
   // A newer navigation command cancels a pending jump at once, before its animation
   // reports a move of the view.
-  const go = useCallback((view: View, animate = true) => {
+  const cancelJump = useCallback(() => {
     if (pending.current) {
       jumps.current++;
       pending.current = false;
     }
-    chart.current?.setView(view, animate);
   }, []);
+  const go = useCallback(
+    (view: View, animate = true) => {
+      cancelJump();
+      chart.current?.setView(view, animate);
+    },
+    [cancelJump],
+  );
   const current = () => chart.current?.getView() ?? { u0: 0, u1: axis.total };
   const shift = (fraction: number) => {
     const view = current();
@@ -765,12 +771,10 @@ function Workspace({
         weights={weights}
         formatTime={format}
         label={`${product} front contract with research panel inputs over time`}
+        onNavigate={cancelJump}
         onView={(view, settled) => {
           // Moving the view while a jump is pending cancels the jump.
-          if (pending.current) {
-            jumps.current++;
-            pending.current = false;
-          }
+          cancelJump();
           followEdge(view);
           if (!settled) return;
           setRange(view);

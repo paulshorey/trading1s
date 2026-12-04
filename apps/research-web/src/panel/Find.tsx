@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Panel as Sheet } from "@/signals/panels";
 import {
   panels,
@@ -215,6 +215,9 @@ export function FindSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [checking, setChecking] = useState(false);
+  /** The last read that got no card: retrying the same read reuses its ID, so a look the
+   * server logged before its answer was lost is not counted twice. */
+  const failed = useRef<{ request: string; id: string } | null>(null);
   const known = new Set(timeline.features.map(([name]) => name));
   const families = new Map<string, string[]>();
   for (const [name, , , family] of timeline.features)
@@ -235,13 +238,28 @@ export function FindSheet({
     // The chart shades the condition the card describes.
     if (text !== where) onApply(text);
     const chosen = scope === "one" ? [product] : [product, ...products];
+    const request = JSON.stringify([
+      chosen,
+      text,
+      span,
+      entry,
+      timeline.revision,
+    ]);
+    const id =
+      failed.current?.request === request
+        ? failed.current.id
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    failed.current = null;
     panels
-      .outcomes(chosen, text, span, entry, timeline.revision)
+      .outcomes(chosen, text, span, entry, timeline.revision, id)
       .then((next) => {
         setCard(next);
         setChecking(false);
       })
-      .catch((e: Error) => setError(e.message))
+      .catch((e: Error) => {
+        failed.current = { request, id };
+        setError(e.message);
+      })
       .finally(() => setBusy(false));
   };
 

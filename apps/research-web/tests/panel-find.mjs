@@ -99,7 +99,49 @@ try {
   const moved = start();
   if (moved === back.a || moved !== whole)
     failures.push(`a late jump moved the view: ${back.a} ${whole} ${moved}`);
+
+  // The same for a Shift-drag zoom: first where it lands with no jump pending, then with
+  // a jump answered during its animation.
+  const zoomIn = async () => {
+    await page.keyboard.down("Shift");
+    await page.mouse.move(500, 450);
+    await page.mouse.down();
+    await page.mouse.move(650, 450, { steps: 5 });
+    await page.mouse.move(800, 450, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+  };
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
   await page.unroute("**/api/panel/find*");
+  await zoomIn();
+  await page.waitForTimeout(800);
+  const zoomed = start();
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
+  let releaseZoom;
+  const zoomGate = new Promise((resolve) => (releaseZoom = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await zoomGate;
+    await route.continue();
+  });
+  const zoomAnswered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/find"),
+  );
+  await page.getByRole("button", { name: "Next stretch" }).click();
+  await page.waitForTimeout(200);
+  await zoomIn();
+  releaseZoom(); // answered within the zoom's animation
+  await zoomAnswered;
+  await page.waitForTimeout(800);
+  if (zoomed === whole || start() !== zoomed)
+    failures.push(
+      `a late jump overrode a Shift-drag zoom: ${whole} ${zoomed} ${start()}`,
+    );
+  await page.unroute("**/api/panel/find*");
+  // Back to the range the address test below expects.
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
 
   // The address alone restores the condition and range, without stored settings.
   const address = page.url();
