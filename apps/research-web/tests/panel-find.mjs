@@ -75,9 +75,42 @@ try {
       `the view did not follow the stretches: ${first.a} ${second.a} ${back.a}`,
     );
 
-  // The address restores the condition.
-  await page.reload();
-  await page.getByRole("button", { name: "Where ✓" }).waitFor();
+  // A jump answered after the view moved is dropped.
+  const start = () =>
+    new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a");
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const answered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/find"),
+  );
+  await page.getByRole("button", { name: "Next stretch" }).click();
+  await page.waitForTimeout(200);
+  await page.keyboard.press("a");
+  await page.waitForTimeout(800);
+  const moved = start();
+  release();
+  await answered;
+  await page.waitForTimeout(800);
+  if (moved === back.a || start() !== moved)
+    failures.push(`a late jump moved the view: ${back.a} ${moved} ${start()}`);
+  await page.unroute("**/api/panel/find*");
+
+  // The address alone restores the condition and range, without stored settings.
+  const address = page.url();
+  const fresh = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  await fresh.goto(address);
+  await fresh.getByRole("button", { name: "Where ✓" }).waitFor();
+  await fresh.getByText(/Shaded where mom_60 < 0 held/).waitFor();
+  const restored = new URLSearchParams(new URL(fresh.url()).hash.slice(1));
+  if (restored.get("w") !== "mom_60 < 0" || restored.get("a") !== moved)
+    failures.push(`the address did not restore: ${fresh.url()}`);
+  await fresh.close();
 
   await page.keyboard.press("w");
   await sheet.getByRole("button", { name: "Show 2010–2018" }).click();

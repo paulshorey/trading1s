@@ -62,6 +62,8 @@ export type PanelWindow = {
   ladders: Record<string, Record<string, Column>>;
   /** With a condition: the share of each bucket's minutes where it is defined that it held. */
   match?: Column;
+  /** With a condition: the start of each bucket's first minute, which bounds its shading. */
+  match_start?: number[];
   condition?: string;
 };
 

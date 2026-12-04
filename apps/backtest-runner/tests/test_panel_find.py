@@ -99,10 +99,10 @@ def test_a_window_reports_the_share_of_each_bucket_where_the_condition_held(tmp_
     # Fifteen-minute buckets of alternating ten-minute stretches; the unknown minute in
     # the first bucket is left out of its share.
     assert found["match"] == [
-        round(9 / 14, 3),
-        round(10 / 15, 3),
-        round(5 / 15, 3),
-        round(5 / 15, 3),
+        round(9 / 14, 6),
+        round(10 / 15, 6),
+        round(5 / 15, 6),
+        round(5 / 15, 6),
     ]
     assert found["condition"] == "mom_60 > 0"
     assert "match" not in charts.window("ES", ends[0] - 60, ends[59], 900)
@@ -253,3 +253,38 @@ def test_flat_moves_from_the_next_open_count_as_flat_and_serve_as_json(tmp_path,
         assert abs(match["mean"]) < 1e-6
     logged = (tmp_path / "looks.jsonl").read_text().splitlines()
     assert len(logged) == 1 and json.loads(logged[0])["span"] == "check"
+
+
+def test_one_matching_minute_shades_its_whole_day_bucket_from_its_first_minute(tmp_path):
+    base = outcome_panel(tmp_path)
+    folder = tmp_path / "ES-development-testES"
+    mom = np.load(folder / "features" / "mom_60.npy")
+    mom[7] = 9.0
+    np.save(folder / "features" / "mom_60.npy", mom)
+    ends = (base["end_ns"] // SECOND).tolist()
+    charts = PanelCharts(tmp_path)
+    day = charts.window("ES", ends[0] - 60, ends[MINUTES - 1], 86400, where="mom_60 > 5")
+    # One of the first date's 299 known minutes, kept above zero, and nothing elsewhere.
+    assert day["match"][0] == round(1 / (MINUTES - 1), 6) and day["match"][0] > 0
+    assert day["match_start"][0] == ends[0] - 60
+    quarter = charts.window("ES", ends[0] - 60, ends[59], 900, where="mom_60 > 5")
+    assert quarter["match_start"] == [ends[k] - 60 for k in (0, 15, 30, 45)]
+
+
+def test_a_card_reads_each_panel_once_and_logs_the_revision_it_read(tmp_path, monkeypatch):
+    outcome_panel(tmp_path / "panel", "ES")
+    outcome_panel(tmp_path / "panel", "NQ")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    calls, load = [], charts._load
+
+    def counted(product):
+        calls.append(product)
+        return load(product)
+
+    monkeypatch.setattr(charts, "_load", counted)
+    revision = load("ES").revision
+    panel_find.outcomes(charts, ["ES", "NQ"], "mom_60 > 0", looks=looks, revision=revision)
+    assert calls == ["ES", "NQ"]
+    logged = json.loads(looks.read_text())
+    assert logged["revisions"] == {"ES": revision, "NQ": load("NQ").revision}

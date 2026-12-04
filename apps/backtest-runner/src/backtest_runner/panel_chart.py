@@ -402,7 +402,8 @@ class PanelCharts:
         The revision names the panel the buckets were read from. A caller that names
         the revision it expects gets no buckets from any other, before its columns are
         looked up: a rebuilt panel may no longer hold them. With a condition, `match` is
-        the share of each bucket's minutes where it is defined that it holds."""
+        the share of each bucket's minutes where it is defined that it holds, and
+        `match_start` the start of each bucket's first minute."""
         if step not in LEVELS:
             raise ValueError(f"Choose a resolution from {list(LEVELS)} seconds")
         _range(start, end)
@@ -495,7 +496,13 @@ class PanelCharts:
             counted = np.add.reduceat(defined.astype(np.int64), starts)
             held_in = np.add.reduceat(match.astype(np.int64), starts)
             share = np.where(counted > 0, held_in / np.maximum(counted, 1), np.nan)
-            result.update(match=numbers(share, 3), condition=conditions.text(found[2]))
+            # Six places keep one matching minute of a whole clearing date above zero, and
+            # the start of each bucket's first minute bounds its shading exactly.
+            result.update(
+                match=numbers(share, 6),
+                match_start=(ends[starts] - MINUTE).tolist(),
+                condition=conditions.text(found[2]),
+            )
         return result
 
     def pivots(self, product, start, end, frame, limit, revision=None):

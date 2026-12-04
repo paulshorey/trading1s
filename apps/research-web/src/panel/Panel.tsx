@@ -266,8 +266,10 @@ function Workspace({
   const [found, setFound] = useState<string>();
   /** The run start the view was last moved to, and where the view's centre was then. */
   const anchor = useRef<{ at: number; u: number } | null>(null);
-  /** Counts jumps and condition changes: an answer to an older one is dropped. */
+  /** Counts jumps, condition changes and moves of the view made while a jump is pending:
+   * an answer to an older one is dropped. */
   const jumps = useRef(0);
+  const pending = useRef(false);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -649,6 +651,7 @@ function Workspace({
       return;
     }
     const ticket = ++jumps.current;
+    pending.current = true;
     const view = current();
     const mid = (view.u0 + view.u1) / 2;
     const held = anchor.current;
@@ -665,6 +668,7 @@ function Workspace({
       )
       .then((next) => {
         if (ticket !== jumps.current) return;
+        pending.current = false;
         if (next.revision !== timeline.revision) {
           if (!stale.current) onStale();
           stale.current = true;
@@ -685,11 +689,14 @@ function Workspace({
         go({ u0: u - half, u1: u + half });
       })
       .catch((e: Error) => {
-        if (ticket === jumps.current) setFound(e.message);
+        if (ticket !== jumps.current) return;
+        pending.current = false;
+        setFound(e.message);
       });
   };
   const applyWhere = (next: string) => {
     jumps.current++;
+    pending.current = false;
     anchor.current = null;
     setFound(undefined);
     change({ where: next });
@@ -754,6 +761,11 @@ function Workspace({
         formatTime={format}
         label={`${product} front contract with research panel inputs over time`}
         onView={(view, settled) => {
+          // Moving the view while a jump is pending cancels the jump.
+          if (pending.current) {
+            jumps.current++;
+            pending.current = false;
+          }
           followEdge(view);
           if (!settled) return;
           setRange(view);

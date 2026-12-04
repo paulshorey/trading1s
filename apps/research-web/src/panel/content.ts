@@ -381,7 +381,10 @@ export function buildPanelContent(input: {
       );
   }
   vlines.sort((a, b) => a.t - b.t);
-  const bands = shares ? matchBands(t, step, shares) : [];
+  const bands =
+    shares && data.match_start
+      ? matchBands(t, data.match_start, step, shares)
+      : [];
   if (shares && data.condition)
     notes.push(
       `Shaded where ${data.condition} held: darker where more minutes held.`,
@@ -390,9 +393,12 @@ export function buildPanelContent(input: {
 }
 
 /** Shade the buckets where a condition held, in three strengths by the share of minutes
- * it held in, joining neighbouring buckets of the same strength. */
+ * it held in, joining neighbouring buckets of the same strength. A band runs from the
+ * start of a bucket's first minute to the end of its last, so a bucket shorter than its
+ * step, or a clearing date of several segments, is shaded exactly. */
 function matchBands(
   t: number[],
+  starts: number[],
   step: number,
   shares: ArrayLike<number | null>,
 ): Band[] {
@@ -402,7 +408,7 @@ function matchBands(
   for (let i = 0; i < t.length; i++) {
     const v = shares[i] ?? 0;
     const level = v <= 0 ? 0 : v < 1 / 3 ? 1 : v < 2 / 3 ? 2 : 3;
-    const joined = i > 0 && t[i] - t[i - 1] <= step * 1.5;
+    const joined = i > 0 && starts[i] - t[i - 1] <= step * 0.5;
     if (current && level === held && joined) {
       current.t1 = t[i];
       continue;
@@ -412,8 +418,7 @@ function matchBands(
     if (level)
       bands.push(
         (current = {
-          // A short bucket, as at an early close, must not shade the one before it.
-          t0: i > 0 ? Math.max(t[i] - step, t[i - 1]) : t[i] - step,
+          t0: starts[i],
           t1: t[i],
           color: MATCH + ["", "2a", "45", "66"][level],
         }),

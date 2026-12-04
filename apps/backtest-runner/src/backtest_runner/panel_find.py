@@ -40,11 +40,11 @@ def _rows(panel):
     return index[state[index] >= 0]
 
 
-def _read(charts, product, clauses, span, entry):
-    """One product's decision rows in the span, with the condition and the outcomes."""
+def _read(charts, held, clauses, span, entry):
+    """One loaded product's decision rows in the span, with the condition and the
+    outcomes."""
     from .studies import _entry_shift, cost_ticks
 
-    held = charts._load(product)
     panel = held.panel
     missing = [n for n in conditions.names(clauses) if n not in held.features]
     if missing:
@@ -99,11 +99,15 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
     clauses = conditions.parse(where)
     text = conditions.text(clauses)
     parts, skipped, panels = {}, {}, {}
-    if revision is not None and charts._load(products[0]).revision != revision:
+    # Each product is loaded once, so the revision checked is the one the card reads.
+    loaded = {product: charts._load(product) for product in products}
+    if revision is not None and loaded[products[0]].revision != revision:
         raise ValueError(f"The {products[0]} panel was rebuilt: reload the page")
-    for product in products:
-        found, missing, held = _read(charts, product, clauses, span, entry)
+    revisions = {}
+    for product, held in loaded.items():
+        found, missing, held = _read(charts, held, clauses, span, entry)
         panels[product] = held.panel.manifest["panel_id"]
+        revisions[product] = held.revision
         if found is None:
             skipped[product] = missing
         else:
@@ -159,6 +163,7 @@ def outcomes(charts, products, where, span="play", entry="next_open", looks=None
         entry=entry,
         products=list(parts),
         panels={p: panels[p] for p in parts},
+        revisions={p: revisions[p] for p in parts},
         rows=int((match & np.isfinite(joined("move", DETAIL))).sum()),
     )
     card = dict(
