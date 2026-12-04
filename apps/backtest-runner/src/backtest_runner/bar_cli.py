@@ -228,6 +228,11 @@ def main() -> None:
     study.add_argument("--stops", choices=("level", "gap"), help="Stop fill for `bracket`")
     study.add_argument("--offset", type=int, help="First decision row for `bracket`")
     study.add_argument("--seed", type=int, help="Model random state for `bracket`")
+    study.add_argument(
+        "--inputs-of",
+        nargs="+",
+        help="Products whose shared inputs are the only ones `bracket` uses",
+    )
     study.add_argument("--product", help="The product `robustness` checks")
     study.add_argument("--panels", type=Path, help="Folder holding the built panels")
     study.add_argument("--out", type=Path)
@@ -259,6 +264,7 @@ def main() -> None:
                     ("stops", args.stops),
                     ("offset", args.offset),
                     ("seed", args.seed),
+                    ("inputs_of", args.inputs_of),
                     ("product", args.product),
                 )
                 if v is not None
