@@ -4,7 +4,7 @@ This guide covers the exploration path of the [plan's research loop](plan.md#4-r
 
 ## The research panel
 
-`uv run research panel ES NQ CL GC ZN 6E` builds one panel per product for the development period and stores it under `data/research/panel/PRODUCT-PERIOD-ID/`. A build takes about seven minutes and 2.4 GB per product. Each column is one `.npy` file, so a study loads only what it reads. `manifest.json` records the calendar edition, the source file hashes, the code digest, the rolls and every column with its unit.
+`uv run research panel ES NQ CL GC ZN 6E` builds one panel per product for the development period and stores it under `data/research/panel/PRODUCT-PERIOD-ID/`. A GC build took 78 seconds, 4.4 GB of memory and 2.8 GB of disk. Each column is one `.npy` file, so a study loads only what it reads. `manifest.json` records the calendar edition, the source file hashes, the code digest, the rolls and every column with its unit. A build stages its files under a hidden name and publishes them with one rename. A published folder is never rewritten: a build of an identity that exists returns the published manifest, and a folder of that name without a complete panel is an error. Related products' columns are written as a new `peers-*` generation and switched to by replacing the manifest in one rename; a peer whose recorded panel is unchanged is not rewritten. Earlier generations stay for readers that opened an older manifest, until the panel's folder is removed.
 
 How a panel is made:
 
@@ -21,7 +21,7 @@ The GC 2021 panel was compared with the certified GC benchmark. The five rolls f
 
 ### Inputs
 
-Each panel holds 74 to 76 inputs, depending on which events apply to the product. All are divided by a volatility scale, a range or a count, or are elapsed time.
+Each panel holds 95 to 97 inputs, depending on which events apply to the product. All are divided by a volatility scale, a range or a count, or are elapsed time.
 
 | Family | Inputs | Unit |
 | --- | --- | --- |
@@ -30,6 +30,7 @@ Each panel holds 74 to 76 inputs, depending on which events apply to the product
 | Levels | `prev_high`, `prev_low` (distance from the previous date's extremes), `from_open` (since the date's first known open) | daily volatility units |
 | Oscillator | `rsi_1`, `rsi_15`, `rsi_60` (same-phase Wilder RSI) and each one's change over its last step | index, RSI points |
 | Range structure | `range_pos_*` and `range_width_*` over 60, 240 and 1380 minutes. `high_step_*`, `low_step_*`: the window's high and low against the window before | ratio, volatility units |
+| Pivot structure | For the 15-, 60- and 240-minute frames: `pivot_trend_*`, `rsi_pivot_trend_*`, `pivot_agree_*`, `pivot_leg_*`, `pivot_high_*`, `pivot_low_*`, `pivot_breach_*`. See [pivot structure](#pivot-structure) | sign, that frame's ATR, flag |
 | One-second detail | `flow_5`, `flow_15`, `flow_60` (up-second against down-second volume), `activity_5` (share of seconds that traded), `second_vol_5` | ratio, log ratio |
 | Volume | `rel_volume_15` against the same clock minutes over the previous 20 dates | log ratio |
 | Clock | `clock_sin`, `clock_cos` (Chicago time of day), `weekday`, and the four own-session distances | ratio, seconds |
@@ -39,6 +40,36 @@ Each panel holds 74 to 76 inputs, depending on which events apply to the product
 `vol_ticks` is the volatility scale divided by the tick. It is the one input that depends on the tick size, and the cost studies need it.
 
 Every input is causal: its value at a minute reads bars completed by that minute's end. Tests change later bars and check that earlier values do not move, multiply sizes by a constant and check that nothing changes, and move the price level across an unmeasured roll and check the same.
+
+### Pivot structure
+
+The project's central idea, price and RSI pivot structure across timeframes, is published by the verified engine for GC 2021 only. The panel carries an exploration-grade copy for its six products and 12.5 years, on three frames of 15, 60 and 240 minutes. Each frame's candle covers that many minutes and steps by one minute, as the engine's one-hour frame does.
+
+- **Threshold.** The frame's same-phase Wilder ATR (period 14) of its candles, floored at one tick. A pivot high is confirmed by the first printed close at least one threshold below it, with the threshold frozen from the minute before the high was set. Prices, candle extremes and the tick are put on the engine's fixed-point grid before any difference is taken, and detection reuses the engine's swing detector, so a reversal or retest of exactly one tick or level is decided the same way in any price unit. Lows mirror highs.
+- **RSI pivots.** The same detection on the mean of the frame's RSI over its window, which holds each phase once, with each RSI rounded to a millionth of a point first and a threshold floored at a quarter point, as in the engine.
+- **Breaks.** A window counts only when all its minutes are known and it lies in one era. A gap makes every window that holds it invalid, so the frame's ATR and RSI restart together and the pivot segment ends: nothing after it is compared with anything before it. Measured rolls continue the adjusted front series, where the engine keeps each delivery's own history.
+- **Quiet minutes.** A window in which nothing printed is a flat candle at the carried close. The engine resets such a window instead. In the panel, resetting one phase would leave its threshold missing every few minutes for hours, and each missing threshold ends the segment.
+
+| Input | Meaning |
+| --- | --- |
+| `pivot_trend_*` | +1 after a higher high and a higher low, −1 after a lower high and a lower low, 0 for other known pairs, missing until both comparisons exist |
+| `rsi_pivot_trend_*` | The same for the RSI pivots |
+| `pivot_agree_*` | Price trend times RSI trend |
+| `pivot_leg_*` | +1 when the latest confirmation was a low (rising since), −1 when it was a high |
+| `pivot_high_*`, `pivot_low_*` | Printed close minus the latest confirmed high or low, in the frame's ATR |
+| `pivot_breach_*` | 1 when a printed close is beyond the level that supports the trend: below the low in an uptrend, above the high in a downtrend |
+
+A pivot is known from the end of the minute whose close confirmed it, never from the extreme. The fields that compare a close with a level are published on printed minutes only. Each panel also stores every confirmed price pivot of each frame under `pivots/`, with its extreme time, confirmation time and the extreme close in its own contract, for the chart.
+
+#### What the pivot screen found
+
+Both screens were rerun on the rebuilt panels, ES, NQ, CL, GC, ZN and 6E together (`uv run research study screen ES NQ CL GC ZN 6E --entry next_open`, then `--entry close`). The 66 earlier inputs reproduced their stored correlations exactly and kept every pass. Of the 168 new pairs per screen (21 inputs, four horizons, direction and volatility), 47 passed with next-open entry and 49 with close entry. Exploration results, without fills:
+
+- **Distance from a level points against the move.** `pivot_high_*`, `pivot_low_*` and `pivot_leg_*` pass for direction at 15 and 60 minutes on every frame, and at 5 minutes on the 15- and 60-minute frames, with rank correlations of −0.013 to −0.023 at 60 minutes. A close far above its last low tends to fall back, as for `mom_*`, `range_pos_*` and `rsi_*`.
+- **The structure states carry no direction.** `pivot_trend_60`, `pivot_trend_240`, every `rsi_pivot_trend_*`, every `pivot_agree_*` and every `pivot_breach_*` stay within ±0.01 at 60 minutes and fail. Only `pivot_trend_15` passes (−0.016 at 60 minutes), and it too points against the move. Agreement of price and RSI structure, the project's central idea, adds nothing in this form.
+- **Volatility.** `pivot_low_15` (−0.130) and `pivot_low_60` (−0.104) pass for the next hour's volatility: a close near its last low comes before a busier hour. `pivot_breach_15` passes at +0.059.
+
+The engine's version differs: its fast and middle frames step by seconds, and its structure is judged per delivery. This screen does not test that version.
 
 ### Labels
 

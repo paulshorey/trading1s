@@ -59,6 +59,24 @@ LADDERS = (
         ),
     ),
     (
+        "pivot",
+        "Price pivot trend",
+        (
+            ("15m", ("pivot_trend_15",), 0.0),
+            ("1h", ("pivot_trend_60",), 0.0),
+            ("4h", ("pivot_trend_240",), 0.0),
+        ),
+    ),
+    (
+        "rsi_pivot",
+        "RSI pivot trend",
+        (
+            ("15m", ("rsi_pivot_trend_15",), 0.0),
+            ("1h", ("rsi_pivot_trend_60",), 0.0),
+            ("4h", ("rsi_pivot_trend_240",), 0.0),
+        ),
+    ),
+    (
         "structure",
         "High and low steps",
         (
@@ -71,6 +89,7 @@ LADDERS = (
 FAMILIES = (
     ("Volatility", ("vol_",)),
     ("Momentum", ("mom_",)),
+    ("Pivot structure", ("pivot_", "rsi_pivot_")),
     ("Levels", ("prev_high", "prev_low", "from_open")),
     ("Oscillator", ("rsi_",)),
     ("Range structure", ("range_", "high_step", "low_step")),
@@ -80,6 +99,28 @@ FAMILIES = (
     ("Event categories", ("any_",)),
     ("Related products", ("peer_",)),
 )
+
+
+# How the chart draws an input: a sign of -1, 0 or +1 or a 0/1 flag as a strip row, an index
+# from 0 to 100 with RSI guides, a share from 0 to 1, a clock as a duration, else a line.
+SIGNS = ("pivot_trend_", "rsi_pivot_trend_", "pivot_agree_", "pivot_leg_")
+SHARES = ("range_pos_", "weekday", "activity_")
+PIVOT_LIMIT = 600  # pivots of one frame in a window beyond this are counted, not sent
+
+
+def display(name, unit):
+    """The chart form of an input, declared here so the page does not guess from a unit."""
+    if unit == "flag":
+        return "flag"
+    if name.startswith(SIGNS):
+        return "sign"
+    if unit == "index_0_100":
+        return "index"
+    if unit == "seconds":
+        return "clock"
+    if name.startswith(SHARES):
+        return "share"
+    return "line"
 
 
 def family(name):
@@ -195,6 +236,13 @@ class Loaded:
                 self.sessions.append(dict(day=_iso(day), segments=[[lo, hi]]))
         self.features = {f["name"]: f for f in panel.manifest["features"]}
         self.labels = {f["name"]: f for f in panel.manifest["labels"]}
+        self.pivot_frames = [p["frame_minutes"] for p in panel.manifest.get("pivots", [])]
+        self.pivots = {}
+
+    def pivot_records(self, frame):
+        if frame not in self.pivots:
+            self.pivots[frame] = self.panel.pivots(f"price_{frame}")
+        return self.pivots[frame]
 
 
 class PanelCharts:
@@ -260,9 +308,16 @@ class PanelCharts:
             column_limit=COLUMN_LIMIT,
             sessions=held.sessions,
             features=[
-                [f["name"], f["unit"], f["description"], family(f["name"])]
+                [
+                    f["name"],
+                    f["unit"],
+                    f["description"],
+                    family(f["name"]),
+                    display(f["name"], f["unit"]),
+                ]
                 for f in manifest["features"]
             ],
+            pivot_frames=held.pivot_frames,
             labels=[
                 [f["name"], f["description"], label_unit(f["name"])] for f in manifest["labels"]
             ],
@@ -376,6 +431,42 @@ class PanelCharts:
                 for key, _, rungs in LADDERS
             },
         )
+        return result
+
+    def pivots(self, product, start, end, frame, limit, revision=None):
+        """Confirmed price pivots of one frame known by `end`, whose extreme falls in
+        (start, end] and whose confirmation is no later than `end`, as
+        [confirmed, extreme, side, price, classification]: side +1 for a high, the price
+        the extreme close in its own contract, the classification +1 higher, -1 lower, 0
+        equal and 2 first of its segment. Above `limit` only their count is returned."""
+        _range(start, end)
+        if limit < 1:
+            raise ValueError("Ask for at least one pivot")
+        held = self._load(product)
+        result = dict(frame=frame, revision=held.revision, count=0, pivots=[])
+        if revision is not None and revision != held.revision:
+            return result
+        if frame not in held.pivot_frames:
+            raise ValueError(f"The {product} panel has no {frame}-minute pivots")
+        records = held.pivot_records(frame)
+        chosen = records[
+            (records["extreme_ns"] > start * SECOND) & (records["confirmed_ns"] <= end * SECOND)
+        ]
+        result["count"] = len(chosen)
+        if len(chosen) > min(limit, PIVOT_LIMIT):
+            result["pivots"] = None
+            return result
+        result["pivots"] = [
+            [c // SECOND, e // SECOND, s, round(p, 8), k]
+            for c, e, s, p, k in zip(
+                chosen["confirmed_ns"].tolist(),
+                chosen["extreme_ns"].tolist(),
+                chosen["side"].tolist(),
+                chosen["price"].tolist(),
+                chosen["classification"].tolist(),
+                strict=True,
+            )
+        ]
         return result
 
     def events(self, product, start, end, limit):

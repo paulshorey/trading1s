@@ -10,14 +10,17 @@ import {
 import { levelFor, type EventsData } from "@/signals/data";
 import { dayLabel, levelName, timeFormatter, ZONES } from "@/signals/format";
 import { Panel as Sheet } from "@/signals/panels";
+import { lowerBound } from "@/signals/panes";
 import {
   buildPanelContent,
+  frameName,
   PANEL_DEFAULTS,
   type PanelSettings,
 } from "@/panel/content";
 import {
   panels,
   type PanelCatalog,
+  type PanelPivots,
   type PanelTimeline,
   type PanelWindow,
 } from "@/panel/data";
@@ -28,6 +31,8 @@ import "@/panel/panel.css";
 const SETTINGS_KEY = "trading1s.panel.settings.v1";
 const TOOLBAR = 46;
 const PAD = 0.6;
+/** The most pivots of one frame the server sends for a loaded range; beyond it, a count. */
+const PIVOT_LIMIT = 600;
 const RANGES: [string, number | "session" | "all"][] = [
   ["4h", 14400],
   ["1D", "session"],
@@ -138,6 +143,20 @@ function Picker({
         </label>
       ))}
       <label className="field">
+        Price pivots
+        <select
+          value={settings.pivots}
+          onChange={(e) => change({ pivots: Number(e.target.value) })}
+        >
+          <option value={0}>None</option>
+          {timeline.pivot_frames.map((frame) => (
+            <option key={frame} value={frame}>
+              {frameName(frame)} frame
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
         Time zone
         <select
           value={settings.zone}
@@ -236,6 +255,8 @@ function Workspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [events, setEvents] = useState<EventsData | null>(null);
+  const [pivots, setPivots] = useState<PanelPivots | null>(null);
+  const [viewPivots, setViewPivots] = useState<PanelPivots | null>(null);
   const [picker, setPicker] = useState(false);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
@@ -326,6 +347,9 @@ function Workspace({
         : month;
     chart.current?.setView(view.u1 > view.u0 ? view : month);
     setRange(chart.current?.getView() ?? view);
+    edge.current = axis.toT(
+      Math.min(axis.total, (chart.current?.getView() ?? view).u1),
+    );
   }, [axis]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const plan = useMemo(() => {
@@ -426,6 +450,100 @@ function Workspace({
     return () => controller.abort();
   }, [product, loadedStart, loadedEnd, settings.events]);
 
+  // Pivots of the chosen frame follow the loaded range, from the timeline's panel only.
+  const pivotFrame = timeline.pivot_frames.includes(settings.pivots)
+    ? settings.pivots
+    : 0;
+  useEffect(() => {
+    setPivots(null);
+    if (loadedStart === undefined || loadedEnd === undefined || !pivotFrame)
+      return;
+    const controller = new AbortController();
+    panels
+      .pivots(
+        product,
+        loadedStart,
+        loadedEnd,
+        pivotFrame,
+        PIVOT_LIMIT,
+        timeline.revision,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setPivots(next);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [product, loadedStart, loadedEnd, pivotFrame, timeline.revision, onStale]);
+  // More than the limit in the loaded range, which reaches past the view on both sides:
+  // ask again for the settled view alone, so the pivots appear once the view holds few
+  // enough, even when zooming in keeps the loaded range.
+  const overflow = pivots !== null && pivots.pivots === null;
+  const viewStart =
+    overflow && plan ? Math.floor(axis.toT(plan.u0)) : undefined;
+  // Rounded down, as the drawn cutoff is: a confirmation in the second after the edge
+  // must not count toward the limit.
+  const viewEnd = overflow && plan ? Math.floor(axis.toT(plan.u1)) : undefined;
+  useEffect(() => {
+    setViewPivots(null);
+    if (viewStart === undefined || viewEnd === undefined || !pivotFrame) return;
+    const controller = new AbortController();
+    panels
+      .pivots(
+        product,
+        viewStart,
+        viewEnd,
+        pivotFrame,
+        PIVOT_LIMIT,
+        timeline.revision,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setViewPivots(next);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [product, viewStart, viewEnd, pivotFrame, timeline.revision, onStale]);
+  const shownPivots = pivots?.pivots ? pivots : (viewPivots ?? pivots);
+  // The chart shows what was known at its right edge: a pivot confirmed after the last
+  // visible second is not drawn, though its extreme is in view. The edge follows the view
+  // while it moves. Pivots arrive in order of confirmation, so the drawn ones are a prefix,
+  // and the page renders again only when a confirmation crosses the edge.
+  const edge = useRef(Infinity);
+  const confirmations = useMemo(
+    () => shownPivots?.pivots?.map((pivot) => pivot[0]) ?? [],
+    [shownPivots],
+  );
+  // Confirmations are whole seconds, so one at or before the edge is below its floor + 1.
+  const countAt = useCallback(
+    (at: number) => lowerBound(confirmations, Math.floor(at) + 1),
+    [confirmations],
+  );
+  const [knownCount, setKnownCount] = useState(0);
+  useEffect(() => setKnownCount(countAt(edge.current)), [countAt]);
+  const followEdge = (view: View) => {
+    edge.current = axis.toT(Math.min(axis.total, view.u1));
+    const count = countAt(edge.current);
+    if (count !== knownCount) setKnownCount(count);
+  };
+  const knownPivots = useMemo(
+    () =>
+      shownPivots?.pivots
+        ? { ...shownPivots, pivots: shownPivots.pivots.slice(0, knownCount) }
+        : shownPivots,
+    [shownPivots, knownCount],
+  );
+
   // Keep the address shareable.
   useEffect(() => {
     if (!range) return;
@@ -454,12 +572,24 @@ function Workspace({
         timeline,
         axis,
         data,
-        settings: { ...settings, columns, labels },
+        settings: { ...settings, columns, labels, pivots: pivotFrame },
+        pivots: knownPivots,
         events: shownEvents,
         inset: TOOLBAR,
         format,
       }),
-    [timeline, axis, data, settings, columns, labels, shownEvents, format],
+    [
+      timeline,
+      axis,
+      data,
+      settings,
+      columns,
+      labels,
+      pivotFrame,
+      knownPivots,
+      shownEvents,
+      format,
+    ],
   );
 
   const go = useCallback(
@@ -539,6 +669,7 @@ function Workspace({
         formatTime={format}
         label={`${product} front contract with research panel inputs over time`}
         onView={(view, settled) => {
+          followEdge(view);
           if (!settled) return;
           setRange(view);
           setWidth(chart.current?.plotWidth() ?? 1200);

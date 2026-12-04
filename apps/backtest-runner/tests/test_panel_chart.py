@@ -13,7 +13,13 @@ from strategy_core.market import SECOND
 OPEN = 1_578_265_200  # 2020-01-05 23:00 UTC, on every bucket grid up to an hour
 PAIR = ("ES", "NQ")  # the research set of the inventory tests
 INPUTS = dict(
-    mom_5="atr", mom_60="atr", rsi_15="index_0_100", high_step_60="atr", low_step_60="atr"
+    mom_5="atr",
+    mom_60="atr",
+    rsi_15="index_0_100",
+    high_step_60="atr",
+    low_step_60="atr",
+    pivot_trend_60="ratio",
+    pivot_breach_60="flag",
 )
 
 
@@ -51,6 +57,8 @@ def fake_panel(root, product="NQ", extra=(), period="development", end="2022-12-
         rsi_15=50 + 30 * wave,
         high_step_60=wave,
         low_step_60=np.where(np.arange(n) % 2 == 0, wave, -wave),
+        pivot_trend_60=np.sign(wave),
+        pivot_breach_60=(wave > 0.9).astype(float),
         **{name: np.arange(n, dtype=float) for name in extra},
     )
     features = {k: np.where(state < 0, np.nan, v).astype(np.float32) for k, v in features.items()}
@@ -73,7 +81,23 @@ def fake_panel(root, product="NQ", extra=(), period="development", end="2022-12-
         ],
         labels=[dict(name=name, description=f"About {name}") for name in labels],
         rolls=[dict(date="2020-01-07", front="2020-03", gap=1.5)],
+        pivots=[dict(name="price_60", frame_minutes=60, description="Pivots")],
     )
+    # A high at the 10th minute confirmed at the 20th, and a low at the 30th confirmed at
+    # the 40th, then the same on the second date.
+    pivots = np.zeros(4, research.PIVOT)
+    for k, (side, made, confirmed) in enumerate(
+        ((1, 9, 19), (-1, 29, 39), (1, 129, 139), (-1, 149, 159))
+    ):
+        pivots[k] = (
+            side,
+            ends[made] * SECOND,
+            ends[confirmed] * SECOND,
+            close[made],
+            2 if k < 2 else -1,
+        )
+    (folder / "pivots").mkdir()
+    np.save(folder / "pivots" / "price_60.npy", pivots)
     (folder / "manifest.json").write_text(json.dumps(manifest))
     return base, features, labels
 
@@ -90,7 +114,17 @@ def test_the_timeline_lays_out_segments_and_what_can_be_drawn(tmp_path):
             segments=[[OPEN + 86400, OPEN + 90000], [OPEN + 90900, OPEN + 94500]],
         ),
     ]
-    assert found["features"][0] == ["mom_5", "atr", "About mom_5", "Momentum"]
+    assert found["features"][0] == ["mom_5", "atr", "About mom_5", "Momentum", "line"]
+    forms = {f[0]: (f[3], f[4]) for f in found["features"]}
+    assert forms["pivot_trend_60"] == ("Pivot structure", "sign")
+    assert forms["pivot_breach_60"] == ("Pivot structure", "flag")
+    assert forms["rsi_15"] == ("Oscillator", "index") and found["pivot_frames"] == [60]
+    assert [
+        panel_chart.display(n, u) for n, u in (("range_pos_60", "ratio"), ("x", "seconds"))
+    ] == [
+        "share",
+        "clock",
+    ]
     assert found["rolls"] == [["2020-01-07", "2020-03"]] and found["tick"] == 0.25
     # An outcome carries its own unit: a bracket result is a code, not a size.
     assert found["labels"] == [
@@ -104,7 +138,9 @@ def test_the_timeline_lays_out_segments_and_what_can_be_drawn(tmp_path):
     ]
     # Only rungs whose inputs this panel holds are offered.
     ladders = {ladder["id"]: ladder["rungs"] for ladder in found["ladders"]}
-    assert ladders == dict(momentum=["5m", "1h"], rsi=["15m"], range=[], structure=["1h"])
+    assert ladders == dict(
+        momentum=["5m", "1h"], rsi=["15m"], range=[], pivot=["1h"], rsi_pivot=[], structure=["1h"]
+    )
     with pytest.raises(ValueError, match="No development panel"):
         charts.timeline("ES")
     with pytest.raises(ValueError, match="Choose a product"):
@@ -425,3 +461,41 @@ def test_the_inventory_names_every_engine_column_and_rule():
         assert rule["layer"] in ("engine", "panel") and rule["results"]
         assert all(len(result) == 3 for result in rule["results"])
     json.dumps(found, allow_nan=False)
+
+
+def test_pivots_are_served_as_known_at_the_range_end_and_counted_beyond_a_limit(
+    tmp_path, monkeypatch
+):
+    base, _, _ = fake_panel(tmp_path)
+    ends = (base["end_ns"] // SECOND).tolist()
+    charts = PanelCharts(tmp_path)
+    found = charts.pivots("NQ", OPEN, OPEN + 7200, 60, 100)
+    assert found["count"] == 2 and found["revision"] == charts.timeline("NQ")["revision"]
+    assert found["pivots"] == [
+        [ends[19], ends[9], 1, 102.25, 2],
+        [ends[39], ends[29], -1, 107.25, 2],
+    ]
+    # The extreme starts the range: the high made at the 10th minute is out.
+    assert charts.pivots("NQ", ends[9], OPEN + 86400 * 2, 60, 100)["count"] == 3
+    # The confirmation ends it: the low made at the 30th minute is not known at the 35th.
+    assert charts.pivots("NQ", OPEN, ends[34], 60, 100)["pivots"] == [
+        [ends[19], ends[9], 1, 102.25, 2]
+    ]
+    assert charts.pivots("NQ", OPEN, OPEN + 86400 * 2, 60, 3)["pivots"] is None
+    assert charts.pivots("NQ", OPEN, OPEN + 86400 * 2, 60, 3)["count"] == 4
+    assert charts.pivots("NQ", OPEN, OPEN + 7200, 60, 100, "other")["pivots"] == []
+    with pytest.raises(ValueError, match="no 15-minute pivots"):
+        charts.pivots("NQ", OPEN, OPEN + 7200, 15, 100)
+    with pytest.raises(ValueError, match="at least one pivot"):
+        charts.pivots("NQ", OPEN, OPEN + 7200, 60, 0)
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    params = dict(product=["NQ"], start=[str(OPEN)], end=[str(OPEN + 7200)], frame=["60"])
+    assert bar_cli.panel_route("pivots", params)["count"] == 2
+    # A panel built before pivots existed offers none.
+    folder = tmp_path / "NQ-development-testNQ"
+    manifest = json.loads((folder / "manifest.json").read_text())
+    del manifest["pivots"]
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    stamp = (folder / "manifest.json").stat().st_mtime_ns + 10**9
+    os.utime(folder / "manifest.json", ns=(stamp, stamp))
+    assert charts.timeline("NQ")["pivot_frames"] == []

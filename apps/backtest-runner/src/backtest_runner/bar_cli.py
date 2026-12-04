@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from datetime import date
 from functools import cache
 from pathlib import Path
@@ -76,7 +77,7 @@ def panel_route(name, params):
     charts = panel_charts()
     if name == "catalog":
         return charts.catalog()
-    if name not in ("timeline", "window", "events"):
+    if name not in ("timeline", "window", "events", "pivots"):
         raise FileNotFoundError("Unknown panel route")
     product = one("product")
     if name == "timeline":
@@ -84,6 +85,15 @@ def panel_route(name, params):
     start, end = int(one("start")), int(one("end"))
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
+    if name == "pivots":
+        return charts.pivots(
+            product,
+            start,
+            end,
+            int(one("frame")),
+            int(params.get("limit", ["400"])[0]),
+            params.get("revision", [None])[0],
+        )
     return charts.window(
         product,
         start,
@@ -351,6 +361,19 @@ def main() -> None:
                 for p in args.products
             ]
             research.add_peers([b["folder"] for b in built])
+            # `latest` serves the newest manifest. A panel already published under the
+            # requested identity is returned unchanged, so mark the reported ones now, all
+            # under the publishing lock so a concurrent command cannot leave a mix: the
+            # panels this command reports are the ones the next study and the explorer read.
+            # One that is already the latest is left alone, so an open explorer keeps it.
+            with research._publishing(root):
+                for b in built:
+                    folder = Path(b["folder"])
+                    if (
+                        research.latest(b["product"], args.period, root).folder.resolve()
+                        != folder.resolve()
+                    ):
+                        os.utime(folder / "manifest.json")
             shown = ("product", "folder", "panel_id", "rows", "clearing_dates", "rolls")
             print(json.dumps([{k: b[k] for k in shown} for b in built], indent=2))
             return

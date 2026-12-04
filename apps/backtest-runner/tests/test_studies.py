@@ -150,7 +150,11 @@ def test_peers_are_matched_on_the_minute_and_recorded_in_the_manifest(tmp_path, 
     assert added == {"GC": ["peer_cl_mom_5", "peer_cl_mom_15", "peer_cl_mom_60"], "CL": []}
     again = panel.Panel(gold.folder)
     assert again.manifest["peers"] == {"CL": "test-CL"}
-    assert panel.Panel(crude.folder).manifest["peers"] == {}
+    assert panel.Panel(crude.folder).manifest.get("peers", {}) == {}
+    # A rerun with the same panels publishes nothing new.
+    before = (gold.folder / "manifest.json").read_text()
+    assert panel.add_peers([gold.folder, crude.folder]) == {"GC": [], "CL": []}
+    assert (gold.folder / "manifest.json").read_text() == before
     # A fit on one product can be held to the inputs several products share.
     shared = studies._inputs([again, crude])
     assert "peer_cl_mom_15" in studies._inputs([again]) and "peer_cl_mom_15" not in shared
