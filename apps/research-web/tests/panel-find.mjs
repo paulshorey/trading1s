@@ -15,6 +15,7 @@ const browser = await chromium.launch({
   executablePath: chromium.executablePath(),
 });
 const failures = [];
+let aborting = false; // the lost-answer check aborts one response on purpose
 try {
   const page = await browser.newPage({
     viewport: { width: 1400, height: 900 },
@@ -23,6 +24,7 @@ try {
     failures.push(`page error: ${error.message}`),
   );
   page.on("console", (message) => {
+    if (aborting && message.text().includes("net::ERR_FAILED")) return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
   const shaded = page.waitForResponse(
@@ -139,6 +141,30 @@ try {
       `a late jump overrode a Shift-drag zoom: ${whole} ${zoomed} ${start()}`,
     );
   await page.unroute("**/api/panel/find*");
+
+  // A pan that settles after a newer jump was asked for must not cancel that jump.
+  let releasePan;
+  const panGate = new Promise((resolve) => (releasePan = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await panGate;
+    await route.continue();
+  });
+  const panAnswered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/find"),
+  );
+  await page.mouse.move(700, 450);
+  await page.mouse.down();
+  await page.mouse.move(600, 450, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.press("."); // within the pan's 140 ms settle
+  await page.waitForTimeout(400);
+  const panned = start();
+  releasePan();
+  await panAnswered;
+  await page.waitForTimeout(800);
+  if (start() === panned)
+    failures.push(`a settled pan cancelled a newer jump: ${panned}`);
+  await page.unroute("**/api/panel/find*");
   // Back to the range the address test below expects.
   await page.keyboard.press("a");
   await page.waitForTimeout(600);
@@ -174,10 +200,25 @@ try {
     failures.push("the card lacks forward volatility");
   await card.getByText(/Look 1 in the log/).waitFor();
 
+  // A check the server logs but whose answer is lost, retried from a reopened sheet,
+  // is still one look.
+  aborting = true;
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await route.fetch();
+    await route.abort();
+  });
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.locator(".error").waitFor({ timeout: 20000 });
+  await page.unroute("**/api/panel/outcomes*");
+  aborting = false;
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("w");
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
+  await card.getByText(/Look 2 in the log/).waitFor();
   await card.getByText(/2 looks, 1 check\./).waitFor();
   if (shot) await page.screenshot({ path: shot });
 } catch (error) {

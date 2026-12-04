@@ -79,6 +79,15 @@ def test_a_summary_counts_flat_moves_apart_and_resamples_whole_dates():
     assert conditions.summary(move, cost, vol, day, np.zeros(8, bool)) == dict(rows=0, dates=0)
 
 
+def test_one_date_gives_a_mean_without_a_standard_error():
+    day = conditions.date_codes(np.array([5, 5, 5]))
+    found = conditions.summary(
+        np.array([1.0, 2.0, -1.0]), np.zeros(3), np.zeros(3), day, np.ones(3, bool)
+    )
+    assert found["dates"] == 1 and found["mean"] == pytest.approx(2 / 3)
+    assert found["mean_se"] is None and found["up_se"] is None
+
+
 def test_direction_comes_from_whole_ticks_and_an_all_flat_group_has_no_up_share():
     day = conditions.date_codes(np.array([1, 1, 2, 2]))
     # Residues of rounded labels around a flat move, and one real tick up.
@@ -86,6 +95,8 @@ def test_direction_comes_from_whole_ticks_and_an_all_flat_group_has_no_up_share(
     ticks = np.array([0.0, 0.0, 0.0, 1.0])
     found = conditions.summary(move, np.zeros(4), np.zeros(4), day, np.ones(4, bool), ticks)
     assert found["flat"] == pytest.approx(0.75) and found["up"] == pytest.approx(1.0)
+    # Only one date had a move that was not flat: its up share has no standard error.
+    assert found["up_se"] is None and found["mean_se"] is not None
     flat = conditions.summary(
         move[:3], np.zeros(3), np.zeros(3), day[:3], np.ones(3, bool), ticks[:3]
     )

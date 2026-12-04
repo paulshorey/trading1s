@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useState } from "react";
+import { ApiError } from "@/api";
 import { Panel as Sheet } from "@/signals/panels";
 import {
   panels,
@@ -194,6 +195,7 @@ export function FindSheet({
   product,
   products,
   where,
+  unanswered,
   onApply,
   onClose,
 }: {
@@ -202,6 +204,8 @@ export function FindSheet({
   product: string;
   products: string[];
   where: string;
+  /** Read IDs by request, kept by the workspace until the card arrives. */
+  unanswered: Map<string, string>;
   onApply(where: string): void;
   onClose(): void;
 }) {
@@ -215,9 +219,6 @@ export function FindSheet({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [checking, setChecking] = useState(false);
-  /** The last read that got no card: retrying the same read reuses its ID, so a look the
-   * server logged before its answer was lost is not counted twice. */
-  const failed = useRef<{ request: string; id: string } | null>(null);
   const known = new Set(timeline.features.map(([name]) => name));
   const families = new Map<string, string[]>();
   for (const [name, , , family] of timeline.features)
@@ -245,19 +246,24 @@ export function FindSheet({
       entry,
       timeline.revision,
     ]);
+    // A read keeps its ID until its card arrives, so a retry after a lost answer, even
+    // from a reopened sheet, is the look the server may already have logged.
     const id =
-      failed.current?.request === request
-        ? failed.current.id
-        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-    failed.current = null;
+      unanswered.get(request) ??
+      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    unanswered.set(request, id);
     panels
       .outcomes(chosen, text, span, entry, timeline.revision, id)
       .then((next) => {
+        if (unanswered.get(request) === id) unanswered.delete(request);
         setCard(next);
         setChecking(false);
       })
       .catch((e: Error) => {
-        failed.current = { request, id };
+        // An answered refusal logged nothing, so the next read gets a new ID; a lost
+        // answer keeps it.
+        if (e instanceof ApiError && unanswered.get(request) === id)
+          unanswered.delete(request);
         setError(e.message);
       })
       .finally(() => setBusy(false));

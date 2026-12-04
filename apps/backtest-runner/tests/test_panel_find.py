@@ -223,9 +223,31 @@ def test_a_retry_after_a_lost_answer_is_the_same_look(tmp_path, monkeypatch):
     assert other["look"] == dict(number=2, condition_looks=2, condition_checks=2)
     with pytest.raises(ValueError, match="another card"):
         panel_find.outcomes(charts, ["ES"], "rsi_15 < 55", "check", read="page-read-1")
+    with pytest.raises(ValueError, match="another card"):
+        panel_find.outcomes(charts, ["ES"], "mom_60 > 0", "check", "close", read="page-read-1")
     with pytest.raises(ValueError, match="read ID"):
         panel_find.outcomes(charts, ["ES"], "mom_60 > 0", read="bad id")
     assert len(looks.read_text().splitlines()) == 2
+
+
+def test_a_retry_after_a_secondary_panel_was_rebuilt_is_refused(tmp_path):
+    import os
+
+    outcome_panel(tmp_path / "panel", "ES")
+    outcome_panel(tmp_path / "panel", "NQ")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    revision = charts._load("ES").revision
+    args = (charts, ["ES", "NQ"], "mom_60 > 0", "check")
+    panel_find.outcomes(*args, looks=looks, revision=revision, read="page-read-1")
+    logged = looks.read_text()
+    # NQ is rebuilt before the retry, while ES keeps the revision the page drew.
+    manifest = tmp_path / "panel" / "NQ-development-testNQ" / "manifest.json"
+    stamp = manifest.stat().st_mtime_ns + 10**9
+    os.utime(manifest, ns=(stamp, stamp))
+    with pytest.raises(ValueError, match="another card"):
+        panel_find.outcomes(*args, looks=looks, revision=revision, read="page-read-1")
+    assert looks.read_text() == logged  # the original look stands
 
 
 def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):

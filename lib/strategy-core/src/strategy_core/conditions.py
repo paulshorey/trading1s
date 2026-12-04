@@ -107,7 +107,8 @@ def summary(move, cost, volatility, day, mask, ticks=None, resamples=500, seed=2
     whole ticks and decides direction, since a move rebuilt from rounded labels can miss
     zero by a little. `up` is the share of moves that were not flat that rose, and `flat`
     the share of flat moves. Rows with an unknown move are left out. A statistic with
-    nothing to measure, such as the up share when every move was flat, is None."""
+    nothing to measure, such as the up share when every move was flat, is None, and so is
+    a standard error from fewer than two dates, which resampling cannot estimate."""
     keep = mask & np.isfinite(move)
     if ticks is not None:
         keep &= np.isfinite(ticks)
@@ -128,13 +129,17 @@ def summary(move, cost, volatility, day, mask, ticks=None, resamples=500, seed=2
     mean = by_date(move[keep])
     up = by_date((sign > 0).astype(np.float64), moved)
     flat = by_date(1.0 - moved)
+
+    def spread(found):
+        return _finite(found["se"]) if found["dates"] >= 2 else None
+
     result = dict(
         rows=mean["rows"],
         dates=mean["dates"],
         mean=_finite(mean["mean"]),
-        mean_se=_finite(mean["se"]),
+        mean_se=spread(mean),
         up=_finite(up["mean"]) if moved.any() else None,
-        up_se=_finite(up["se"]) if moved.any() else None,
+        up_se=spread(up) if moved.any() else None,
         flat=_finite(flat["mean"]),
     )
     for name, values in (("cost", cost[keep]), ("volatility", volatility[keep])):

@@ -94,7 +94,8 @@ def outcomes(
     `revision`, when given, is the panel revision the caller drew for the first product;
     a card from a rebuilt panel is refused before anything is logged. `read`, when given,
     names the reader's request: a retry with the same name, after an answer was lost, is
-    the same look and is not logged again."""
+    the same look and is not logged again. It must repeat the condition, span, entry,
+    products and panel revisions; otherwise it is refused."""
     if read is not None and not READ.fullmatch(read):
         raise ValueError("A read ID is 8 to 64 letters, digits or hyphens")
     if span not in SPANS:
@@ -234,13 +235,22 @@ def log_look(path, record):
             fcntl.flock(handle, fcntl.LOCK_UN)
     if retried is not None:
         first = earlier[retried]
-        if (_key(first["condition"]), first.get("span")) != (
-            _key(record["condition"]),
-            record["span"],
-        ):
-            raise ValueError("That read ID belongs to another card")
+        if _identity(first) != _identity(record):
+            raise ValueError("That read ID belongs to another card: read the outcomes again")
         return _counts(earlier[:retried], first)
     return _counts(earlier, record)
+
+
+def _identity(record):
+    """What a retried read must repeat to be the same look: the condition, the span, the
+    entry, the products and the panel revision of each."""
+    return (
+        _key(record["condition"]),
+        record.get("span"),
+        record.get("entry"),
+        record.get("products"),
+        record.get("revisions"),
+    )
 
 
 def _key(condition):

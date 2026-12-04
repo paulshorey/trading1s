@@ -270,6 +270,8 @@ function Workspace({
    * an answer to an older one is dropped. */
   const jumps = useRef(0);
   const pending = useRef(false);
+  /** Outcome reads sent without a card back yet, by request: they outlive the sheet. */
+  const unanswered = useRef(new Map<string, string>());
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -773,8 +775,9 @@ function Workspace({
         label={`${product} front contract with research panel inputs over time`}
         onNavigate={cancelJump}
         onView={(view, settled) => {
-          // Moving the view while a jump is pending cancels the jump.
-          cancelJump();
+          // A gesture moving the view cancels a pending jump. A settled report only
+          // closes an earlier move, which must not cancel a newer jump.
+          if (!settled) cancelJump();
           followEdge(view);
           if (!settled) return;
           setRange(view);
@@ -949,6 +952,7 @@ function Workspace({
           product={product}
           products={products}
           where={settings.where}
+          unanswered={unanswered.current}
           onApply={applyWhere}
           onClose={() => setFinder(false)}
         />
