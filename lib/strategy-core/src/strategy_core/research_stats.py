@@ -65,23 +65,29 @@ def pooled_correlation(parts, resamples=300, seed=2026, keep=None):
     )
 
 
-def mean_by_date(values, dates, resamples=1000, seed=2026):
-    """Mean of a column with a standard error from resampling whole dates."""
-    ok = ~np.isnan(values)
-    if not ok.any():
+def ratio_by_date(total, count, resamples=1000, seed=2026):
+    """Mean from per-date sums and counts, with a standard error from resampling whole
+    dates."""
+    if not len(total) or not count.sum():
         return dict(mean=np.nan, se=np.nan, rows=0, dates=0)
-    order, row = np.unique(dates[ok], return_inverse=True)
-    total = np.bincount(row, weights=values[ok], minlength=len(order))
-    count = np.bincount(row, minlength=len(order)).astype(float)
     rng = np.random.default_rng(seed)
-    draws = rng.integers(0, len(order), size=(resamples, len(order)))
+    draws = rng.integers(0, len(total), size=(resamples, len(total)))
     means = total[draws].sum(axis=1) / count[draws].sum(axis=1)
     return dict(
         mean=float(total.sum() / count.sum()),
         se=float(means.std()),
-        rows=int(ok.sum()),
-        dates=len(order),
+        rows=int(count.sum()),
+        dates=len(total),
     )
+
+
+def mean_by_date(values, dates, resamples=1000, seed=2026):
+    """Mean of a column with a standard error from resampling whole dates."""
+    ok = ~np.isnan(values)
+    order, row = np.unique(dates[ok], return_inverse=True)
+    total = np.bincount(row, weights=values[ok], minlength=len(order))
+    count = np.bincount(row, minlength=len(order)).astype(float)
+    return ratio_by_date(total, count, resamples, seed)
 
 
 def brier(probability, outcome):

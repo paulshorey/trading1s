@@ -82,7 +82,7 @@ def test_a_bracket_at_the_close_equals_the_stored_label_and_a_later_entry_shifts
     gold = panels[0]
     rows = studies._rows(gold, 5)
     side = np.where(np.arange(len(rows)) % 2, 1.0, -1.0)
-    result, ending, last = studies._bracket(gold, rows, side, 15, "close")
+    result, ending, last, gap = studies._bracket(gold, rows, side, 15, "close")
     move = np.where(side > 0, gold.label("long_move_15")[rows], gold.label("short_move_15")[rows])
     hit = np.where(side > 0, gold.label("long_hit_15")[rows], gold.label("short_hit_15")[rows])
     known = ~np.isnan(move)
@@ -92,7 +92,7 @@ def test_a_bracket_at_the_close_equals_the_stored_label_and_a_later_entry_shifts
     assert ((last[known] > rows[known]) & (last[known] <= rows[known] + 15)).all()
     # Inside the bracket a later entry changes the result by the distance between the two
     # entry prices and nothing else.
-    later, same, _ = studies._bracket(gold, rows, side, 15, "next_open")
+    later, same, _, _ = studies._bracket(gold, rows, side, 15, "next_open")
     shift = side * studies._entry_shift(gold, rows, 15, "next_open")
     inside = known & (shift > -0.9) & (shift < 1.9)
     assert inside.sum() > 1000 and np.array_equal(same[inside], ending[inside])
@@ -100,6 +100,15 @@ def test_a_bracket_at_the_close_equals_the_stored_label_and_a_later_entry_shifts
     assert np.isnan(studies._bracket(gold, rows, np.zeros(len(rows)), 15, "close")[0]).all()
     with pytest.raises(ValueError, match="entry"):
         studies._bracket(gold, rows, side, 15, "midpoint")
+    # A stop filled at the gap is never better than one filled at its level, and differs
+    # exactly where the stop's minute opened beyond it.
+    worse, _, _, again = studies._bracket(gold, rows, side, 15, "close", "gap")
+    assert np.array_equal(again, gap, equal_nan=True) and (gap[known] >= 0).all()
+    assert np.allclose(worse[known], result[known] - gap[known], atol=1e-9)
+    assert (gap[known & (ending != -1)] == 0).all()
+    with pytest.raises(ValueError, match="stops"):
+        studies._bracket(gold, rows, side, 15, "close", "market")
+    assert studies._rows(gold, 5, 3)[0] % 5 == 3 and len(studies._rows(gold, 5, 3)) > 1000
 
 
 def test_training_stops_two_clearing_dates_before_the_test_year(panels):
@@ -118,18 +127,19 @@ def test_the_ledger_holds_one_position_a_product_and_its_drawdown_ignores_produc
     usd = np.array([-100.0, 999.0, 50.0, -100.0, 200.0])
     dates = np.array([20200102, 20200102, 20200103, 20200102, 20200103])
     take = np.ones(5, bool)
-    book = studies._ledger(product, rows, last, take, usd, dates)
+    book, held = studies._ledger(product, rows, last, take, usd, dates)
+    assert held.tolist() == [True, False, True, True, True]
     assert book["A"]["trades"] == 2 and book["A"]["net_usd"] == -50.0  # row 5 was skipped
     assert book["B"]["trades"] == 2 and book["B"]["net_usd"] == 100.0
     assert book["all"]["trades"] == 4 and book["all"]["net_usd"] == 50.0
     assert book["all"]["daily_drawdown_usd"] == 200.0  # both losses fall on the first date
     assert book["all"]["by_year"] == {2020: 50.0}
     order = np.array([3, 4, 0, 1, 2])
-    flipped = studies._ledger(
+    flipped, _ = studies._ledger(
         product[order], rows[order], last[order], take, usd[order], dates[order]
     )
     assert flipped["all"] == book["all"]
-    none = studies._ledger(product, rows, last, np.zeros(5, bool), usd, dates)
+    none, _ = studies._ledger(product, rows, last, np.zeros(5, bool), usd, dates)
     assert none["all"]["trades"] == 0 and none["all"]["daily_drawdown_usd"] == 0.0
 
 
@@ -151,6 +161,90 @@ def test_peers_are_matched_on_the_minute_and_recorded_in_the_manifest(tmp_path, 
         equal_nan=True,
     )
     assert not list(gold.folder.glob("*.partial"))
+
+
+def fake_run(offset, daily, seed=7, product="NQ"):
+    """A stored bracket summary reduced to what the robustness check reads."""
+    dates, n, net, held, usd = zip(*daily, strict=True)
+    return dict(
+        offset=offset,
+        seed=seed,
+        daily={product: dict(date=dates, n=n, net=net, ledger_n=held, ledger_usd=usd)},
+        by_product={product: dict(stop_gap_share=0.1, stop_gap_units=0.02)},
+    )
+
+
+def test_the_robustness_marks_pool_offsets_by_date_and_need_every_mark():
+    years = range(2015, 2023)
+    steady = [
+        fake_run(o, [(y * 10000 + 100 * m + 5, 4, 0.4, 2, 50.0) for y in years for m in (2, 6, 9)])
+        for o in range(15)
+    ]
+    found = studies._pooled(steady, "NQ")
+    assert found["pooled"]["rows"] == 15 * 24 * 4 and found["pooled"]["dates"] == 24
+    assert found["pooled"]["mean"] == pytest.approx(0.1) and found["usd_per_trade"] == 25.0
+    assert set(found["by_year"]) == set(years) and found["without_best_year"] == pytest.approx(0.1)
+    assert found["runs"][3]["offset"] == 3 and found["runs"][3]["usd_per_trade"] == 25.0
+    marks = studies._marks(found)
+    assert (marks["offsets_positive"], marks["ledgers_positive"]) == (15, 15)
+    assert marks["years_positive"] == 8 and marks["positive_without_best_year"]
+    rng = np.random.default_rng(5)
+
+    def noisy(o, lift, bad_years=()):
+        rows = []
+        for y in years:
+            for m in range(1, 13):
+                net = 4 * (lift + rng.normal(0, 0.05)) * (-1 if y in bad_years else 1)
+                rows.append((y * 10000 + 100 * m + 5, 4, net, 2, 100 * net))
+        return fake_run(o, rows)
+
+    good = studies._marks(studies._pooled([noisy(o, 0.1) for o in range(15)], "NQ"))
+    assert good["passed"] and good["pooled_above_two_se"] and good["years_positive"] == 8
+    # Three losing years of eight fail the year mark though the mean stays positive.
+    thin = studies._pooled([noisy(o, 0.1, (2016, 2018, 2019)) for o in range(15)], "NQ")
+    assert thin["pooled"]["mean"] > 0 and studies._marks(thin)["years_positive"] == 5
+    assert not studies._marks(thin)["passed"]
+    # Four losing offsets of fifteen fail the offset marks.
+    mixed = [noisy(o, -0.02 if o < 4 else 0.1) for o in range(15)]
+    marks = studies._marks(studies._pooled(mixed, "NQ"))
+    assert marks["offsets_positive"] == 11 and marks["ledgers_positive"] == 11
+    assert not marks["passed"]
+    # One year carrying everything fails once that year is set aside.
+    one = [
+        fake_run(o, [(y * 10000 + 105, 4, 9.0 if y == 2021 else -0.1, 2, 1.0) for y in years])
+        for o in range(15)
+    ]
+    carried = studies._pooled(one, "NQ")
+    assert carried["best_year"] == 2021 and carried["without_best_year"] < 0
+    assert not studies._marks(carried)["positive_without_best_year"]
+
+
+def test_a_study_is_identified_by_its_ordered_products_and_exact_options(panels, tmp_path):
+    gold, crude = panels
+    one = studies._identity("bracket", [gold, crude], dict(horizon=60))
+    assert one["panels"] == [["GC", "test-GC"], ["CL", "test-CL"]]
+    ids = {
+        studies._study_id(studies._identity("bracket", order, options))
+        for order in ([gold, crude], [crude, gold], [gold])
+        for options in (dict(horizon=60), dict(horizon=60, offset=0))
+    }
+    assert len(ids) == 6  # the order of the products and every option count
+    with pytest.raises(ValueError, match="once"):
+        studies._identity("bracket", [gold, gold], {})
+    assert studies.stored("bracket", [gold], tmp_path, horizon=60) is None
+    folder = tmp_path / f"bracket-{studies._study_id(one)[:12]}"
+    folder.mkdir()
+    (folder / "summary.json").write_text(json.dumps(dict(found=True)))
+    assert studies.stored("bracket", [gold, crude], tmp_path, horizon=60) == dict(found=True)
+    # The robustness check names every run it still needs, as commands.
+    assert len(studies.robust_runs("GC", ["GC", "CL"])) == 4 * 15 + 4
+    with pytest.raises(ValueError, match="64 bracket runs are not stored") as missing:
+        studies.robustness([gold, crude], product="GC", out=tmp_path)
+    wanted = "research study bracket GC CL --horizon 60 --entry next_open --cost base --stops gap"
+    assert f"{wanted} --offset 14 --seed 7" in str(missing.value)
+    assert "research study bracket GC --horizon 240" in str(missing.value)
+    with pytest.raises(ValueError, match="NQ panel"):
+        studies.robustness([gold, crude], out=tmp_path)
 
 
 def test_the_screen_passes_a_planted_input_and_not_noise(panels):
@@ -195,6 +289,18 @@ def test_models_walk_forward_and_report_against_their_baselines(tmp_path):
     assert bracket["entry"] == "next_open" and set(bracket["by_product"]) == {"GC"}
     assert bracket["cost_model"] == "spread" and direction["cost_model"] == "base"
     json.dumps(bracket, default=float)  # a summary holds only plain values
+    assert (bracket["offset"], bracket["seed"], bracket["stops"]) == (0, 7, "level")
+    daily = bracket["daily"]["GC"]
+    assert sum(daily["n"]) == bracket["policy"]["rows"]
+    assert sum(daily["net"]) == pytest.approx(bracket["policy"]["mean"] * bracket["policy"]["rows"])
+    assert sum(daily["ledger_n"]) == bracket["ledger"]["GC"]["trades"]
+    assert sum(daily["ledger_usd"]) == pytest.approx(bracket["ledger"]["GC"]["net_usd"])
+    assert 0 <= bracket["by_product"]["GC"]["stop_gap_share"] <= 1
+    moved = studies.bracket_model(
+        made, horizon=15, every=5, first_test=2018, offset=2, seed=11, stops="gap"
+    )
+    assert (moved["offset"], moved["seed"], moved["stops"]) == (2, 11, "gap")
+    assert moved["rule"]["rows"] != bracket["rule"]["rows"] or moved["rule"] != bracket["rule"]
     book = bracket["ledger"]
     assert set(book) == {"GC", "all"} and book["all"]["trades"] == book["GC"]["trades"]
     assert book["GC"]["trades"] <= bracket["policy"]["rows"]  # one position at a time

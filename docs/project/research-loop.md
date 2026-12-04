@@ -68,13 +68,16 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 | `volatility` | How much of forward volatility does a model explain, beyond the time of day? |
 | `direction` | Does a model's forecast of the forward move rank outcomes, and do its strongest forecasts cover their cost? |
 | `bracket` | Does a model pick the trend rule's better trades, after costs? |
+| `robustness` | Does one product's `bracket` policy survive changes that should not matter? It reads stored `bracket` runs and names any that are missing. |
 
-Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`.
+Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`. The `bracket` study also takes `--stops level` or `gap`, `--offset` and `--seed`, and `robustness` takes `--product`.
 
 - **Entry.** `close` prices a decision at its own minute close. `next_open` moves the entry to the next minute's first price, which is the carried last trade when that minute has none. The bracket's stop and target stay anchored on the decision close. An entry already beyond the stop or the target is closed at once for no gain or loss and still pays its cost.
+- **Stops.** `level` fills a stop at its level. `gap` fills it at the worse of its level and that minute's first price, so a stop that the market opens beyond costs the gap. A target always fills at its level.
+- **Offset and seed.** Decisions are sampled every 15 scheduled minutes from row `--offset`. `--seed` sets the models' random state.
 - **Cost.** `base` charges one adverse tick and $2.50 a side. `spread` is a stress. It charges each side the larger of one tick and the whole quoted spread, twice the half spread a market order crosses, taking the spread as the product's 2026 ratio of spread to volatility times the minute's volatility. It is never below the base. Its ratios come from confirmation-period quotes, so it checks a candidate and does not select one.
 
-Intervals in the `screen`, `direction` and `bracket` studies resample whole clearing dates, with every product together, because minutes that share a date are not independent. The `events` study uses simpler errors, described with its results. The `screen` study's era test ranks each product over its whole history and then splits the ranks by era. Its product test asks for agreement in all but one of the products supplied: that is the declared five of six only when all six are given, and a run on fewer products is a weaker test under the same `passed` field. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
+Intervals in the `screen`, `direction` and `bracket` studies resample whole clearing dates, with every product together, because minutes that share a date are not independent. The `events` study uses simpler errors, described with its results. The `screen` study's era test ranks each product over its whole history and then splits the ranks by era. Its product test asks for agreement in all but one product when five or six are given, and in every product when fewer are. The model studies walk forward by year: each test year from 2015 to 2022 is forecast by a model trained on all earlier years, with the last two clearing dates of the training span removed. They use one gradient-boosting configuration that was not tuned. The `direction` study's bar for a strong forecast is set on the training rows, and the `bracket` policy's bar is the trade's own cost, so neither uses the test year.
 
 ## Results on the development period
 
@@ -213,7 +216,28 @@ By product, in the 60-minute run with the close entry and base cost:
 3. Events change the size of moves. Direction after them is a lead in two places (after CPI in ES and NQ, after the FOMC statement in GC and 6E), untested as a rule.
 4. One lead is worth more work: the model-filtered trend rule in NQ. It is not a finding. Six bracket runs and four direction runs were read on the same data, the pooled ledger is two standard errors from zero, the other five products add nothing reliable, and nothing here models a fill.
 
-The next step is a declared robustness check on development data, before anything is frozen: the NQ policy across model seeds and across the fifteen decision offsets within the quarter hour, fitted with and without the other products. If it holds, certification must then show whether it survives second-by-second replay, quoted spreads in 2020 and 2021, and the confirmation period.
+The next step is the robustness check below, on development data, before anything is frozen.
+
+### Robustness check of the NQ rule
+
+`uv run research study robustness ES NQ CL GC ZN 6E --product NQ` applies marks that were written down before any of its runs were read.
+
+**Subject.** NQ's 60-minute bracket policy, entered at the next open, at base cost, with stops filled at the gap. That stop fill is harsher than in the results above.
+
+**Changes that should not matter.** Each of the fifteen decision offsets inside the quarter hour, so every run trains and tests on different minutes. Two fits: one on all six products and one on NQ alone.
+
+**Marks.** For each fit, all four must hold:
+
+1. Over the fifteen offsets together, the policy's mean net result per decision is more than two standard errors above zero, resampling whole clearing dates.
+2. At least twelve of the fifteen offsets have a positive mean net result.
+3. At least twelve of the fifteen one-position ledgers earn a positive amount a trade.
+4. In volatility units, at least six of the eight test years are positive, and the mean stays positive without the year that contributes most.
+
+The check passes when both fits pass. Reported beside it without a mark: the 240-minute horizon and stops filled at their level (both fitted on NQ alone), five model seeds, how often a stop's minute opened beyond the stop, and the other five products of the pooled fit.
+
+A pass would not undo the choice of NQ from six products on the same data. It would say the result is not an accident of the sampled minutes, of one fit or of one year. A failure ends this lead before it costs a certification or a confirmation read.
+
+**Result.** Not run yet.
 
 ## What exploration cannot show
 

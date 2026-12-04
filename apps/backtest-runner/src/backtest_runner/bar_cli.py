@@ -209,13 +209,26 @@ def main() -> None:
     study = sub.add_parser("study", help="Run an exploration study on the research panels")
     study.add_argument(
         "name",
-        choices=("cost", "screen", "events", "volatility", "bracket", "direction", "spreads"),
+        choices=(
+            "cost",
+            "screen",
+            "events",
+            "volatility",
+            "bracket",
+            "direction",
+            "spreads",
+            "robustness",
+        ),
     )
     study.add_argument("products", nargs="+")
     study.add_argument("--horizon", type=int, help="Label horizon in scheduled minutes")
     study.add_argument("--archive", type=Path, help="Top-of-book archive for `spreads`")
     study.add_argument("--entry", choices=("close", "next_open"), help="Entry price")
     study.add_argument("--cost", choices=("base", "spread"), help="Cost model")
+    study.add_argument("--stops", choices=("level", "gap"), help="Stop fill for `bracket`")
+    study.add_argument("--offset", type=int, help="First decision row for `bracket`")
+    study.add_argument("--seed", type=int, help="Model random state for `bracket`")
+    study.add_argument("--product", help="The product `robustness` checks")
     study.add_argument("--panels", type=Path, help="Folder holding the built panels")
     study.add_argument("--out", type=Path)
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
@@ -243,8 +256,12 @@ def main() -> None:
                     ("horizon", args.horizon),
                     ("entry", args.entry),
                     ("cost_model", args.cost),
+                    ("stops", args.stops),
+                    ("offset", args.offset),
+                    ("seed", args.seed),
+                    ("product", args.product),
                 )
-                if v
+                if v is not None
             }
             if args.name == "spreads":
                 if not args.archive:
