@@ -60,7 +60,7 @@ Kept for audit and drawn in the explorer, but not model inputs: raw ATR, each pi
 
 ## Panel inputs
 
-Each panel holds 74 to 76 inputs, 66 of them in all six. The two result columns are rank correlations from the stored `screen` study on the six products together, sampled every five minutes: with the next 60 minutes' move from the next minute's open (`fwd_60`) and with the next 60 minutes' volatility (`lvol_60`). Bold passed the [declared screen](research-loop.md#recent-moves-reverse). A negative direction value means the input points against the next move. Inputs that are not in all six panels were not screened.
+Each panel holds 95 to 97 inputs, 87 of them in all six. The two result columns are rank correlations from the stored `screen` study on the six products together, sampled every five minutes: with the next 60 minutes' move from the next minute's open (`fwd_60`) and with the next 60 minutes' volatility (`lvol_60`). Bold passed the [declared screen](research-loop.md#recent-moves-reverse). A negative direction value means the input points against the next move. Inputs that are not in all six panels were not screened.
 
 | Input | Measures | Unit | Direction, 60 min | Volatility, 60 min | Products |
 | --- | --- | --- | ---: | ---: | --- |
@@ -98,6 +98,28 @@ Each panel holds 74 to 76 inputs, 66 of them in all six. The two result columns 
 | `low_step_240` | The 240-minute low minus the previous window's, in volatility units | volatility units | **−0.013** | **−0.250** | all six |
 | `range_pos_1380` | Close location in the 1380-minute range: 0 at the low, 1 at the high | ratio | **−0.019** | **−0.070** | all six |
 | `range_width_1380` | The 1380-minute range in volatility units | volatility units | −0.001 | **+0.105** | all six |
+| **Pivot structure** | | | | | |
+| `pivot_trend_15` | 15-minute price pivots: +1 higher high and low, -1 lower high and low, 0 mixed | ratio | **−0.016** | −0.038 | all six |
+| `rsi_pivot_trend_15` | 15-minute RSI pivots: +1 higher high and low, -1 lower high and low, 0 mixed | ratio | −0.008 | −0.016 | all six |
+| `pivot_agree_15` | 15-minute price trend times RSI trend: +1 when they agree, -1 when they oppose | ratio | +0.001 | +0.044 | all six |
+| `pivot_leg_15` | 15-minute price leg: +1 rising since a confirmed low, -1 falling since a high | ratio | **−0.018** | −0.022 | all six |
+| `pivot_high_15` | Printed close minus the latest confirmed 15-minute pivot high, in that frame's ATR | volatility units | **−0.022** | +0.042 | all six |
+| `pivot_low_15` | Printed close minus the latest confirmed 15-minute pivot low, in that frame's ATR | volatility units | **−0.022** | **−0.130** | all six |
+| `pivot_breach_15` | 1 when a printed close is beyond the 15-minute level that supports the trend (below the low in an uptrend, above the high in a downtrend) | flag | −0.000 | **+0.059** | all six |
+| `pivot_trend_60` | 60-minute price pivots: +1 higher high and low, -1 lower high and low, 0 mixed | ratio | −0.008 | −0.035 | all six |
+| `rsi_pivot_trend_60` | 60-minute RSI pivots: +1 higher high and low, -1 lower high and low, 0 mixed | ratio | −0.001 | −0.018 | all six |
+| `pivot_agree_60` | 60-minute price trend times RSI trend: +1 when they agree, -1 when they oppose | ratio | −0.001 | −0.011 | all six |
+| `pivot_leg_60` | 60-minute price leg: +1 rising since a confirmed low, -1 falling since a high | ratio | **−0.018** | −0.039 | all six |
+| `pivot_high_60` | Printed close minus the latest confirmed 60-minute pivot high, in that frame's ATR | volatility units | **−0.018** | −0.032 | all six |
+| `pivot_low_60` | Printed close minus the latest confirmed 60-minute pivot low, in that frame's ATR | volatility units | **−0.020** | **−0.104** | all six |
+| `pivot_breach_60` | 1 when a printed close is beyond the 60-minute level that supports the trend (below the low in an uptrend, above the high in a downtrend) | flag | +0.001 | +0.019 | all six |
+| `pivot_trend_240` | 240-minute price pivots: +1 higher high and low, -1 lower high and low, 0 mixed | ratio | −0.003 | −0.003 | all six |
+| `rsi_pivot_trend_240` | 240-minute RSI pivots: +1 higher high and low, -1 lower high and low, 0 mixed | ratio | −0.001 | −0.008 | all six |
+| `pivot_agree_240` | 240-minute price trend times RSI trend: +1 when they agree, -1 when they oppose | ratio | −0.002 | +0.004 | all six |
+| `pivot_leg_240` | 240-minute price leg: +1 rising since a confirmed low, -1 falling since a high | ratio | **−0.013** | **−0.056** | all six |
+| `pivot_high_240` | Printed close minus the latest confirmed 240-minute pivot high, in that frame's ATR | volatility units | **−0.013** | **−0.065** | all six |
+| `pivot_low_240` | Printed close minus the latest confirmed 240-minute pivot low, in that frame's ATR | volatility units | **−0.013** | −0.050 | all six |
+| `pivot_breach_240` | 1 when a printed close is beyond the 240-minute level that supports the trend (below the low in an uptrend, above the high in a downtrend) | flag | −0.002 | −0.002 | all six |
 | **One-second detail** | | | | | |
 | `flow_5` | (up-second volume − down-second volume) / both over 5 minutes: a proxy | ratio | **−0.016** | −0.012 | all six |
 | `flow_15` | (up-second volume − down-second volume) / both over 15 minutes: a proxy | ratio | **−0.022** | −0.019 | all six |
@@ -235,6 +257,6 @@ Probabilities are not calibrated on earlier folds. No model reads an engine inpu
 ## Gaps
 
 - **No rule registry.** Rules live in four modules, each with its own list of variants (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`, `studies.bracket_model`). There is no one place to switch a rule on or off or to combine two. The [dashboard plan](dashboard-plan.md#5-rule-registry-and-combinations) proposes one.
-- **Pivot structure is untested at scale.** The project's central idea, price and RSI pivot structure across three timeframes, is published in full for GC 2021 only (CL, RTY and ZN have short fixtures), and has only been tried as fixed five-minute rules and two small diagnostics. The panel's range inputs approximate it and do not reproduce it.
+- **Pivot structure is screened only in its minute-frame copy.** The engine's per-second structure is published in full for GC 2021 only (CL, RTY and ZN have short fixtures). The panel's [pivot inputs](research-loop.md#what-the-pivot-screen-found) on 15-, 60- and 240-minute frames passed the screen only where they measure distance from a level or the latest leg, both pointing against the next move as momentum does. The trend states, the RSI trend, their agreement and the breach flag showed no direction. No model or rule has used them yet.
 - **Nothing shows a model's or a panel rule's decisions on a chart.** Study summaries hold totals by date. The signal explorer draws engine inputs and simulator ledgers, and the panel explorer draws panel inputs and labels.
 - **Planned inputs not built:** overnight and opening ranges, and weekly momentum beyond 20 dates.

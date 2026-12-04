@@ -61,6 +61,16 @@ The project's central idea, price and RSI pivot structure across timeframes, is 
 
 A pivot is known from the end of the minute whose close confirmed it, never from the extreme. The fields that compare a close with a level are published on printed minutes only. Each panel also stores every confirmed price pivot of each frame under `pivots/`, with its extreme time, confirmation time and the extreme close in its own contract, for the chart.
 
+#### What the pivot screen found
+
+Both screens were rerun on the rebuilt panels, ES, NQ, CL, GC, ZN and 6E together (`uv run research study screen ES NQ CL GC ZN 6E --entry next_open`, then `--entry close`). The 66 earlier inputs reproduced their stored correlations exactly and kept every pass. Of the 84 new pairs per screen, 47 passed with next-open entry and 49 with close entry. Exploration results, without fills:
+
+- **Distance from a level points against the move.** `pivot_high_*`, `pivot_low_*` and `pivot_leg_*` pass for direction at 15 and 60 minutes on every frame, and at 5 minutes on the 15- and 60-minute frames, with rank correlations of −0.013 to −0.023 at 60 minutes. A close far above its last low tends to fall back, as for `mom_*`, `range_pos_*` and `rsi_*`.
+- **The structure states carry no direction.** `pivot_trend_60`, `pivot_trend_240`, every `rsi_pivot_trend_*`, every `pivot_agree_*` and every `pivot_breach_*` stay within ±0.01 at 60 minutes and fail. Only `pivot_trend_15` passes (−0.016 at 60 minutes), and it too points against the move. Agreement of price and RSI structure, the project's central idea, adds nothing in this form.
+- **Volatility.** `pivot_low_15` (−0.130) and `pivot_low_60` (−0.104) pass for the next hour's volatility: a close near its last low comes before a busier hour. `pivot_breach_15` passes at +0.059.
+
+The engine's version differs: its fast and middle frames step by seconds, and its structure is judged per delivery. This screen does not test that version.
+
 ### Labels
 
 Labels are stored in a separate folder and share no name with an input. For each horizon of 5, 15, 60 and 240 scheduled minutes, in units of the decision's volatility over that horizon:
