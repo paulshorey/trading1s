@@ -29,6 +29,12 @@ def panels(tmp_path_factory):
     ]
 
 
+def years_of(built):
+    """Test years every synthetic panel covers, from 2012 (four dates stand for a year)."""
+    last = min(int(np.asarray(p.base("date")).max()) // 10000 for p in built)
+    return dict(first_test=2012, last_test=last)
+
+
 def test_the_registry_switches_on_only_open_panel_side_rules():
     on = registry.switched_on()
     assert len(on) == 16 and all(r["layer"] == "panel" and r["kind"] == "side" for r in on)
@@ -43,8 +49,13 @@ def test_the_registry_switches_on_only_open_panel_side_rules():
         registry.check([on[0], on[0]])
     with pytest.raises(ValueError, match="No rule"):
         combine.chosen_rules(["mom_60", "nothing"])
-    with pytest.raises(ValueError, match="cannot be on"):
-        combine.chosen_rules(["mom_60", "trend_filtered_nq"])
+    for off in ("trend_filtered_nq", "trend"):
+        with pytest.raises(ValueError, match="switched off"):
+            combine.chosen_rules(["mom_60", off])
+    with pytest.raises(ValueError, match="state"):
+        registry.check([on[0] | dict(state="faild")])
+    with pytest.raises(ValueError, match="at least 100"):
+        combine.plan(draws=0)
 
 
 class _Panel:
@@ -91,7 +102,10 @@ def test_the_search_lists_singles_all_agree_groups_and_optional_votes():
     assert len(combine.combinations(list("abcd"), votes=True)) == 4 + 6 + 4 + 4
     a, b, c = np.array([1.0, 1, -1, np.nan]), np.array([1.0, -1, -1, 1]), np.array([1.0, 1, 0, 1])
     assert combine.combined("all", [a, b]).tolist()[:3] == [1, 0, -1]
-    assert combine.combined("vote", [a, b, c]).tolist()[:3] == [1, 0, -1]
+    assert combine.combined("vote", [a, b, c]).tolist()[:3] == [1, 1, -1]
+    # Two against one, two with an abstention, both sides, and a split with an abstention.
+    votes = [np.array(v, float) for v in ([1, 1, -1, -1, 1], [-1, 0, 1, 0, -1], [1, 1, -1, -1, 0])]
+    assert combine.combined("vote", votes).tolist() == [1, 1, -1, -1, 0]
     assert np.isnan(combine.combined("all", [a, b])[3])
 
 
@@ -118,7 +132,7 @@ def test_flipping_dates_turns_each_date_into_the_opposite_side():
 def test_a_planted_rule_clears_the_noise_band_and_noise_does_not(panels):
     _, built = panels
     found = combine.combine(
-        built, catalog=planted_catalog(), horizon=15, draws=200, first_test=2012
+        built, catalog=planted_catalog(), horizon=15, draws=200, **years_of(built)
     )
     assert found["rules"] == ["planted", "noise", "mom_60"]
     assert found["combinations"] == 7 and len(found["table"]) == 7
@@ -127,7 +141,7 @@ def test_a_planted_rule_clears_the_noise_band_and_noise_does_not(panels):
     assert not any("noise" in name and "planted" not in name for name in found["leads"])
     band = found["band"]
     assert band["best"]["0.5"] <= band["threshold"] <= band["best"]["0.99"]
-    assert set(found["eligible"]) == {"GC", "CL"}
+    assert set(found["eligible"]) == {"GC", "CL"} and all(found["eligible"]["GC"].values())
     top = found["detail"][0]
     assert set(top["by_product"]) == {"GC", "CL"} and top["screen"] and top["clears_band"]
     json.dumps(found, allow_nan=False, default=float)
@@ -136,20 +150,35 @@ def test_a_planted_rule_clears_the_noise_band_and_noise_does_not(panels):
 def test_a_run_is_stored_under_its_identity_and_every_combination_is_counted(
     panels, tmp_path, monkeypatch
 ):
-    root, _ = panels
+    root, built = panels
     monkeypatch.setattr(registry, "RULES", planted_catalog())
     out = tmp_path / "studies"
-    options = dict(horizon=15, draws=50, first_test=2012)
-    first = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options)
-    assert first["count"] == dict(runs=1, scored=3, distinct=3)
+    options = dict(horizon=15, draws=100, **years_of(built))
+    first = combine.run(["GC", "CL"], root, out, rule_ids=["noise", "planted"], **options)
+    assert first["count"] == dict(runs=1, scored=3, distinct=3, unreadable=0)
     summary = json.loads(
         (tmp_path / "studies" / first["folder"].split("/")[-1] / "summary.json").read_text()
     )
-    assert summary["study"] == "combine" and summary["options"]["rules"] == ["planted", "noise"]
+    # Rules are kept in registry order, and the summary carries the whole identity.
+    assert summary["options"]["rules"] == ["planted", "noise"]
+    identity = studies._identity(
+        "combine",
+        built,
+        combine.DECLARED | options | dict(rules=["planted", "noise"]),
+        also=(registry.__file__, combine.__file__),
+    )
+    assert {k: summary[k] for k in identity} == json.loads(json.dumps(identity))
     again = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise", "mom_60"], **options)
     assert again["study_id"] != first["study_id"]
-    assert again["count"] == dict(runs=2, scored=10, distinct=7)
-    assert len((tmp_path / "combinations.jsonl").read_text().splitlines()) == 2
+    assert again["count"] == dict(runs=2, scored=10, distinct=7, unreadable=0)
+    # An append cut short counts as a run of unknown combinations, and the next run
+    # starts on its own line.
+    ledger = tmp_path / "combinations.jsonl"
+    ledger.write_text(ledger.read_text() + '{"at": "cut')
+    third = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options)
+    assert third["count"] == dict(runs=4, scored=13, distinct=7, unreadable=1)
+    assert third["study_id"] == first["study_id"]
+    assert json.loads(ledger.read_text().splitlines()[-1])["study_id"] == first["study_id"]
     assert studies.STUDY.get("combine") is None  # stored study identities are untouched
 
 
@@ -157,8 +186,30 @@ def test_the_plan_lists_the_search_without_reading_a_panel():
     found = combine.plan()
     assert found["combinations"] == 696 and found["names"][0] == "one:mom_15"
     assert combine.plan(votes=True)["combinations"] == 1256
-    assert combine.plan(["mom_60", "mom_240"])["names"] == [
+    assert combine.plan(["mom_240", "mom_60"])["names"] == [
         "one:mom_60",
         "one:mom_240",
         "all:mom_60+mom_240",  # the trend rule
     ]
+
+
+def test_a_partial_panel_or_a_search_without_trades_is_refused(panels, monkeypatch):
+    _, built = panels
+    with pytest.raises(ValueError, match="does not cover the test years"):
+        combine.combine(built, catalog=planted_catalog(), draws=100, first_test=2012)
+    monkeypatch.setattr(registry, "sides", lambda rule, panel, rows: np.zeros(len(rows)))
+    with pytest.raises(ValueError, match="Too little evidence"):
+        combine.combine(built, catalog=planted_catalog(), draws=100, **years_of(built))
+
+
+def test_combine_flags_never_start_another_study(monkeypatch):
+    from backtest_runner import bar_cli, robustness
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("the robustness study ran")
+
+    monkeypatch.setattr(robustness, "run", refuse)
+    monkeypatch.setattr("sys.argv", ["research", "study", "robustness", "NQ", "--list"])
+    with pytest.raises(SystemExit) as stopped:
+        bar_cli.main()
+    assert stopped.value.code == 1

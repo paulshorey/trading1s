@@ -13,10 +13,11 @@ search is defined and both sides' brackets have an outcome.
 
 A combination's score is the t statistic of its mean net result per trade, with whole
 clearing dates as clusters. The noise band repeats the whole search many times with
-every rule's side flipped on a random half of the dates, the same dates for every rule
-and product, so the rules' frequencies and correlations are kept and only their
-direction is made meaningless. Its threshold is the declared quantile of the best score
-of each repetition. A combination is a lead when its score clears that threshold and its
+every rule's side flipped on each date independently with probability one half, the
+same dates for every rule and product, so the rules' frequencies and correlations are
+kept and only their direction is made meaningless. Its threshold is the declared quantile
+of the best score of each repetition. A combination is a lead when its score clears that
+threshold and its
 mean net result is more than two date-resampled standard errors above zero. A lead still
 needs a robustness check declared before its runs are read, and then the model filter as
 its own declared run, before it can be frozen.
@@ -85,7 +86,11 @@ def combined(kind, columns):
     elif kind == "all":
         found = np.where(np.abs(total) == len(columns), np.sign(total), 0.0)
     elif kind == "vote":
-        found = np.where(np.abs(total) >= 2, np.sign(total), 0.0)
+        # A majority of the rules, counting each side's votes apart: two longs against a
+        # short is long, and an abstention is no vote.
+        need = len(columns) // 2 + 1
+        longs, shorts = (stacked > 0).sum(axis=0), (stacked < 0).sum(axis=0)
+        found = np.where(longs >= need, 1.0, np.where(shorts >= need, -1.0, 0.0))
     else:
         raise ValueError(f"Unknown combination kind {kind!r}")
     return np.where(unknown, np.nan, found)
@@ -99,6 +104,12 @@ def _decisions(panels, chosen, options):
     for panel in panels:
         rows = studies._rows(panel, options["every"])
         years = np.asarray(panel.base("date"))[rows] // 10000
+        # A bounded build would answer for fewer years than the search declares.
+        first, last = options["first_test"], options["last_test"]
+        if not len(years) or years.min() > first or years.max() < last:
+            raise ValueError(
+                f"The {panel.product} panel does not cover the test years {first} to {last}"
+            )
         rows = rows[(years >= options["first_test"]) & (years <= options["last_test"])]
         sides = np.vstack([registry.sides(rule, panel, rows) for rule in chosen])
         net = []
@@ -160,25 +171,48 @@ def _scores(drawn, flipped, count, flip):
 
 
 def chosen_rules(rule_ids=None, catalog=None):
-    """The rules of a search: the switched-on ones, or the named ones, each of which must
-    be an open panel side rule. `catalog` replaces the registry, for tests."""
+    """The rules of a search: the switched-on ones, or a subset of them named by id, in
+    registry order so that a combination has one name whatever order they were given in.
+    `catalog` replaces the registry, for tests."""
     catalog = registry.RULES if catalog is None else catalog
+    on = registry.switched_on(catalog)
     if rule_ids is None:
-        return registry.switched_on(catalog)
-    known = registry.by_id(catalog)
-    chosen = []
-    for rule_id in rule_ids:
-        if rule_id not in known:
-            raise ValueError(f"No rule {rule_id} in the registry")
-        registry.check([known[rule_id] | dict(switch="on")])
-        chosen.append(known[rule_id])
+        chosen = on
+    else:
+        known = registry.by_id(catalog)
+        for rule_id in rule_ids:
+            if rule_id not in known:
+                raise ValueError(f"No rule {rule_id} in the registry")
+            if known[rule_id]["switch"] != "on":
+                raise ValueError(f"Rule {rule_id} is switched off: switch it on in rules.py")
+        chosen = [rule for rule in on if rule["id"] in set(rule_ids)]
+    if not chosen:
+        raise ValueError("Switch on at least one side rule")
     return chosen
+
+
+def _options(options):
+    """The declared options with any changes, refused when a run could not honour them."""
+    options = DECLARED | options
+    if set(options) - set(DECLARED):
+        raise ValueError(f"Unknown options {sorted(set(options) - set(DECLARED))}")
+    if options["horizon"] not in research.HORIZONS:
+        raise ValueError(f"Choose a horizon from {list(research.HORIZONS)}")
+    if not 1 <= options["max_size"] <= 3:
+        raise ValueError("Combine one to three rules")
+    if options["draws"] < 100:
+        raise ValueError("Give at least 100 noise-band draws")
+    if not 0.5 <= options["quantile"] < 1:
+        raise ValueError("Give a band quantile from 0.5 to below 1")
+    if options["first_test"] > options["last_test"]:
+        raise ValueError("The first test year comes after the last")
+    return options
 
 
 def plan(rule_ids=None, catalog=None, **options):
     """The search a run would make, without reading any panel or outcome: the declared
     options, the rules with their inputs, and every combination's name."""
-    options = DECLARED | options
+    options = _options(options)
     chosen = chosen_rules(rule_ids, catalog)
     search = combinations([r["id"] for r in chosen], options["max_size"], options["votes"])
     return dict(
@@ -192,10 +226,8 @@ def plan(rule_ids=None, catalog=None, **options):
 def combine(panels, rule_ids=None, catalog=None, **options):
     """Run the declared search on the panels. `rule_ids` replaces the switched-on rules
     with named ones."""
-    options = DECLARED | options
+    options = _options(options)
     chosen = chosen_rules(rule_ids, catalog)
-    if len(chosen) < 2:
-        raise ValueError("Switch on at least two side rules")
     search = combinations([r["id"] for r in chosen], options["max_size"], options["votes"])
     parts, excluded = _decisions(panels, chosen, options)
     day_of = np.concatenate([p["date"] for p in parts])
@@ -220,11 +252,16 @@ def combine(panels, rule_ids=None, catalog=None, **options):
         )
     )
     score = _scores(drawn, flipped, count, np.zeros((len(dates), 1)))[:, 0]
+    if not np.isfinite(score).any():
+        raise ValueError("Too little evidence: no combination has a score on these rows")
     rng = np.random.default_rng(options["seed"])
     best = []
     for start in range(0, options["draws"], 100):
         flip = rng.integers(0, 2, size=(len(dates), min(100, options["draws"] - start)))
-        best.append(np.nanmax(_scores(drawn, flipped, count, flip.astype(float)), axis=0))
+        scores = _scores(drawn, flipped, count, flip.astype(float))
+        if not np.isfinite(scores).any(axis=0).all():
+            raise ValueError("Too little evidence: a noise-band draw has no score")
+        best.append(np.nanmax(scores, axis=0))
     best = np.concatenate(best)
     threshold = float(np.quantile(best, options["quantile"]))
     trades = count.sum(axis=1)
@@ -276,7 +313,13 @@ def combine(panels, rule_ids=None, catalog=None, **options):
         declared=__doc__.split("Declared before reading:")[1].split("\n\n")[0].strip(),
         rules=[r["id"] for r in chosen],
         combinations=len(search),
-        eligible={p: int((product == p).sum()) for p in dict.fromkeys(product.tolist())},
+        eligible={
+            p: {
+                int(y): int(((product == p) & (day_of // 10000 == y)).sum())
+                for y in np.unique(day_of // 10000)
+            }
+            for p in dict.fromkeys(product.tolist())
+        },
         excluded=excluded,
         dates=len(dates),
         band=dict(
@@ -296,41 +339,56 @@ def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **op
     """Run and store the study on the latest development panels, and count its
     combinations in `combinations.jsonl` beside the studies."""
     panels = [research.latest(p, "development", root) for p in products]
-    options = DECLARED | options
-    named = dict(options, rules=rule_ids) if rule_ids is not None else options
+    options = _options(options)
+    rules = [r["id"] for r in chosen_rules(rule_ids)]
+    named = dict(options, rules=rules) if rule_ids is not None else options
     identity = studies._identity("combine", panels, named, also=(registry.__file__, __file__))
     result = combine(panels, rule_ids=rule_ids, **options)
-    kept = studies._keep(identity, result, out)
-    kept["count"] = count_run(
+    # Counted before it is published: a run that stops between the two is an attempt on
+    # record without a summary, never a summary without its attempt.
+    count = count_run(
         Path(out).parent / "combinations.jsonl",
         dict(
             at=datetime.now(UTC).isoformat(timespec="seconds"),
-            study_id=kept["study_id"],
+            study_id=studies._study_id(identity),
             products=list(products),
             names=[row["name"] for row in result["table"]],
         ),
     )
-    kept["leads"] = result["leads"]
-    return kept
+    kept = studies._keep(identity, result, out)
+    return kept | dict(count=count, leads=result["leads"])
 
 
 def count_run(path, record):
     """Append one run's combinations and return the running counts: runs, combinations
-    scored in all runs, and distinct combinations ever tried."""
+    scored in all runs, distinct combinations ever tried, and lines that could not be
+    read. A line cut short by an interrupted append still counts as a run, whose
+    combinations are unknown."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             handle.seek(0)
-            earlier = [json.loads(line) for line in handle if line.strip()]
-            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+            text = handle.read()
+            earlier, unreadable = [], 0
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    earlier.append(json.loads(line))
+                except json.JSONDecodeError:
+                    unreadable += 1
+            # Start on a new line after a line an interrupted append left unfinished.
+            lead = "\n" if text and not text.endswith("\n") else ""
+            handle.write(lead + json.dumps(record, separators=(",", ":")) + "\n")
             handle.flush()
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     every = [*earlier, record]
     return dict(
-        runs=len(every),
+        runs=len(every) + unreadable,
         scored=sum(len(r["names"]) for r in every),
         distinct=len({name for r in every for name in r["names"]}),
+        unreadable=unreadable,
     )

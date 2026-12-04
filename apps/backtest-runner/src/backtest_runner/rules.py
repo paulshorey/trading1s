@@ -29,6 +29,7 @@ PANEL_NOTE = (
     "2022, no fills. A mean is over the decisions taken, which overlap"
 )
 CLOSED = ("lost", "failed", "unconfirmed")
+STATES = ("candidate", "base", "passed", *CLOSED)
 
 
 def side(
@@ -40,8 +41,11 @@ def side(
     centre=0.0,
     switch="on",
     definition="",
+    state="candidate",
+    results=(),
 ):
-    """A panel side rule, waiting for the `combine` study."""
+    """A panel side rule. A new one is a `candidate` with no results; record a run's
+    outcome by giving its `state` and `results`, and a closed rule `switch="off"`."""
     return dict(
         id=id,
         name=name,
@@ -52,12 +56,12 @@ def side(
         form=form,
         centre=centre,
         switch=switch,
-        state="candidate",
+        state=state,
         sample="Six products",
         note=PANEL_NOTE,
         definition=definition,
         guide="docs/project/rules.md",
-        results=[],
+        results=[list(r) for r in results],
     )
 
 
@@ -345,8 +349,9 @@ RULES = TRIED + SIDES
 
 
 def check(rules=RULES):
-    """Refuse a registry that breaks its own rules: unique ids, a known switch, closed
-    rules off, engine rules off, and every switched-on rule a panel side rule."""
+    """Refuse a registry that breaks its own rules: unique ids, a known switch and state,
+    closed rules off, engine rules off, and every switched-on rule a panel side rule
+    with inputs."""
     seen = set()
     for rule in rules:
         if rule["id"] in seen:
@@ -354,8 +359,13 @@ def check(rules=RULES):
         seen.add(rule["id"])
         if rule["switch"] not in ("on", "off"):
             raise ValueError(f"Rule {rule['id']} has switch {rule['switch']!r}")
+        if rule["state"] not in STATES:
+            raise ValueError(f"Rule {rule['id']} has state {rule['state']!r}")
         if rule["switch"] == "on" and (
-            rule["state"] in CLOSED or rule["layer"] != "panel" or rule["kind"] != "side"
+            rule["state"] in CLOSED
+            or rule["layer"] != "panel"
+            or rule["kind"] != "side"
+            or not rule.get("inputs")
         ):
             raise ValueError(f"Rule {rule['id']} cannot be on: only open panel side rules run")
     return rules

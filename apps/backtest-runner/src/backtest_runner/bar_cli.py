@@ -338,6 +338,10 @@ def main() -> None:
             # around to the panel's end.
             if args.offset is not None and not 0 <= args.offset < 15:
                 raise ValueError("Give an --offset from 0 to 14")
+            # Refused before any study starts: `--list` must never run one.
+            combine_only = args.rules or args.votes or args.draws is not None or args.list
+            if combine_only and args.name != "combine":
+                raise ValueError("--rules, --votes, --draws and --list belong to `combine`")
             if args.name == "robustness":
                 from . import robustness
 
@@ -355,8 +359,6 @@ def main() -> None:
 
                 if set(options) - {"horizon"} or args.archive:
                     raise ValueError("The combine study takes --horizon, --rules, --votes, --draws")
-                if args.horizon is not None and args.horizon not in research.HORIZONS:
-                    raise ValueError(f"Choose a --horizon from {list(research.HORIZONS)}")
                 if args.votes:
                     options["votes"] = True
                 if args.draws is not None:
@@ -373,8 +375,6 @@ def main() -> None:
                 )
                 print(json.dumps(found, indent=2))
                 return
-            if args.rules or args.votes or args.draws is not None or args.list:
-                raise ValueError("--rules, --votes, --draws and --list belong to `combine`")
             if args.name == "spreads":
                 if not args.archive:
                     raise ValueError("Give --archive for the spreads study")

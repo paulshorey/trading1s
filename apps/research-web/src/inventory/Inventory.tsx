@@ -342,7 +342,7 @@ function App() {
             </p>
             <div className="cards">
               {data.rules
-                .filter((rule) => rule.state !== "candidate")
+                .filter((rule) => !rule.inputs)
                 .map((rule) => (
                   <article key={rule.id} className={`card ${rule.state}`}>
                     <h3>
@@ -381,19 +381,22 @@ function App() {
             <h3 id="side-rules">
               Side rules for the combine search{" "}
               <small>
-                {data.rules.filter((r) => r.switch === "on").length} on
+                {data.rules.filter((r) => r.inputs && r.switch === "on").length}{" "}
+                on
               </small>
             </h3>
             <p className="lede">
               Each gives a long, short or no side at a decision. The{" "}
               <code>combine</code> study searches the rules that are on, alone
-              and in agreeing pairs and triples, against a noise band. It has
-              not been run, so none has a result yet.
+              and in agreeing pairs and triples, against a noise band. A rule's
+              state changes only when a run's outcome is recorded in{" "}
+              <code>rules.py</code>.
             </p>
             <table className="results sides">
               <thead>
                 <tr>
                   <th>Switch</th>
+                  <th>State</th>
                   <th>Rule</th>
                   <th>Inputs</th>
                   <th>Side</th>
@@ -401,10 +404,15 @@ function App() {
               </thead>
               <tbody>
                 {data.rules
-                  .filter((rule) => rule.state === "candidate")
+                  .filter((rule) => rule.inputs)
                   .map((rule) => (
                     <tr key={rule.id}>
                       <td>{rule.switch}</td>
+                      <td>
+                        {rule.state === "candidate"
+                          ? "No result yet"
+                          : (STATES[rule.state] ?? rule.state)}
+                      </td>
                       <th>
                         {rule.name} <code>{rule.id}</code>
                       </th>

@@ -18,7 +18,11 @@ Each entry has:
 | `inputs`, `form`, `centre` | For a panel side rule: the panel inputs it reads and how they give a side, below |
 | `definition`, `results`, `guide`, `sample`, `note` | What the inventory page shows |
 
-`rules.check` enforces three rules whenever the registry is read. Each id is unique. Only an open panel side rule can be `on`. A closed rule (`lost`, `failed`, `unconfirmed`) and every engine rule stay `off`.
+`rules.check` enforces these whenever the registry is read, by the study and by the inventory:
+
+- each id is unique, and each switch and state is one of those above;
+- only an open panel side rule with declared inputs can be `on`;
+- a closed rule (`lost`, `failed`, `unconfirmed`) and every engine rule stay `off`.
 
 The engine rules' own switches still live in their modules (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`). The registry records them and their results. It does not run them.
 
@@ -45,9 +49,24 @@ A rule's side at a decision is +1, −1, 0, or missing when an input is unknown.
 ### Managing rules
 
 - **Switch a rule on or off:** set its `switch` in `rules.py`. The next `combine` run searches the new set. Its study ID changes, because `rules.py` is part of the run's identity, so earlier summaries stay as they were.
-- **Search a hand-picked set for one run:** pass `--rules mom_60 pivot_60 ...`. The named rules must still be open panel side rules.
+- **Search a hand-picked set for one run:** pass `--rules mom_60 pivot_60 ...`. The set must be switched-on rules: a rule that is off is refused until its switch is turned on. The order given does not matter, because rules are kept in registry order, so `all:mom_60+mom_240` has one name.
 - **Add a side rule:** add a `side(...)` entry to `SIDES` with its inputs, form and definition. Check it with `--list`, and add a test if it uses a new form. Update [inventory.md](inventory.md) in the same PR.
-- **Close a rule:** set its `state` to `failed`, `lost` or `unconfirmed`, set its switch `off`, and record its result. Retrying a closed rule needs a new declared subject, which is a new entry with a new id.
+- **Record a result or close a rule:** give the entry its outcome, for example
+
+  ```python
+  side(
+      "pivot_60",
+      "1-hour price pivot trend",
+      "pivot",
+      ["pivot_trend_60"],
+      switch="off",
+      state="failed",
+      results=[["60 minutes", 0, "illustrative: mean (se) per trade"]],
+      definition="Side of the one-hour frame's confirmed price pivot trend.",
+  )
+  ```
+
+  A closed rule must be `off`, and `rules.check` refuses it otherwise. Retrying a closed rule needs a new declared subject, which is a new entry with a new id.
 - **Record a lead:** a combination that becomes a lead is not switched on as a new rule. It goes to a declared robustness check, as below.
 
 ## The combine study
@@ -63,11 +82,13 @@ A rule's side at a decision is +1, −1, 0, or missing when an input is unknown.
 - entered at the next minute's open;
 - less the round-trip base cost in the same units.
 
-Each row's bracket is computed once for a long and once for a short. Every combination is then scored on the same eligible rows: those where every rule of the search is defined and both brackets have an outcome. Rules need no training, so the years before 2015 are not read. A product with no eligible row is reported under `excluded` with the rules it lacks.
+Each row's bracket is computed once for a long and once for a short. Every combination is then scored on the same eligible rows: those where every rule of the search is defined and both brackets have an outcome. Rules need no training, so the years before 2015 are not read. A product with no eligible row is reported under `excluded` with the rules it lacks, and `eligible` gives each product's rows by year. A panel that does not reach both the first and the last test year, such as a bounded build, is refused rather than scored for fewer years than declared.
 
 **Score.** The t statistic of a combination's mean net result per trade, with whole clearing dates as clusters, because decisions on one date overlap.
 
-**Noise band.** The whole search is repeated (`draws`, 1,000 by default) with every rule's side flipped on a random half of the dates. The same dates are flipped for every rule and product. Each rule's frequency, the rules' correlations and the cost are kept, and only direction is made meaningless. The band is the distribution of each repetition's *best* score. Its threshold is the declared quantile, 0.95: the best score a search this large reaches by chance in one run of twenty.
+**Noise band.** The whole search is repeated (`draws`, 1,000 by default, at least 100) with every rule's side flipped on each date independently with probability one half, so about half the dates are flipped in each repetition. The same dates are flipped for every rule and product. A flipped long is scored as the short bracket's actual result, which need not be the negative of the long's. Each rule's frequency, the rules' correlations and the cost are kept, and only direction is made meaningless. The band is the distribution of each repetition's *best* score. Its threshold is the declared quantile, 0.95: the best score a search this large reaches by chance in one run of twenty.
+
+**Too little evidence.** A run in which no combination has a score, or in which any repetition has none, stops with an error and stores nothing. It never records a negative screen or changes a rule's state.
 
 **Lead.** A combination whose score clears the threshold *and* whose mean net result is more than two date-resampled standard errors above zero. A lead is not a result. It needs:
 
@@ -75,9 +96,9 @@ Each row's bracket is computed once for a long and once for a short. Every combi
 2. the model filter as its own declared run;
 3. then the freeze and certification of [plan item 7](plan.md).
 
-**Counting.** Every run appends its combination names to `data/research/combinations.jsonl` and reports `runs`, `scored` (combinations scored in all runs) and `distinct` (different combinations ever tried). Set any lead against those counts: the band covers one run's search, not every search made by hand afterwards.
+**Counting.** Every run appends its combination names to `data/research/combinations.jsonl` before its summary is published, so an interrupted run is an attempt on record, never a result without its attempt. It reports `runs`, `scored` (combinations scored in all runs), `distinct` (different combinations ever tried) and `unreadable` (lines cut short by an interrupted append, each counted as a run of unknown combinations). Set any lead against those counts: the band covers one run's search, not every search made by hand afterwards.
 
-**Not built.** The model filter on combinations. Reusing `bracket_model` would mean generalizing its fixed trend side inside `studies.py`, and that file is part of every stored study's identity. That change is a deliberate decision for the PR that makes it. It would also run one walk-forward model per combination, which is slow at 696 combinations.
+**Not built.** The inventory page lists the rules and their switches but does not yet show a run's counts or band; read them from the summary. The model filter on combinations is not built either. Reusing `bracket_model` would mean generalizing its fixed trend side inside `studies.py`, and that file is part of every stored study's identity. That change is a deliberate decision for the PR that makes it. It would also run one walk-forward model per combination, which is slow at 696 combinations.
 
 ### Running a comparison
 
