@@ -1,0 +1,394 @@
+"""The `combine` study: every combination of the switched-on side rules, against a noise
+band from the same search with sides flipped on whole dates.
+
+Declared before reading: the search takes every side rule whose switch is on in
+`rules.py`, alone and in all-agree combinations of two and three (with `votes`, also the
+majority of every three). A combination's side is +1 or -1 where all its rules agree, or
+where at least two of three vote for it, and none otherwise. Each side is exited by the
+`bracket` study's bracket: stop 1 and target 2 in volatility units, held up to the
+horizon, entered at the next minute's open, less the round-trip cost in the same units.
+Decisions are every 15 scheduled minutes on the walk-forward test years 2015 to 2022, and
+every combination is scored on the same eligible rows: those where every rule of the
+search is defined and both sides' brackets have an outcome.
+
+A combination's score is the t statistic of its mean net result per trade, with whole
+clearing dates as clusters. The noise band repeats the whole search many times with
+every rule's side flipped on each date independently with probability one half, the
+same dates for every rule and product, so the rules' frequencies and correlations are
+kept and only their direction is made meaningless. Its threshold is the declared quantile
+of the best score of each repetition. A combination is a lead when its score clears that
+threshold and its
+mean net result is more than two date-resampled standard errors above zero. A lead still
+needs a robustness check declared before its runs are read, and then the model filter as
+its own declared run, before it can be frozen.
+
+Rules need no training, so the years before 2015 are not read. Every run appends its
+combinations to `combinations.jsonl` beside the studies, so the number of combinations
+ever tried can be set against any lead. These are exploration results without fills.
+"""
+
+import fcntl
+import itertools
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+from strategy_core import research_stats as stats
+
+from . import panel as research
+from . import rules as registry
+from . import studies
+
+DECLARED = dict(
+    horizon=60,
+    every=15,
+    entry="next_open",
+    stops="level",
+    cost_model="base",
+    first_test=2015,
+    last_test=2022,
+    max_size=3,
+    votes=False,
+    draws=1000,
+    quantile=0.95,
+    seed=2026,
+)
+DETAIL = 10  # combinations reported by product and by year, best score first
+
+
+def combinations(ids, max_size=3, votes=False):
+    """The declared search over rule ids: `(name, kind, ids)` for each rule alone, every
+    all-agree group of two up to `max_size`, and with `votes` every majority of three."""
+    ids = list(ids)
+    if len(set(ids)) != len(ids):
+        raise ValueError("Name each rule once")
+    found = [(f"one:{i}", "one", (i,)) for i in ids]
+    for size in range(2, max_size + 1):
+        found += [
+            ("all:" + "+".join(group), "all", group) for group in itertools.combinations(ids, size)
+        ]
+    if votes:
+        found += [
+            ("vote:" + "+".join(group), "vote", group) for group in itertools.combinations(ids, 3)
+        ]
+    return found
+
+
+def combined(kind, columns):
+    """A combination's side from its rules' sides (one row each): all agree, or a
+    majority of three. Rows where any rule is unknown are NaN."""
+    stacked = np.vstack(columns)
+    unknown = np.isnan(stacked).any(axis=0)
+    total = np.nan_to_num(stacked).sum(axis=0)
+    if kind == "one":
+        found = stacked[0]
+    elif kind == "all":
+        found = np.where(np.abs(total) == len(columns), np.sign(total), 0.0)
+    elif kind == "vote":
+        # A majority of the rules, counting each side's votes apart: two longs against a
+        # short is long, and an abstention is no vote.
+        need = len(columns) // 2 + 1
+        longs, shorts = (stacked > 0).sum(axis=0), (stacked < 0).sum(axis=0)
+        found = np.where(longs >= need, 1.0, np.where(shorts >= need, -1.0, 0.0))
+    else:
+        raise ValueError(f"Unknown combination kind {kind!r}")
+    return np.where(unknown, np.nan, found)
+
+
+def _decisions(panels, chosen, options):
+    """Eligible decision rows of every panel: each rule's side, both sides' net result
+    and the date and product of each row."""
+    h = options["horizon"]
+    parts, excluded = [], {}
+    for panel in panels:
+        rows = studies._rows(panel, options["every"])
+        years = np.asarray(panel.base("date"))[rows] // 10000
+        # A bounded build would answer for fewer years than the search declares.
+        first, last = options["first_test"], options["last_test"]
+        if not len(years) or years.min() > first or years.max() < last:
+            raise ValueError(
+                f"The {panel.product} panel does not cover the test years {first} to {last}"
+            )
+        rows = rows[(years >= options["first_test"]) & (years <= options["last_test"])]
+        sides = np.vstack([registry.sides(rule, panel, rows) for rule in chosen])
+        net = []
+        cost = studies.cost_ticks(panel, options["cost_model"])[rows] / (
+            np.asarray(panel.feature("vol_ticks"), np.float64)[rows] * np.sqrt(h)
+        )
+        for direction in (1.0, -1.0):
+            gross = studies._bracket(
+                panel, rows, np.full(len(rows), direction), h, options["entry"], options["stops"]
+            )[0]
+            net.append(gross - cost)
+        keep = ~np.isnan(sides).any(axis=0) & ~np.isnan(net[0]) & ~np.isnan(net[1])
+        if not keep.any():
+            missing = [r["id"] for r, s in zip(chosen, sides, strict=True) if np.isnan(s).all()]
+            excluded[panel.product] = missing
+            continue
+        parts.append(
+            dict(
+                product=panel.product,
+                date=np.asarray(panel.base("date"))[rows[keep]].astype(np.int64),
+                sides=sides[:, keep],
+                long=net[0][keep],
+                short=net[1][keep],
+            )
+        )
+    if not parts:
+        raise ValueError("No panel has an eligible decision for every rule of the search")
+    return parts, excluded
+
+
+def _sums(side, long, short, day, size):
+    """Per-date sums for one combination: the net result as drawn (P), as flipped (Q),
+    and the trade count. A flipped long is a short and the reverse."""
+    up, down = side > 0, side < 0
+    taken = up | down
+
+    def total(values, mask):
+        return np.bincount(day[mask], values[mask], minlength=size)
+
+    drawn = total(long, up) + total(short, down)
+    flipped = total(short, up) + total(long, down)
+    return drawn, flipped, np.bincount(day[taken], minlength=size).astype(np.float64)
+
+
+def _scores(drawn, flipped, count, flip):
+    """Clustered t statistics of each combination's mean net per trade, with whole dates
+    flipped where `flip` is 1. Arrays are combinations by dates; `flip` is dates by draws
+    (or one column for the result as drawn)."""
+    trades = count.sum(axis=1)[:, None]
+    gap = flipped - drawn
+    s = drawn.sum(axis=1)[:, None] + gap @ flip
+    s2 = (drawn**2).sum(axis=1)[:, None] + (flipped**2 - drawn**2) @ flip
+    sn = (drawn * count).sum(axis=1)[:, None] + (gap * count) @ flip
+    n2 = (count**2).sum(axis=1)[:, None]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = s / trades
+        spread = s2 - 2 * mean * sn + mean**2 * n2
+        return np.where((trades > 0) & (spread > 0), s / np.sqrt(spread), np.nan)
+
+
+def chosen_rules(rule_ids=None, catalog=None):
+    """The rules of a search: the switched-on ones, or a subset of them named by id, in
+    registry order so that a combination has one name whatever order they were given in.
+    `catalog` replaces the registry, for tests."""
+    catalog = registry.RULES if catalog is None else catalog
+    on = registry.switched_on(catalog)
+    if rule_ids is None:
+        chosen = on
+    else:
+        known = registry.by_id(catalog)
+        for rule_id in rule_ids:
+            if rule_id not in known:
+                raise ValueError(f"No rule {rule_id} in the registry")
+            if known[rule_id]["switch"] != "on":
+                raise ValueError(f"Rule {rule_id} is switched off: switch it on in rules.py")
+        chosen = [rule for rule in on if rule["id"] in set(rule_ids)]
+    if not chosen:
+        raise ValueError("Switch on at least one side rule")
+    return chosen
+
+
+def _options(options):
+    """The declared options with any changes, refused when a run could not honour them."""
+    options = DECLARED | options
+    if set(options) - set(DECLARED):
+        raise ValueError(f"Unknown options {sorted(set(options) - set(DECLARED))}")
+    if options["horizon"] not in research.HORIZONS:
+        raise ValueError(f"Choose a horizon from {list(research.HORIZONS)}")
+    if not 1 <= options["max_size"] <= 3:
+        raise ValueError("Combine one to three rules")
+    if options["draws"] < 100:
+        raise ValueError("Give at least 100 noise-band draws")
+    if not 0.5 <= options["quantile"] < 1:
+        raise ValueError("Give a band quantile from 0.5 to below 1")
+    if options["first_test"] > options["last_test"]:
+        raise ValueError("The first test year comes after the last")
+    return options
+
+
+def plan(rule_ids=None, catalog=None, **options):
+    """The search a run would make, without reading any panel or outcome: the declared
+    options, the rules with their inputs, and every combination's name."""
+    options = _options(options)
+    chosen = chosen_rules(rule_ids, catalog)
+    search = combinations([r["id"] for r in chosen], options["max_size"], options["votes"])
+    return dict(
+        options=options,
+        rules=[dict(id=r["id"], inputs=r["inputs"], form=r["form"]) for r in chosen],
+        combinations=len(search),
+        names=[name for name, _, _ in search],
+    )
+
+
+def combine(panels, rule_ids=None, catalog=None, **options):
+    """Run the declared search on the panels. `rule_ids` replaces the switched-on rules
+    with named ones."""
+    options = _options(options)
+    chosen = chosen_rules(rule_ids, catalog)
+    search = combinations([r["id"] for r in chosen], options["max_size"], options["votes"])
+    parts, excluded = _decisions(panels, chosen, options)
+    day_of = np.concatenate([p["date"] for p in parts])
+    dates, day = np.unique(day_of, return_inverse=True)
+    product = np.concatenate([np.full(len(p["date"]), p["product"]) for p in parts])
+    sides = np.hstack([p["sides"] for p in parts])
+    long = np.concatenate([p["long"] for p in parts])
+    short = np.concatenate([p["short"] for p in parts])
+    index = {r["id"]: k for k, r in enumerate(chosen)}
+
+    def side_of(kind, group):
+        return combined(kind, [sides[index[i]] for i in group])
+
+    drawn, flipped, count = (
+        np.vstack(found)
+        for found in zip(
+            *(
+                _sums(side_of(kind, group), long, short, day, len(dates))
+                for _, kind, group in search
+            ),
+            strict=True,
+        )
+    )
+    score = _scores(drawn, flipped, count, np.zeros((len(dates), 1)))[:, 0]
+    if not np.isfinite(score).any():
+        raise ValueError("Too little evidence: no combination has a score on these rows")
+    rng = np.random.default_rng(options["seed"])
+    best = []
+    for start in range(0, options["draws"], 100):
+        flip = rng.integers(0, 2, size=(len(dates), min(100, options["draws"] - start)))
+        scores = _scores(drawn, flipped, count, flip.astype(float))
+        if not np.isfinite(scores).any(axis=0).all():
+            raise ValueError("Too little evidence: a noise-band draw has no score")
+        best.append(np.nanmax(scores, axis=0))
+    best = np.concatenate(best)
+    threshold = float(np.quantile(best, options["quantile"]))
+    trades = count.sum(axis=1)
+    mean = drawn.sum(axis=1) / np.maximum(trades, 1)
+    order = np.argsort(-np.nan_to_num(score, nan=-np.inf), kind="stable")
+    table = [
+        dict(
+            name=search[k][0],
+            kind=search[k][1],
+            rules=list(search[k][2]),
+            trades=int(trades[k]),
+            mean=float(mean[k]) if trades[k] else None,
+            t=float(score[k]) if np.isfinite(score[k]) else None,
+        )
+        for k in order
+    ]
+
+    def detail(k):
+        side = side_of(search[k][1], search[k][2])
+        net = np.where(side > 0, long, np.where(side < 0, short, np.nan))
+        overall = stats.mean_by_date(net, day_of)
+        years = day_of // 10000
+        return dict(
+            name=search[k][0],
+            mean=overall["mean"],
+            se=overall["se"],
+            screen=bool(overall["se"] > 0 and overall["mean"] > 2 * overall["se"]),
+            clears_band=bool(np.isfinite(score[k]) and score[k] > threshold),
+            by_product={
+                p: stats.mean_by_date(np.where(product == p, net, np.nan), day_of)
+                for p in dict.fromkeys(product.tolist())
+            },
+            by_year={
+                int(y): stats.mean_by_date(np.where(years == y, net, np.nan), day_of)
+                for y in np.unique(years)
+            },
+        )
+
+    # The best few by score, and every combination that clears the band, so that each
+    # possible lead is checked against its own screen.
+    shown = [
+        k
+        for rank, k in enumerate(order)
+        if np.isfinite(score[k]) and (rank < DETAIL or score[k] > threshold)
+    ]
+    detailed = [detail(k) for k in shown]
+    leads = [d["name"] for d in detailed if d["screen"] and d["clears_band"]]
+    return dict(
+        declared=__doc__.split("Declared before reading:")[1].split("\n\n")[0].strip(),
+        rules=[r["id"] for r in chosen],
+        combinations=len(search),
+        eligible={
+            p: {
+                int(y): int(((product == p) & (day_of // 10000 == y)).sum())
+                for y in np.unique(day_of // 10000)
+            }
+            for p in dict.fromkeys(product.tolist())
+        },
+        excluded=excluded,
+        dates=len(dates),
+        band=dict(
+            draws=options["draws"],
+            quantile=options["quantile"],
+            threshold=threshold,
+            best={str(q): float(np.quantile(best, q)) for q in (0.5, 0.9, 0.95, 0.99)},
+        ),
+        table=table,
+        detail=detailed,
+        leads=leads,
+        units="volatility over the horizon; net subtracts the round-trip cost",
+    )
+
+
+def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **options):
+    """Run and store the study on the latest development panels, and count its
+    combinations in `combinations.jsonl` beside the studies."""
+    panels = [research.latest(p, "development", root) for p in products]
+    options = _options(options)
+    rules = [r["id"] for r in chosen_rules(rule_ids)]
+    named = dict(options, rules=rules) if rule_ids is not None else options
+    identity = studies._identity("combine", panels, named, also=(registry.__file__, __file__))
+    result = combine(panels, rule_ids=rule_ids, **options)
+    # Counted before it is published: a run that stops between the two is an attempt on
+    # record without a summary, never a summary without its attempt.
+    count = count_run(
+        Path(out).parent / "combinations.jsonl",
+        dict(
+            at=datetime.now(UTC).isoformat(timespec="seconds"),
+            study_id=studies._study_id(identity),
+            products=list(products),
+            names=[row["name"] for row in result["table"]],
+        ),
+    )
+    kept = studies._keep(identity, result, out)
+    return kept | dict(count=count, leads=result["leads"])
+
+
+def count_run(path, record):
+    """Append one run's combinations and return the running counts: runs, combinations
+    scored in all runs, distinct combinations ever tried, and lines that could not be
+    read. A line cut short by an interrupted append still counts as a run, whose
+    combinations are unknown."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            handle.seek(0)
+            text = handle.read()
+            earlier, unreadable = [], 0
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    earlier.append(json.loads(line))
+                except json.JSONDecodeError:
+                    unreadable += 1
+            # Start on a new line after a line an interrupted append left unfinished.
+            lead = "\n" if text and not text.endswith("\n") else ""
+            handle.write(lead + json.dumps(record, separators=(",", ":")) + "\n")
+            handle.flush()
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    every = [*earlier, record]
+    return dict(
+        runs=len(every) + unreadable,
+        scored=sum(len(r["names"]) for r in every),
+        distinct=len({name for r in every for name in r["names"]}),
+        unreadable=unreadable,
+    )

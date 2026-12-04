@@ -1,6 +1,6 @@
 # Inventory: inputs, signals, rules and models
 
-Everything the project computes or has tested, as of December 4, 2026, with each item's result and state. Update this page, and the rule record behind the [inventory page](../../apps/research-web/README.md#inventory), in the same PR that adds or retires an input, a rule or a model. The names in code and in the stored manifests are the source of truth: a panel's `manifest.json` lists every column with its unit, and `delivery_features.FEATURES` and `decision_structure.COLUMNS` in `lib/strategy-core` declare the engine's.
+Everything the project computes or has tested, as of December 4, 2026, with each item's result and state. Update this page, and the [rule registry](rules.md) behind the [inventory page](../../apps/research-web/README.md#inventory), in the same PR that adds or retires an input, a rule or a model. The names in code and in the stored manifests are the source of truth: a panel's `manifest.json` lists every column with its unit, and `delivery_features.FEATURES` and `decision_structure.COLUMNS` in `lib/strategy-core` declare the engine's.
 
 | Term | Meaning here |
 | --- | --- |
@@ -238,6 +238,10 @@ Decisions every 15 minutes on six products, test years 2015 to 2022, in volatili
 | Model-filtered trend rule, six products | The trend rule, taken only when a model's forecast of that trade exceeds its cost | +0.022 (0.009) at 60 minutes, +0.030 (0.009) at 240. One position at a time: about $13 a trade (se 6 to 7) at 60 minutes | Passed its screen. NQ supplies nearly all of it |
 | Model-filtered trend rule, NQ | The same rule read for NQ at 60 minutes with stops filled at the gap, over fifteen decision offsets | Model trained on six products: +0.034 (0.008). Trained on NQ alone: +0.009 (0.006) | [Failed its robustness check](research-loop.md#robustness-check-of-the-nq-rule). Not a candidate. Retrying it needs a new declared subject |
 
+### Side rules waiting for the combine study
+
+Sixteen panel side rules are switched on in the [registry](rules.md#side-rules) for the `combine` study, which has not been run: momentum at 15, 60, 240 and 1,380 minutes; RSI against 50 at 15 and 60 minutes; the price and RSI pivot trends at 15, 60 and 240 minutes; the half of the 240-minute range; the 60- and 240-minute structure steps; and the peers' mean 60-minute momentum. None has a result as a rule yet.
+
 Leads that have not been tested as rules: continuation after CPI in ES and NQ and after the FOMC statement in GC and 6E, and reversal at 5 and 15 minutes, where the cost is highest.
 
 `strategies.BiasPullback` is inherited from the tick-data source project. It needs aggressor volume, which bars do not have, and it is not run on this data.
@@ -256,7 +260,7 @@ Probabilities are not calibrated on earlier folds. No model reads an engine inpu
 
 ## Gaps
 
-- **No rule registry.** Rules live in four modules, each with its own list of variants (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`, `studies.bracket_model`). There is no one place to switch a rule on or off or to combine two. The [dashboard plan](dashboard-plan.md#5-rule-registry-and-combinations) proposes one.
+- **The registry does not run engine rules.** [`rules.py`](rules.md) lists every rule with its switch and state, and the `combine` study searches the panel side rules. The engine rules' variants still live in their modules (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`), and the model filter is fixed to the trend rule in `studies.bracket_model`.
 - **Pivot structure is screened only in its minute-frame copy.** The engine's per-second structure is published in full for GC 2021 only (CL, RTY and ZN have short fixtures). The panel's [pivot inputs](research-loop.md#what-the-pivot-screen-found) on 15-, 60- and 240-minute frames passed the screen only where they measure distance from a level or the latest leg, both pointing against the next move as momentum does. The trend states, the RSI trend, their agreement and the breach flag showed no direction. No model or rule has used them yet.
 - **Nothing shows a model's or a panel rule's decisions on a chart.** Study summaries hold totals by date. The signal explorer draws engine inputs and simulator ledgers, and the panel explorer draws panel inputs and labels.
 - **Planned inputs not built:** overnight and opening ranges, and weekly momentum beyond 20 dates.

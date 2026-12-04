@@ -458,7 +458,9 @@ def test_the_inventory_names_every_engine_column_and_rule():
     states = {rule["id"]: rule["state"] for rule in found["rules"]}
     assert states["trend_filtered_nq"] == "unconfirmed" and len(states) == len(found["rules"])
     for rule in found["rules"]:
-        assert rule["layer"] in ("engine", "panel") and rule["results"]
+        assert rule["layer"] in ("engine", "panel") and rule["switch"] in ("on", "off")
+        # A rule waiting for the combine study has no result yet; every other has one.
+        assert bool(rule["results"]) == (rule["state"] != "candidate")
         assert all(len(result) == 3 for result in rule["results"])
     json.dumps(found, allow_nan=False)
 

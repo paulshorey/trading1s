@@ -100,6 +100,7 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 | `direction` | Does a model's forecast of the forward move rank outcomes, and do its strongest forecasts cover their cost? |
 | `bracket` | Does a model pick the trend rule's better trades, after costs? |
 | `robustness` | Does NQ's `bracket` policy survive changes that should not matter? It reads stored `bracket` runs and names any that are missing. Its own code is not part of a bracket run's identity, so a correction to the check scores the same runs again. |
+| `combine` | Does any combination of the switched-on side rules beat the best that the same search reaches with sides flipped on whole dates? Built and not yet run; the [rules guide](rules.md#the-combine-study) describes it, its options (`--rules`, `--votes`, `--draws`, `--list`) and how to switch rules. |
 
 Options: `--horizon` (model studies, default 60), `--entry close` or `next_open`, and `--cost base` or `spread`. The `bracket` study also takes `--stops level` or `gap`, `--offset`, `--seed` and `--inputs-of PRODUCT...`.
 
