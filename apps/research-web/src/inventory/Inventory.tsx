@@ -131,6 +131,8 @@ function Inputs({ data }: { data: InventoryData }) {
     return [...found];
   }, [data, text, only, entry]);
   const screen = data.screens[entry];
+  // A panel without rows still has its dates, and the chart is offered only with rows.
+  const coverage = data.panels[product ?? data.products[0]];
   return (
     <section id="inputs">
       <h2>
@@ -138,14 +140,14 @@ function Inputs({ data }: { data: InventoryData }) {
       </h2>
       <p className="lede">
         One row per scheduled minute of the front contract, for{" "}
-        {data.products.join(", ")}, {data.panels[product]?.start} to{" "}
-        {data.panels[product]?.end}. Each cell is a rank correlation with what
-        followed: the move (direction) and the volatility over the next 5, 15,
-        60 and 240 minutes. Negative direction means the input points against
-        the next move. Outlined cells passed the declared screen. A dot means
-        the input is not in every screened panel, so the screen did not read it.
-        Hover a cell for eras and products. These are exploration results on
-        development data, without fills.
+        {data.products.join(", ")}, {coverage?.start} to {coverage?.end}. Each
+        cell is a rank correlation with what followed: the move (direction) and
+        the volatility over the next 5, 15, 60 and 240 minutes. Negative
+        direction means the input points against the next move. Outlined cells
+        passed the declared screen. A dot means the input is not in every
+        screened panel, so the screen did not read it. Hover a cell for eras and
+        products. These are exploration results on development data, without
+        fills.
       </p>
       <div className="controls">
         <input
@@ -175,14 +177,19 @@ function Inputs({ data }: { data: InventoryData }) {
             </select>
           </label>
         )}
-        <label>
-          Open charts on{" "}
-          <select value={product} onChange={(e) => setProduct(e.target.value)}>
-            {data.charted.map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
-        </label>
+        {data.charted.length > 0 && (
+          <label>
+            Open charts on{" "}
+            <select
+              value={product}
+              onChange={(e) => setProduct(e.target.value)}
+            >
+              {data.charted.map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
       {screen ? (
         <p className="declared">
