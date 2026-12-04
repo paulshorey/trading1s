@@ -209,3 +209,81 @@ def forward_labels(close, high, low, change, scale, group, horizon, stop, target
         long_move[i] = target if lh > 0 else (-stop if lh < 0 else final)
         short_move[i] = target if sh > 0 else (-stop if sh < 0 else -final)
     return move, mfe, mae, spread, vol, long_hit, short_hit, long_move, short_move, both
+
+
+@njit(cache=True)
+def phase_atr(high, low, close, era, step, period, floor):
+    """Wilder average true range of `step`-row candles, kept separately for each phase as
+    `phase_rsi` keeps its chains, and never below `floor` at that row. `high` and `low` are
+    each candle's extremes over the `step` rows ending at the row, missing when any of those
+    rows is. A phase starts again after a missing candle and when `era` changes between it
+    and the same phase's previous candle, so no true range spans an unmeasured roll gap."""
+    n = len(close)
+    out = np.full(n, np.nan)
+    atr = np.zeros(step)
+    count = np.zeros(step, np.int64)
+    prev = np.full(step, np.nan)
+    for i in range(n):
+        p = i % step
+        if high[i] != high[i] or low[i] != low[i] or close[i] != close[i]:
+            atr[p] = 0.0
+            count[p] = 0
+            prev[p] = np.nan
+            continue
+        tr = high[i] - low[i]
+        if prev[p] == prev[p]:
+            if era[i] == era[i - step]:
+                tr = max(high[i], prev[p]) - min(low[i], prev[p])
+            else:
+                atr[p] = 0.0
+                count[p] = 0
+        prev[p] = close[i]
+        count[p] += 1
+        if count[p] <= period:
+            atr[p] += tr / period
+        else:
+            atr[p] = (atr[p] * (period - 1) + tr) / period
+        if count[p] >= period:
+            out[i] = atr[p] if atr[p] > floor[i] else floor[i]
+    return out
+
+
+def close_pivots(value, observed, scale, ends):
+    """Confirmed pivots of one minute series with the engine's swing detector
+    (`native_pivots.ClosePivots`): a high is confirmed by the first observed close at least
+    one `scale` below it, with the threshold frozen as the row before. `value` is missing
+    where the series breaks, which ends the segment and publishes an unknown record, so
+    nothing before a break is compared with anything after it. Returns the high and the
+    low records (`native_pivots.RECORD`) in time order, unknown records included. A record
+    is known from its `asof_ns`, the end of the minute that confirmed it."""
+    from .native_pivots import ClosePivots
+
+    value = np.asarray(value, np.float64)
+    scale = np.asarray(scale, np.float64)
+    # The floor is already in `scale`; a zero floor leaves it as given.
+    detector = ClosePivots(1, np.zeros(len(value)))
+    rows = np.arange(len(value), dtype=np.int64)
+    found = detector.advance(value, np.asarray(observed, bool), scale, rows, np.asarray(ends))
+    return found["high"], found["low"]
+
+
+def pivot_state(high, low, ends):
+    """The latest known high and low record at each minute end, and the structure they make.
+
+    Returns the two as-of records and `trend`: +1 after a higher high and a higher low, -1
+    after a lower high and a lower low, 0 for any other known pair, missing until both
+    comparisons exist. `leg` is +1 when the latest confirmation was a low (the series has
+    turned up since it) and -1 when it was a high."""
+    from .native_pivots import asof
+
+    top, bottom = asof(high, ends), asof(low, ends)
+
+    def classes(records):
+        cls = records["classification"].astype(np.float64)
+        return np.where(cls == 2, np.nan, cls)
+
+    up, down = classes(top), classes(bottom)
+    trend = np.where(np.isfinite(up + down), np.where(up == down, up, 0.0), np.nan)
+    t_high, t_low = top["confirmed_ns"], bottom["confirmed_ns"]
+    leg = np.where(np.maximum(t_high, t_low) < 0, np.nan, np.where(t_low > t_high, 1.0, -1.0))
+    return top, bottom, trend, leg

@@ -9,23 +9,28 @@ The panel explores. It skips the verified engine's reconciliation and replay, so
 found here ranks an idea and is not evidence of an executable edge.
 """
 
+import fcntl
 import hashlib
 import itertools
 import json
+import os
 import re
 import shutil
+import uuid
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+from strategy_core import native_pivots, swings
 from strategy_core import reference_calendar as rc
 from strategy_core import research_panel as kernels
 from strategy_core.features import Unit
 from strategy_core.market import MONTH_CODES
 
-from . import periods
+from . import periods, reference_source
 from .bar_archive import jobs, open_job, read_job, scan
 from .databento_common import ROOT
 from .reference_source import lead_cutoff
@@ -40,6 +45,11 @@ VOL_HALFLIFE = 1380  # scheduled minutes, about one session
 VOL_FLOOR_TICKS = 0.1  # floor of the one-minute volatility scale
 DAY_HALFLIFE = 20  # clearing dates
 MOMENTUM = (5, 15, 60, 240, 1380)
+# Pivot frames in scheduled minutes. Each frame's candle covers that many minutes and steps
+# by one, as the engine's one-hour frame does; its Wilder ATR sets the reversal threshold.
+PIVOT_FRAMES = (15, 60, 240)
+PIVOT_PERIOD = 14
+RSI_PIVOT_FLOOR = 0.25  # RSI points, the engine's floor of the RSI pivot threshold
 PEERS = {
     "ES": ("NQ", "ZN"),
     "NQ": ("ES", "ZN"),
@@ -450,6 +460,7 @@ def _features(product, frame):
                     f"The {window}-minute {side} minus the previous window's, in volatility units",
                     (level - earlier) / (sigma * np.sqrt(window)),
                 )
+    _pivot_features(frame, add, same_era)
     volume = frame["volume"]
     for window in (5, 15, 60):
         up = kernels.rolling_sum(frame["up_volume"], window)
@@ -517,6 +528,112 @@ def _features(product, frame):
     for name in out:  # nothing is published where the price itself is unknown
         out[name][frame["state"] < 0] = np.nan
     return out, specs
+
+
+def _pivot_features(frame, add, same_era):
+    """Close-confirmed pivots of price and of RSI on each frame, with the structure they
+    make. An exploration-grade copy of the engine's slow-frame structure at one-minute
+    steps (docs/project/research-loop.md#pivot-structure-in-the-panel)."""
+    cont, era, ends = frame["continuous"], frame["era"], frame["end_ns"]
+    offset = frame["close"] - cont
+    # A new era starts after a roll whose gap could not be measured: the series breaks there.
+    value = np.where(np.r_[False, era[1:] != era[:-1]], np.nan, cont)
+    observed = frame["state"] == 1
+    records = {}
+    for w in PIVOT_FRAMES:
+        top, bottom = kernels.rolling_extremes(frame["high"] - offset, frame["low"] - offset, w)
+        whole = same_era(w - 1)
+        top, bottom = np.where(whole, top, np.nan), np.where(whole, bottom, np.nan)
+        scale = kernels.phase_atr(top, bottom, cont, era, w, PIVOT_PERIOD, frame["tick"])
+        high, low = kernels.close_pivots(value, observed, scale, ends)
+        last_high, last_low, trend, leg = kernels.pivot_state(high, low, ends)
+        # The engine's RSI pivots read the mean of the frame's RSI over its last window,
+        # which holds every phase once.
+        rsi = kernels.phase_rsi(cont, era, w, 14)
+        mean = kernels.rolling_sum(rsi, w) / w
+        upper, lower = kernels.rolling_extremes(mean, mean, w)
+        floor = np.full(len(mean), RSI_PIVOT_FLOOR)
+        rsi_scale = kernels.phase_atr(upper, lower, mean, era, w, PIVOT_PERIOD, floor)
+        rsi_high, rsi_low = kernels.close_pivots(mean, np.ones(len(mean), bool), rsi_scale, ends)
+        _, _, rsi_trend, _ = kernels.pivot_state(rsi_high, rsi_low, ends)
+        above, below = cont - last_high["level"], cont - last_low["level"]
+        add(
+            f"pivot_trend_{w}",
+            Unit.RATIO,
+            f"{w}-minute price pivots: +1 higher high and low, -1 lower high and low, 0 mixed",
+            trend,
+        )
+        add(
+            f"rsi_pivot_trend_{w}",
+            Unit.RATIO,
+            f"{w}-minute RSI pivots: +1 higher high and low, -1 lower high and low, 0 mixed",
+            rsi_trend,
+        )
+        add(
+            f"pivot_agree_{w}",
+            Unit.RATIO,
+            f"{w}-minute price trend times RSI trend: +1 when they agree, -1 when they oppose",
+            trend * rsi_trend + 0.0,  # no negative zero
+        )
+        add(
+            f"pivot_leg_{w}",
+            Unit.RATIO,
+            f"{w}-minute price leg: +1 rising since a confirmed low, -1 falling since a high",
+            leg,
+        )
+        add(
+            f"pivot_high_{w}",
+            Unit.ATR,
+            f"Close minus the latest confirmed {w}-minute pivot high, in that frame's ATR",
+            above / scale,
+        )
+        add(
+            f"pivot_low_{w}",
+            Unit.ATR,
+            f"Close minus the latest confirmed {w}-minute pivot low, in that frame's ATR",
+            below / scale,
+        )
+        add(
+            f"pivot_breach_{w}",
+            Unit.FLAG,
+            f"1 when the close is beyond the {w}-minute level that supports the trend "
+            "(below the low in an uptrend, above the high in a downtrend)",
+            np.where(
+                trend == 1,
+                (below < 0).astype(float),
+                np.where(trend == -1, (above > 0).astype(float), np.nan),
+            ),
+        )
+        records[f"price_{w}"] = _drawn(high, low, ends, offset)
+    frame["pivot_records"] = records
+
+
+PIVOT = np.dtype(
+    [
+        ("side", "i1"),  # 1 high, -1 low
+        ("extreme_ns", "i8"),  # end of the minute that made the extreme
+        ("confirmed_ns", "i8"),  # end of the minute whose close confirmed it
+        ("price", "f8"),  # the extreme close in that minute's own contract prices
+        ("classification", "i1"),  # +1 higher, -1 lower, 0 equal, 2 first of its segment
+    ]
+)
+
+
+def _drawn(high, low, ends, offset):
+    """Confirmed pivots of both sides in time order, for a chart, in contract prices."""
+    parts = []
+    for side, records in ((1, high), (-1, low)):
+        known = records[records["extreme_ns"] >= 0]
+        rows = np.searchsorted(ends, known["extreme_ns"])
+        part = np.empty(len(known), PIVOT)
+        part["side"] = side
+        part["extreme_ns"] = known["extreme_ns"]
+        part["confirmed_ns"] = known["confirmed_ns"]
+        part["price"] = known["level"] + offset[rows]
+        part["classification"] = known["classification"]
+        parts.append(part)
+    joined = np.concatenate(parts)
+    return joined[np.argsort(joined["confirmed_ns"], kind="stable")]
 
 
 def _clock_slots(start_ns):
@@ -598,10 +715,66 @@ def labels(frame):
 
 
 def _code_digest():
+    """Every module whose code decides a panel's rows: the front-contract cutoff, the
+    kernels and the swing detector the pivots reuse."""
     digest = hashlib.sha256()
-    for path in (Path(__file__), Path(kernels.__file__)):
+    for module in (None, kernels, native_pivots, swings, reference_source):
+        path = Path(__file__) if module is None else Path(module.__file__)
         digest.update(path.read_bytes())
     return digest.hexdigest()
+
+
+@contextmanager
+def _publishing(out):
+    """Serialize every change to published panels under one folder, across processes."""
+    Path(out).mkdir(parents=True, exist_ok=True)
+    with open(Path(out) / ".publish.lock", "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _clear_stale(folder):
+    """Remove staging folders of this panel left by builds that are no longer running."""
+    for stale in folder.parent.glob(f".partial-{folder.name}-*"):
+        pid = stale.name.rsplit("-", 2)[-2]
+        if pid.isdigit() and not _alive(int(pid)):
+            shutil.rmtree(stale, ignore_errors=True)
+
+
+def _publish(partial, folder):
+    """Put a fully written panel in place. A panel of the same identity is moved aside
+    first and removed after, so a reader sees the old panel, briefly none, or the new one,
+    and never a mixture. The lock keeps concurrent builds and peer updates apart."""
+    with _publishing(folder.parent):
+        old = None
+        if folder.exists():
+            old = folder.with_name(f".old-{folder.name}-{uuid.uuid4().hex[:8]}")
+            folder.rename(old)
+        partial.rename(folder)
+        if old is not None:
+            shutil.rmtree(old, ignore_errors=True)
+
+
+def _replace_array(path, values):
+    """Write one column beside its place and rename it in, so a reader never maps a
+    half-written file."""
+    staged = path.with_name(f".{path.name}.{uuid.uuid4().hex[:8]}")
+    with open(staged, "wb") as handle:
+        np.save(handle, values)
+    os.replace(staged, path)
 
 
 def build(product, period="development", start=None, end=None, out=PANELS, purpose=""):
@@ -633,9 +806,12 @@ def build(product, period="development", start=None, end=None, out=PANELS, purpo
     panel_id = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     folder = Path(out) / f"{product}-{period}-{panel_id[:12]}"
     # Written beside its final place and renamed whole, so a stopped build leaves the
-    # previous panel of this identity intact and never a half-written one.
-    partial = folder.with_name(f".partial-{folder.name}")
-    shutil.rmtree(partial, ignore_errors=True)
+    # previous panel of this identity intact and never a half-written one. Each build
+    # stages under its own name, so two builds of one identity do not write into each other.
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    _clear_stale(folder)
+    partial = folder.with_name(f".partial-{folder.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}")
+    pivots = frame.pop("pivot_records")
     for part, columns in (
         ("base", {k: v for k, v in frame.items() if k not in ("roll_gap_unknown",)}),
         ("features", inputs),
@@ -653,6 +829,11 @@ def build(product, period="development", start=None, end=None, out=PANELS, purpo
         for previous, item in itertools.pairwise(scanned)
         if item["front"] != previous["front"]
     ]
+    (partial / "pivots").mkdir()
+    first_end = int(frame["end_ns"][keep][0]) if keep.any() else np.iinfo(np.int64).max
+    for name, records in pivots.items():
+        # A pivot confirmed during the warm-up dates is not part of the period.
+        np.save(partial / "pivots" / f"{name}.npy", records[records["confirmed_ns"] >= first_end])
     state = frame["state"][keep]
     manifest = dict(
         panel_id=panel_id,
@@ -666,58 +847,72 @@ def build(product, period="development", start=None, end=None, out=PANELS, purpo
         rolls=[r for r in rolls if r["date"] >= str(start)],
         features=input_specs,
         labels=outcome_specs,
+        pivots=[
+            dict(
+                name=f"price_{w}", frame_minutes=w, description=f"Confirmed {w}-minute price pivots"
+            )
+            for w in PIVOT_FRAMES
+        ],
         **counts,
     )
     (partial / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    shutil.rmtree(folder, ignore_errors=True)
-    partial.rename(folder)
+    _publish(partial, folder)
     return manifest | dict(folder=str(folder))
 
 
 def add_peers(folders):
     """Add each panel's related products' recent moves, matched on the same UTC minute.
-    The manifest records which panel each peer came from."""
-    loaded = {}
-    for folder in map(Path, folders):
-        manifest = json.loads((folder / "manifest.json").read_text())
-        loaded[manifest["product"]] = (folder, manifest)
-    added = {}
-    for product, (folder, manifest) in loaded.items():
-        ends = np.load(folder / "base/end_ns.npy")
-        names, sources = [], {}
-        for peer in PEERS.get(product, ()):
-            if peer not in loaded:
-                continue
-            other = loaded[peer][0]
-            sources[peer] = loaded[peer][1]["panel_id"]
-            theirs = np.load(other / "base/end_ns.npy")
-            place = np.minimum(np.searchsorted(theirs, ends), len(theirs) - 1)
-            match = theirs[place] == ends
-            for h in (5, 15, 60):
-                values = np.load(other / f"features/mom_{h}.npy")[place]
-                name = f"peer_{peer.lower()}_mom_{h}"
-                np.save(
-                    folder / f"features/{name}.npy",
-                    np.where(match, values, np.nan).astype(np.float32),
+    The manifest records which panel each peer came from. Every column and the manifest
+    are replaced whole, under the publishing lock."""
+    folders = [Path(folder) for folder in folders]
+    if not folders:
+        return {}
+    with _publishing(folders[0].parent):
+        loaded = {}
+        for folder in folders:
+            manifest = json.loads((folder / "manifest.json").read_text())
+            loaded[manifest["product"]] = (folder, manifest)
+        return {
+            product: _add_peers(product, folder, manifest, loaded)
+            for product, (folder, manifest) in loaded.items()
+        }
+
+
+def _add_peers(product, folder, manifest, loaded):
+    ends = np.load(folder / "base/end_ns.npy")
+    names, sources = [], {}
+    for peer in PEERS.get(product, ()):
+        if peer not in loaded:
+            continue
+        other = loaded[peer][0]
+        sources[peer] = loaded[peer][1]["panel_id"]
+        theirs = np.load(other / "base/end_ns.npy")
+        place = np.minimum(np.searchsorted(theirs, ends), len(theirs) - 1)
+        match = theirs[place] == ends
+        for h in (5, 15, 60):
+            values = np.load(other / f"features/mom_{h}.npy")[place]
+            name = f"peer_{peer.lower()}_mom_{h}"
+            _replace_array(
+                folder / f"features/{name}.npy",
+                np.where(match, values, np.nan).astype(np.float32),
+            )
+            names.append(name)
+    known = {f["name"] for f in manifest["features"]}
+    for name in names:
+        if name not in known:
+            peer, h = name.split("_")[1].upper(), name.rsplit("_", 1)[1]
+            manifest["features"].append(
+                dict(
+                    name=name,
+                    unit=str(Unit.ATR),
+                    description=f"{peer} change over {h} minutes in its own volatility units",
                 )
-                names.append(name)
-        known = {f["name"] for f in manifest["features"]}
-        for name in names:
-            if name not in known:
-                peer, h = name.split("_")[1].upper(), name.rsplit("_", 1)[1]
-                manifest["features"].append(
-                    dict(
-                        name=name,
-                        unit=str(Unit.ATR),
-                        description=f"{peer} change over {h} minutes in its own volatility units",
-                    )
-                )
-        manifest["peers"] = sources
-        fresh = folder / "manifest.json.partial"
-        fresh.write_text(json.dumps(manifest, indent=1))
-        fresh.replace(folder / "manifest.json")
-        added[product] = names
-    return added
+            )
+    manifest["peers"] = sources
+    fresh = folder / "manifest.json.partial"
+    fresh.write_text(json.dumps(manifest, indent=1))
+    fresh.replace(folder / "manifest.json")
+    return names
 
 
 class Panel:
@@ -738,6 +933,11 @@ class Panel:
 
     def label(self, name):
         return np.load(self.folder / "labels" / f"{name}.npy", mmap_mode="r")
+
+    def pivots(self, name):
+        """Confirmed pivots of one frame (`PIVOT` records), or none for an older panel."""
+        path = self.folder / "pivots" / f"{name}.npy"
+        return np.load(path) if path.exists() else np.empty(0, PIVOT)
 
 
 def latest(product, period="development", root=PANELS):

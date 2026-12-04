@@ -175,3 +175,86 @@ def test_a_panel_is_built_only_inside_one_research_period(tmp_path):
         panel.build("GC", "confirmation", date(2023, 1, 3), date(2023, 1, 4), tmp_path)
     assert not any(tmp_path.iterdir())
     assert date(2010, 6, 7) == rc.FIRST
+
+
+def test_a_pivot_is_confirmed_by_a_full_reversal_and_known_only_from_then():
+    from strategy_core import research_panel as kernels
+
+    value = np.array([0.0, 1.0, 2.0, 3.0, 2.4, 1.9, 1.5, 2.2, 3.0, 4.0, 3.5, 2.9, 3.6, 4.6, 5.0])
+    ends = (np.arange(len(value)) + 1) * MINUTE
+    high, low = kernels.close_pivots(value, np.ones(len(value), bool), np.ones(len(value)), ends)
+    known = lambda r: r[r["extreme_ns"] >= 0]  # noqa: E731
+    # The high of 3 is confirmed by 1.9, the first close a whole threshold below it (2.4 is
+    # not), and the low of 1.5 by 3.0. Before the first confirmation both extremes are
+    # tracked, so the low of 1.0 is confirmed by 2.0. Each is known from the end of its
+    # confirming minute, and the first of each side has nothing to be compared with.
+    assert known(high)["level"].tolist() == [3.0, 4.0]
+    assert known(high)["extreme_ns"].tolist() == [ends[3], ends[9]]
+    assert known(high)["confirmed_ns"].tolist() == [ends[5], ends[11]]
+    assert known(low)["level"].tolist() == [1.0, 1.5, 2.9]
+    assert known(low)["confirmed_ns"].tolist() == [ends[2], ends[8], ends[13]]
+    assert known(high)["classification"].tolist() == [2, 1]
+    top, _, trend, leg = kernels.pivot_state(high, low, ends)
+    assert np.isnan(top["level"][4]) and top["level"][5] == 3.0  # not before confirmation
+    # The higher high of 4.0, confirmed at row 11, with the higher low of 1.5 is an uptrend.
+    assert np.isnan(trend[:11]).all() and (trend[11:] == 1.0).all()
+    assert leg[2] == 1.0 and leg[5] == -1.0 and leg[8] == 1.0 and leg[11] == -1.0
+    # A missing value ends the segment: nothing after it is compared with what came before.
+    broken = value.copy()
+    broken[12] = np.nan
+    high, low = kernels.close_pivots(broken, np.ones(len(value), bool), np.ones(len(value)), ends)
+    _, _, trend, leg = kernels.pivot_state(high, low, ends)
+    assert np.isnan(trend[12:]).all() and np.isnan(leg[12])
+
+
+def test_the_panel_publishes_pivots_and_their_structure():
+    scanned = scanned_days()
+    frame, _ = panel.base_frame("GC", scanned, available(scanned))
+    inputs, specs = panel.features("GC", frame)
+    units = {s["name"]: s["unit"] for s in specs}
+    for w in panel.PIVOT_FRAMES:
+        for field in ("trend", "agree", "leg"):
+            name = f"pivot_{field}_{w}"
+            assert set(np.unique(inputs[name][np.isfinite(inputs[name])])) <= {-1, 0, 1}
+            assert units[name] == "ratio"
+        assert units[f"pivot_breach_{w}"] == "flag" and units[f"pivot_high_{w}"] == "atr"
+    assert np.isfinite(inputs["pivot_trend_15"]).mean() > 0.9
+    assert np.isfinite(inputs["rsi_pivot_trend_60"]).mean() > 0.5
+    # A breach is defined only inside a trend, against the level that supports it.
+    trend, breach = inputs["pivot_trend_15"], inputs["pivot_breach_15"]
+    assert np.isnan(breach[~np.isin(trend, (-1, 1))]).all()
+    up = (trend == 1) & (breach == 1)
+    assert up.any() and (inputs["pivot_low_15"][up] < 0).all()
+    # Each drawn pivot is a real close of its own contract, confirmed after it was made.
+    records = frame["pivot_records"]["price_15"]
+    rows = np.searchsorted(frame["end_ns"], records["extreme_ns"])
+    assert np.allclose(records["price"], frame["close"][rows])
+    assert (records["confirmed_ns"] > records["extreme_ns"]).all()
+    assert set(np.unique(records["side"])) == {-1, 1}
+
+
+def test_publishing_replaces_a_panel_whole_and_clears_dead_staging(tmp_path, monkeypatch):
+    folder = tmp_path / "GC-development-abc"
+    folder.mkdir()
+    (folder / "manifest.json").write_text("old")
+    dead = tmp_path / f".partial-{folder.name}-999999999-deadbeef"
+    alive = tmp_path / f".partial-{folder.name}-{panel.os.getpid()}-cafe0000"
+    dead.mkdir()
+    alive.mkdir()
+    monkeypatch.setattr(panel, "_alive", lambda pid: pid != 999999999)
+    panel._clear_stale(folder)
+    assert not dead.exists() and alive.exists()
+    (alive / "manifest.json").write_text("new")
+    panel._publish(alive, folder)
+    assert (folder / "manifest.json").read_text() == "new" and not alive.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".publish.lock", folder.name]
+    # A column is replaced by a rename, never rewritten in place under a reader.
+    column = folder / "values.npy"
+    np.save(column, np.zeros(3))
+    held = np.load(column, mmap_mode="r")
+    panel._replace_array(column, np.ones(3))
+    assert held.tolist() == [0.0, 0.0, 0.0] and np.load(column).tolist() == [1.0, 1.0, 1.0]
+    # A panel built before pivots existed has none to draw.
+    older = panel.Panel.__new__(panel.Panel)
+    older.folder = folder
+    assert len(older.pivots("price_15")) == 0 and older.pivots("price_15").dtype == panel.PIVOT
