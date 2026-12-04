@@ -1,4 +1,5 @@
 import type {
+  Band,
   Content,
   Layer,
   LegendItem,
@@ -39,6 +40,8 @@ export type PanelSettings = {
   pivots: number;
   events: boolean;
   sessions: boolean;
+  /** A condition on the inputs, such as `mom_60 > 0; rsi_15 < 40`, shaded where it held. */
+  where: string;
 };
 
 export const PANEL_DEFAULTS: PanelSettings = {
@@ -58,6 +61,7 @@ export const PANEL_DEFAULTS: PanelSettings = {
   pivots: 60,
   events: true,
   sessions: true,
+  where: "",
 };
 
 const LINE = "#338ced";
@@ -65,6 +69,7 @@ const PIVOT = "#c9a0ff";
 /** Pivots are labelled HH, HL, LH or LL when no more than this many are drawn. */
 const PIVOT_LABELS = 120;
 const GUIDE = "#3b4852";
+const MATCH = "#38bdf8";
 /** More roll markers than this in the loaded range would bury the chart. */
 const ROLL_LIMIT = 16;
 
@@ -286,22 +291,37 @@ export function buildPanelContent(input: {
         })
       : [],
   );
-  const signals = settings.columns.filter(strip).flatMap((name) => {
-    const values = data.columns[name];
-    if (!values) return [];
-    const flag = displays.get(name) === "flag";
-    return [
-      {
-        label: name,
-        color: (i: number) => {
-          const v = values[i];
-          if (v == null) return null;
-          if (flag) return v > 0 ? SERIOUS : FLAT;
-          return v > 0 ? UP : v < 0 ? DOWN : FLAT;
+  const shares = data.match;
+  type Row = { label: string; color: (i: number) => string | null };
+  const matched: Row[] = shares
+    ? [
+        {
+          label: "condition",
+          color: (i: number) => {
+            const v = shares[i];
+            return v == null ? null : v > 0 ? MATCH : FLAT;
+          },
         },
-      },
-    ];
-  });
+      ]
+    : [];
+  const signals = matched.concat(
+    settings.columns.filter(strip).flatMap((name) => {
+      const values = data.columns[name];
+      if (!values) return [];
+      const flag = displays.get(name) === "flag";
+      return [
+        {
+          label: name,
+          color: (i: number) => {
+            const v = values[i];
+            if (v == null) return null;
+            if (flag) return v > 0 ? SERIOUS : FLAT;
+            return v > 0 ? UP : v < 0 ? DOWN : FLAT;
+          },
+        },
+      ];
+    }),
+  );
   if (signals.length)
     panes.push({
       id: "signals",
@@ -361,7 +381,50 @@ export function buildPanelContent(input: {
       );
   }
   vlines.sort((a, b) => a.t - b.t);
-  return { content: { panes, vlines, snap: t, snapStep: step }, notes };
+  const bands =
+    shares && data.match_start
+      ? matchBands(t, data.match_start, step, shares)
+      : [];
+  if (shares && data.condition)
+    notes.push(
+      `Shaded where ${data.condition} held: darker where more minutes held.`,
+    );
+  return { content: { panes, vlines, bands, snap: t, snapStep: step }, notes };
+}
+
+/** Shade the buckets where a condition held, in three strengths by the share of minutes
+ * it held in, joining neighbouring buckets of the same strength. A band runs from the
+ * start of a bucket's first minute to the end of its last, so a bucket shorter than its
+ * step, or a clearing date of several segments, is shaded exactly. */
+function matchBands(
+  t: number[],
+  starts: number[],
+  step: number,
+  shares: ArrayLike<number | null>,
+): Band[] {
+  const bands: Band[] = [];
+  let current: Band | null = null;
+  let held = 0;
+  for (let i = 0; i < t.length; i++) {
+    const v = shares[i] ?? 0;
+    const level = v <= 0 ? 0 : v < 1 / 3 ? 1 : v < 2 / 3 ? 2 : 3;
+    const joined = i > 0 && starts[i] - t[i - 1] <= step * 0.5;
+    if (current && level === held && joined) {
+      current.t1 = t[i];
+      continue;
+    }
+    current = null;
+    held = level;
+    if (level)
+      bands.push(
+        (current = {
+          t0: starts[i],
+          t1: t[i],
+          color: MATCH + ["", "2a", "45", "66"][level],
+        }),
+      );
+  }
+  return bands;
 }
 
 /** Confirmed price pivots of one frame: a triangle at the extreme close, a dashed line to

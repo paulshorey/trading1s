@@ -1,0 +1,289 @@
+// Browser smoke test of find-where on the panel page. Run by
+// apps/backtest-runner/tests/test_panel_browser.py against a small fake panel:
+//   node tests/panel-find.mjs http://127.0.0.1:PORT [screenshot.png]
+// Exits 77 when no Playwright browser is installed, so the caller can skip.
+import { existsSync } from "node:fs";
+import { chromium } from "playwright-core";
+
+const [base, shot] = process.argv.slice(2);
+if (!existsSync(chromium.executablePath())) {
+  console.error(`No browser at ${chromium.executablePath()}`);
+  process.exit(77);
+}
+// Probe and launch the same browser: the full Chromium, not the headless shell.
+const browser = await chromium.launch({
+  executablePath: chromium.executablePath(),
+});
+const failures = [];
+let aborting = false; // the lost-answer check aborts one response on purpose
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  page.on("pageerror", (error) =>
+    failures.push(`page error: ${error.message}`),
+  );
+  page.on("console", (message) => {
+    if (aborting && /net::ERR_FAILED|status of 500/.test(message.text()))
+      return;
+    if (message.type() === "error") failures.push(`console: ${message.text()}`);
+  });
+  const shaded = page.waitForResponse(
+    (r) => r.url().includes("/api/panel/window") && r.url().includes("where="),
+  );
+  // Start with an outcome label chosen: shading must withhold it.
+  await page.goto(`${base}/panel/#p=ES&c=mom_60&o=fwd_60`);
+  await page.getByRole("button", { name: "Find where" }).click();
+  const sheet = page.getByRole("complementary", { name: "Find where" });
+  await sheet.getByLabel("Input of clause 1").selectOption("mom_60");
+  await sheet.getByLabel("Operator of clause 1").selectOption("<");
+  await sheet.getByLabel("Value of clause 1").fill("0");
+  await sheet.getByRole("button", { name: "Shade" }).click();
+  const shadedResponse = await shaded;
+  if (new URL(shadedResponse.url()).searchParams.get("labels"))
+    failures.push(
+      `a shaded window asked for outcomes: ${shadedResponse.url()}`,
+    );
+  const window = await shadedResponse.json();
+  if (!window.match?.some((v) => v > 0))
+    failures.push("the window came back without matched buckets");
+  if (window.condition !== "mom_60 < 0")
+    failures.push(`window condition ${window.condition}`);
+  await page
+    .getByRole("status")
+    .getByText("outcomes hidden while shading")
+    .waitFor();
+  const hash = new URLSearchParams(new URL(page.url()).hash.slice(1));
+  if (hash.get("w") !== "mom_60 < 0")
+    failures.push(`address lacks the condition: ${page.url()}`);
+
+  // Step from the start of the timeline: next, next, then back to the first.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
+  const whole = new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a");
+  const status = page.getByRole("status");
+  const step = async (name) => {
+    const before = await status.innerText();
+    await page.getByRole("button", { name }).click();
+    await page.waitForFunction(
+      (text) => document.querySelector(".status")?.innerText !== text,
+      before,
+    );
+    await status.getByText(/held 10 scheduled min/).waitFor({ timeout: 10000 });
+    await page.waitForTimeout(600); // the view animates, then the address follows
+    const stop = (await status.innerText()).match(
+      /\d{4}-\d\d-\d\d \d\d:\d\d/,
+    )?.[0];
+    return {
+      stop,
+      a: new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a"),
+    };
+  };
+  const first = await step("Next stretch");
+  const second = await step("Next stretch");
+  const back = await step("Previous stretch");
+  if (!first.stop || first.stop === second.stop || back.stop !== first.stop)
+    failures.push(`stepping: ${JSON.stringify({ first, second, back })}`);
+  if (first.a === second.a || back.a !== first.a)
+    failures.push(
+      `the view did not follow the stretches: ${first.a} ${second.a} ${back.a}`,
+    );
+
+  // A jump answered after a newer command, even while that command still animates, is
+  // dropped: the view settles on the full range.
+  const start = () =>
+    new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a");
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await gate;
+    await route.continue();
+  });
+  const answered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/find"),
+  );
+  await page.getByRole("button", { name: "Next stretch" }).click();
+  await page.waitForTimeout(200);
+  await page.keyboard.press("a");
+  release(); // answered within the 220 ms animation of the full range
+  await answered;
+  await page.waitForTimeout(800);
+  const moved = start();
+  if (moved === back.a || moved !== whole)
+    failures.push(`a late jump moved the view: ${back.a} ${whole} ${moved}`);
+
+  // The same for a Shift-drag zoom: first where it lands with no jump pending, then with
+  // a jump answered during its animation.
+  const zoomIn = async () => {
+    await page.keyboard.down("Shift");
+    await page.mouse.move(500, 450);
+    await page.mouse.down();
+    await page.mouse.move(650, 450, { steps: 5 });
+    await page.mouse.move(800, 450, { steps: 5 });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+  };
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
+  await page.unroute("**/api/panel/find*");
+  await zoomIn();
+  await page.waitForTimeout(800);
+  const zoomed = start();
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
+  let releaseZoom;
+  const zoomGate = new Promise((resolve) => (releaseZoom = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await zoomGate;
+    await route.continue();
+  });
+  const zoomAnswered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/find"),
+  );
+  await page.getByRole("button", { name: "Next stretch" }).click();
+  await page.waitForTimeout(200);
+  await zoomIn();
+  releaseZoom(); // answered within the zoom's animation
+  await zoomAnswered;
+  await page.waitForTimeout(800);
+  if (zoomed === whole || start() !== zoomed)
+    failures.push(
+      `a late jump overrode a Shift-drag zoom: ${whole} ${zoomed} ${start()}`,
+    );
+  await page.unroute("**/api/panel/find*");
+
+  // A pan that settles after a newer jump was asked for must not cancel that jump.
+  let releasePan;
+  const panGate = new Promise((resolve) => (releasePan = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await panGate;
+    await route.continue();
+  });
+  const panAnswered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/find"),
+  );
+  await page.mouse.move(700, 450);
+  await page.mouse.down();
+  await page.mouse.move(600, 450, { steps: 4 });
+  await page.mouse.up();
+  await page.keyboard.press("."); // within the pan's 140 ms settle
+  await page.waitForTimeout(400);
+  const panned = start();
+  releasePan();
+  await panAnswered;
+  await page.waitForTimeout(800);
+  if (start() === panned)
+    failures.push(`a settled pan cancelled a newer jump: ${panned}`);
+  await page.unroute("**/api/panel/find*");
+  // Back to the range the address test below expects.
+  await page.keyboard.press("a");
+  await page.waitForTimeout(600);
+
+  // The address alone restores the condition and range, without stored settings.
+  const address = page.url();
+  const fresh = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  await fresh.goto(address);
+  await fresh.getByRole("button", { name: "Where ✓" }).waitFor();
+  await fresh.getByText(/Shaded where mom_60 < 0 held/).waitFor();
+  const restored = new URLSearchParams(new URL(fresh.url()).hash.slice(1));
+  if (restored.get("w") !== "mom_60 < 0" || restored.get("a") !== moved)
+    failures.push(`the address did not restore: ${fresh.url()}`);
+  await fresh.close();
+
+  await page.keyboard.press("w");
+  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
+  const card = sheet.getByRole("region", { name: "What followed" });
+  await card
+    .getByText("What followed · 2010 to 2018")
+    .waitFor({ timeout: 20000 });
+  await card.getByText(/Look 1 in the log/).waitFor();
+  // Choosing another breakdown horizon reads the same card: no new look.
+  const row2018 = () => card.getByRole("row", { name: /^2018/ }).innerText();
+  const at60 = await row2018();
+  await card.getByLabel("Breakdown horizon").selectOption("15");
+  const at15 = await row2018();
+  if (at15 === at60)
+    failures.push(`the 15-minute breakdown repeats the 60-minute one: ${at15}`);
+  if (!(await card.getByText("fwd vol").count()))
+    failures.push("the card lacks forward volatility");
+  await card.getByText(/Look 1 in the log/).waitFor();
+
+  // A check the server logs but whose answer is lost, retried from a reopened sheet,
+  // is still one look.
+  aborting = true;
+  let attempt = 0;
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    attempt += 1;
+    if (attempt === 1) {
+      await route.fetch(); // logged, then the answer is lost
+      await route.abort();
+    } else if (attempt === 2) {
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Research API failed" }),
+      });
+    } else await route.continue();
+  });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByText(/development comparison/).waitFor();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.locator(".error").waitFor({ timeout: 20000 });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("w");
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.getByText("Research API failed").waitFor({ timeout: 20000 });
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
+  await page.unroute("**/api/panel/outcomes*");
+  aborting = false;
+  await card.getByText(/Look 2 in the log/).waitFor();
+  await card.getByText(/2 looks, 1 check\./).waitFor();
+
+  // A card that arrives after the sheet closed is shown when it reopens.
+  let releaseCard;
+  const cardGate = new Promise((resolve) => (releaseCard = resolve));
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await cardGate;
+    await route.continue();
+  });
+  const cardAnswered = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/outcomes"),
+  );
+  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
+  await page.keyboard.press("Escape");
+  // On another product, the pending read still allows no second one.
+  const product = page.getByLabel("Product");
+  await product.selectOption("NQ");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur(); // keys typed into a focused select would pick a product
+  await page.keyboard.press("w");
+  if (
+    !(await sheet.getByRole("button", { name: "Show 2010–2018" }).isDisabled())
+  )
+    failures.push("a second read was allowed while one was pending");
+  await page.keyboard.press("Escape");
+  releaseCard();
+  await cardAnswered;
+  await page.unroute("**/api/panel/outcomes*");
+  await product.selectOption("ES");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur(); // keys typed into a focused select would pick a product
+  await page.keyboard.press("w");
+  await card.getByText(/Look 3 in the log/).waitFor();
+  await card.getByText(/3 looks, 1 check\./).waitFor();
+  if (shot) await page.screenshot({ path: shot });
+} catch (error) {
+  failures.push(String(error));
+} finally {
+  await browser.close();
+}
+if (failures.length) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}
+console.log("find-where browser check passed");

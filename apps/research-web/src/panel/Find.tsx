@@ -1,0 +1,451 @@
+import { useEffect, useReducer, useState } from "react";
+import { ApiError } from "@/api";
+import { Panel as Sheet } from "@/signals/panels";
+import {
+  panels,
+  type OutcomeCard,
+  type OutcomePair,
+  type PanelTimeline,
+} from "@/panel/data";
+
+const OPERATORS = [">", ">=", "<", "<=", "=", "!="] as const;
+const MAX_CLAUSES = 8;
+const CLAUSE = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*(>=|<=|!=|>|<|=)\s*(\S+)\s*$/;
+
+type Clause = { name: string; op: string; value: string };
+
+/** Clauses of a condition's text; text that does not parse gives none. */
+export function readClauses(text: string): Clause[] {
+  const clauses: Clause[] = [];
+  for (const part of text.split(";")) {
+    if (!part.trim()) continue;
+    const found = CLAUSE.exec(part);
+    if (!found) return [];
+    clauses.push({ name: found[1], op: found[2], value: found[3] });
+  }
+  return clauses;
+}
+
+/** The canonical text, as the server writes it back: `a > 1; b <= 2`. */
+export function writeClauses(clauses: Clause[]) {
+  return clauses
+    .filter((c) => c.name && c.value.trim() !== "")
+    .map((c) => `${c.name} ${c.op} ${Number(c.value)}`)
+    .join("; ");
+}
+
+export const conditionNames = (text: string) => [
+  ...new Set(readClauses(text).map((c) => c.name)),
+];
+
+const num = (v: number | null | undefined, digits = 3) =>
+  v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(digits);
+const share = (v: number | null | undefined) =>
+  v == null ? "—" : `${(v * 100).toFixed(1)}%`;
+const plusMinus = (
+  v: number | null | undefined,
+  se: number | null | undefined,
+  show: (v: number | null | undefined) => string,
+) =>
+  v == null
+    ? "—"
+    : `${show(v)} ± ${se == null ? "—" : show(se).replace("+", "")}`;
+
+function Rows({
+  rows,
+}: {
+  rows: { key: string; label: string; pair: OutcomePair }[];
+}) {
+  return (
+    <table className="grid outcome">
+      <thead>
+        <tr>
+          <th></th>
+          <th title="Decisions where it held, and their distinct dates">
+            n · dates
+          </th>
+          <th title="Mean move in the horizon's volatility units, ± a standard error from resampling whole dates">
+            mean ± se
+          </th>
+          <th title="The same for every decision where the condition was defined">
+            all
+          </th>
+          <th title="Share of the moves that were not flat that rose, ± a standard error">
+            up ± se
+          </th>
+          <th title="The same for every decision where the condition was defined">
+            all
+          </th>
+          <th title="Share of moves of less than half a tick">flat</th>
+          <th title="Round-trip cost in the same volatility units">cost</th>
+          <th title="Forward volatility: the mean log of realized volatility over the horizon to the decision's volatility scale">
+            fwd vol
+          </th>
+          <th title="The same for every decision where the condition was defined">
+            all
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ key, label, pair: { match, base } }) => (
+          <tr key={key}>
+            <th>{label}</th>
+            <td>
+              {match.rows.toLocaleString()} · {match.dates.toLocaleString()}
+            </td>
+            <td>{plusMinus(match.mean, match.mean_se, num)}</td>
+            <td>{num(base.mean)}</td>
+            <td>{plusMinus(match.up, match.up_se, share)}</td>
+            <td>{share(base.up)}</td>
+            <td>{share(match.flat)}</td>
+            <td>{num(match.cost).replace("+", "")}</td>
+            <td>{num(match.volatility)}</td>
+            <td>{num(base.volatility)}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Card({ card }: { card: OutcomeCard }) {
+  const horizons = Object.keys(card.horizons)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const skipped = Object.entries(card.skipped);
+  // Every horizon's breakdown came with the card, so choosing one is not another look.
+  const [detail, setDetail] = useState(String(card.detail));
+  const years = card.by_year[detail] ?? [];
+  const byProduct = card.by_product[detail] ?? [];
+  return (
+    <section className="outcome-card" aria-label="What followed">
+      <h3>
+        What followed · {card.years}
+        {card.span === "check" && <span className="checked"> · check</span>}
+      </h3>
+      <p className="hint">
+        <b>{card.condition}</b> held at {card.matches.toLocaleString()} of{" "}
+        {card.decisions.toLocaleString()} decisions (every {card.every}th
+        minute) on {card.dates.toLocaleString()} dates, in{" "}
+        {card.products.join(" ")}. Entry at the {card.entry.replace("_", " ")}.{" "}
+        {card.note}
+      </p>
+      {skipped.length > 0 && (
+        <p className="hint">
+          Left out:{" "}
+          {skipped
+            .map(([p, names]) => `${p} (no ${names.join(", ")})`)
+            .join("; ")}
+          .
+        </p>
+      )}
+      <Rows
+        rows={horizons.map((h) => ({
+          key: String(h),
+          label: `${h} min`,
+          pair: card.horizons[String(h)],
+        }))}
+      />
+      <div className="actions">
+        <h3>By year and product</h3>
+        <span className="spacer" />
+        <select
+          aria-label="Breakdown horizon"
+          value={detail}
+          onChange={(e) => setDetail(e.target.value)}
+        >
+          {horizons.map((h) => (
+            <option key={h} value={String(h)}>
+              {h} min
+            </option>
+          ))}
+        </select>
+      </div>
+      <Rows
+        rows={years.map(({ year, ...pair }) => ({
+          key: String(year),
+          label: String(year),
+          pair,
+        }))}
+      />
+      {byProduct.length > 1 && (
+        <Rows
+          rows={byProduct.map(({ product, ...pair }) => ({
+            key: product,
+            label: product,
+            pair,
+          }))}
+        />
+      )}
+      <p className="hint look">
+        Look {card.look.number} in the log. This condition:{" "}
+        {card.look.condition_looks} look
+        {card.look.condition_looks === 1 ? "" : "s"},{" "}
+        {card.look.condition_checks} check
+        {card.look.condition_checks === 1 ? "" : "s"}. The standard errors
+        describe one look; across many looks, some differences from all
+        decisions will appear by chance.
+      </p>
+    </section>
+  );
+}
+
+/** Outcome reads, kept above the sheet and the product's workspace, so closing the sheet
+ * or switching products loses neither a read's ID nor a card that arrives later. */
+export type Reads = {
+  /** Read IDs by request, until the card arrives: a retry after a lost answer reuses one. */
+  unanswered: Map<string, string>;
+  /** The last card delivered for each product. */
+  cards: Map<string, OutcomeCard>;
+  /** True while a read is in flight: one read at a time, so cards cannot cross. */
+  pending: boolean;
+  listeners: Set<() => void>;
+};
+
+export const newReads = (): Reads => ({
+  unanswered: new Map(),
+  cards: new Map(),
+  pending: false,
+  listeners: new Set(),
+});
+
+const changed = (reads: Reads) => reads.listeners.forEach((f) => f());
+
+function useReads(reads: Reads) {
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    reads.listeners.add(redraw);
+    return () => {
+      reads.listeners.delete(redraw);
+    };
+  }, [reads]);
+}
+
+export function FindSheet({
+  timeline,
+  product,
+  products,
+  where,
+  reads,
+  onApply,
+  onClose,
+}: {
+  /** The drawn timeline: its revision must still be the panel's when a card is read. */
+  timeline: PanelTimeline;
+  product: string;
+  products: string[];
+  where: string;
+  reads: Reads;
+  onApply(where: string): void;
+  onClose(): void;
+}) {
+  const [clauses, setClauses] = useState<Clause[]>(() => {
+    const found = readClauses(where);
+    return found.length ? found : [{ name: "mom_60", op: ">", value: "0" }];
+  });
+  const [scope, setScope] = useState<"one" | "all">("one");
+  const [entry, setEntry] = useState<"next_open" | "close">("next_open");
+  useReads(reads);
+  const busy = reads.pending;
+  const card = reads.cards.get(product);
+  const [error, setError] = useState<string>();
+  const [checking, setChecking] = useState(false);
+  const known = new Set(timeline.features.map(([name]) => name));
+  const families = new Map<string, string[]>();
+  for (const [name, , , family] of timeline.features)
+    families.set(family, [...(families.get(family) ?? []), name]);
+  const text = writeClauses(clauses);
+  const invalid = clauses.some(
+    (c) =>
+      !known.has(c.name) ||
+      !Number.isFinite(Number(c.value)) ||
+      c.value.trim() === "",
+  );
+  const edit = (i: number, patch: Partial<Clause>) =>
+    setClauses(clauses.map((c, j) => (i === j ? { ...c, ...patch } : c)));
+
+  const read = (span: "play" | "check") => {
+    if (reads.pending) return;
+    reads.pending = true;
+    changed(reads);
+    setError(undefined);
+    // The chart shades the condition the card describes.
+    if (text !== where) onApply(text);
+    const chosen = scope === "one" ? [product] : [product, ...products];
+    const request = JSON.stringify([
+      chosen,
+      text,
+      span,
+      entry,
+      timeline.revision,
+    ]);
+    // A read keeps its ID until its card arrives, so a retry after a lost answer, even
+    // from a reopened sheet, is the look the server may already have logged.
+    const { unanswered } = reads;
+    const id =
+      unanswered.get(request) ??
+      `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+    unanswered.set(request, id);
+    panels
+      .outcomes(chosen, text, span, entry, timeline.revision, id)
+      .then((next) => {
+        if (unanswered.get(request) === id) unanswered.delete(request);
+        reads.cards.set(chosen[0], next);
+        setChecking(false);
+      })
+      .catch((e: Error) => {
+        // Only a conflict, an ID already logged for another card, needs a new read. Any
+        // other failure may have followed a logged look, so the ID is kept.
+        if (
+          e instanceof ApiError &&
+          e.status === 409 &&
+          unanswered.get(request) === id
+        )
+          unanswered.delete(request);
+        setError(e.message);
+      })
+      .finally(() => {
+        reads.pending = false;
+        changed(reads);
+      });
+  };
+
+  return (
+    <Sheet title="Find where" wide onClose={onClose}>
+      <p className="hint">
+        Shade the minutes where every clause held. A minute where an input is
+        unknown is outside the condition. Step between stretches with ◀ ▶ or
+        the , and . keys.
+      </p>
+      {clauses.map((clause, i) => (
+        <div className="clause" key={i}>
+          <select
+            aria-label={`Input of clause ${i + 1}`}
+            value={clause.name}
+            onChange={(e) => edit(i, { name: e.target.value })}
+          >
+            {!known.has(clause.name) && (
+              <option value={clause.name}>{clause.name} (not in panel)</option>
+            )}
+            {[...families].map(([family, names]) => (
+              <optgroup key={family} label={family}>
+                {names.map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          <select
+            aria-label={`Operator of clause ${i + 1}`}
+            value={clause.op}
+            onChange={(e) => edit(i, { op: e.target.value })}
+          >
+            {OPERATORS.map((op) => (
+              <option key={op}>{op}</option>
+            ))}
+          </select>
+          <input
+            aria-label={`Value of clause ${i + 1}`}
+            inputMode="decimal"
+            value={clause.value}
+            onChange={(e) => edit(i, { value: e.target.value })}
+          />
+          <button
+            className="icon"
+            aria-label={`Remove clause ${i + 1}`}
+            disabled={clauses.length === 1}
+            onClick={() => setClauses(clauses.filter((_, j) => j !== i))}
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+      <div className="actions">
+        <button
+          disabled={clauses.length >= MAX_CLAUSES}
+          onClick={() =>
+            setClauses([
+              ...clauses,
+              { name: clauses.at(-1)!.name, op: ">", value: "0" },
+            ])
+          }
+        >
+          And…
+        </button>
+        <span className="spacer" />
+        <button disabled={!where} onClick={() => onApply("")}>
+          Clear
+        </button>
+        <button
+          className="primary"
+          disabled={invalid}
+          onClick={() => onApply(text)}
+        >
+          Shade
+        </button>
+      </div>
+      <p className="hint">
+        <code>{text || "—"}</code>
+      </p>
+
+      <h3>What followed</h3>
+      <p className="hint">
+        Reading outcomes is a look, and every look is logged with a running
+        count. The play years are 2010 to 2018, with any outcome that ends in
+        2019 left out.
+      </p>
+      <div className="actions">
+        <select
+          aria-label="Products"
+          value={scope}
+          onChange={(e) => setScope(e.target.value as "one" | "all")}
+        >
+          <option value="one">{product}</option>
+          <option value="all">All {products.length} products</option>
+        </select>
+        <select
+          aria-label="Entry"
+          value={entry}
+          onChange={(e) => setEntry(e.target.value as "next_open" | "close")}
+        >
+          <option value="next_open">Enter at next open</option>
+          <option value="close">Enter at the close</option>
+        </select>
+        <span className="spacer" />
+        <button disabled={invalid || busy} onClick={() => read("play")}>
+          Show 2010–2018
+        </button>
+      </div>
+      <div className="actions">
+        <span className="spacer" />
+        {!checking ? (
+          <button disabled={invalid || busy} onClick={() => setChecking(true)}>
+            Check 2019–2022…
+          </button>
+        ) : (
+          <>
+            <button onClick={() => setChecking(false)}>Cancel</button>
+            <button
+              className="warn"
+              disabled={invalid || busy}
+              onClick={() => read("check")}
+            >
+              Read 2019–2022
+            </button>
+          </>
+        )}
+      </div>
+      {checking && (
+        <p className="hint check-note">
+          Read the check years once you have settled on a condition in the play
+          years. They are logged as a check of this condition. They already
+          informed the stored screens and models, so a check is a development
+          comparison, not an independent test.
+        </p>
+      )}
+      {busy && <p className="hint">Reading…</p>}
+      {error && <p className="hint error">{error}</p>}
+      {card && <Card key={card.look.number} card={card} />}
+    </Sheet>
+  );
+}

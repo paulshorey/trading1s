@@ -24,6 +24,7 @@ import {
   type PanelTimeline,
   type PanelWindow,
 } from "@/panel/data";
+import { conditionNames, FindSheet, newReads, type Reads } from "@/panel/Find";
 import { unitName } from "@/units";
 import "@/signals/signals.css";
 import "@/panel/panel.css";
@@ -33,6 +34,7 @@ const TOOLBAR = 46;
 const PAD = 0.6;
 /** The most pivots of one frame the server sends for a loaded range; beyond it, a count. */
 const PIVOT_LIMIT = 600;
+const NO_LABELS: string[] = [];
 const RANGES: [string, number | "session" | "all"][] = [
   ["4h", 14400],
   ["1D", "session"],
@@ -63,6 +65,7 @@ function loadSettings(): PanelSettings {
       ? (list(hash.get("c")) ?? [])
       : (stored.columns ?? PANEL_DEFAULTS.columns),
     labels: hash.has("c") ? (list(hash.get("o")) ?? []) : (stored.labels ?? []),
+    where: hash.has("c") ? (hash.get("w") ?? "") : (stored.where ?? ""),
   };
 }
 
@@ -202,7 +205,9 @@ function Picker({
         <h3>Outcomes, known only afterwards</h3>
         <p className="hint">
           A label measures what happened after the decision. It scores an idea
-          and is never an input.
+          and is never an input. Labels are hidden while a condition is shaded:
+          outcomes where it held are read from What followed, which logs the
+          look.
         </p>
         {timeline.labels
           .filter(([n, d]) => match(n) || match(d))
@@ -236,12 +241,15 @@ function Workspace({
   products,
   onProduct,
   timeline,
+  reads,
   onStale,
 }: {
   product: string;
   products: string[];
   onProduct(product: string): void;
   timeline: PanelTimeline;
+  /** Outcome reads and cards, kept above the workspace. */
+  reads: Reads;
   /** The server answered from a newer panel than this timeline describes. */
   onStale(): void;
 }) {
@@ -252,12 +260,22 @@ function Workspace({
   const [range, setRange] = useState<View | null>(null);
   const [width, setWidth] = useState(1200);
   const [data, setData] = useState<PanelWindow | null>(null);
+  /** The condition the loaded buckets were shaded for. */
+  const [dataWhere, setDataWhere] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [events, setEvents] = useState<EventsData | null>(null);
   const [pivots, setPivots] = useState<PanelPivots | null>(null);
   const [viewPivots, setViewPivots] = useState<PanelPivots | null>(null);
   const [picker, setPicker] = useState(false);
+  const [finder, setFinder] = useState(false);
+  const [found, setFound] = useState<string>();
+  /** The run start the view was last moved to, and where the view's centre was then. */
+  const anchor = useRef<{ at: number; u: number } | null>(null);
+  /** Counts jumps, condition changes and moves of the view made while a jump is pending:
+   * an answer to an older one is dropped. */
+  const jumps = useRef(0);
+  const pending = useRef(false);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -281,10 +299,22 @@ function Workspace({
     () => settings.columns.filter((name) => known.columns.has(name)),
     [settings.columns, known],
   );
-  const labels = useMemo(
+  const chosenLabels = useMemo(
     () => settings.labels.filter((name) => known.labels.has(name)),
     [settings.labels, known],
   );
+  // A condition naming an input this product's panel lacks is kept, but not sent.
+  const absent = conditionNames(settings.where).filter(
+    (name) => !known.columns.has(name),
+  );
+  const where = absent.length ? "" : settings.where;
+  // Outcomes where a condition held are a look, logged only by the outcome card, so
+  // chosen labels are kept but not drawn while a condition is shaded.
+  const labels = useMemo(
+    () => (where ? NO_LABELS : chosenLabels),
+    [where, chosenLabels],
+  );
+  const labelsHidden = where !== "" && chosenLabels.length > 0;
 
   const { axis, days } = useMemo(() => {
     const spans: Span[] = [];
@@ -374,7 +404,7 @@ function Workspace({
   // Load buckets around the view. The previous range stays on screen meanwhile.
   useEffect(() => {
     if (!plan) return;
-    const key = `${product}|${plan.step}|${columns.join(",")}|${labels.join(",")}`;
+    const key = `${product}|${plan.step}|${columns.join(",")}|${labels.join(",")}|${where}`;
     const have = loaded.current;
     if (
       have?.key === key &&
@@ -399,6 +429,7 @@ function Workspace({
         columns,
         labels,
         timeline.revision,
+        where,
         controller.signal,
       )
       .then((next) => {
@@ -417,6 +448,7 @@ function Workspace({
             }
           : { key, u0, u1 };
         setData(next);
+        setDataWhere(where);
         setError(undefined);
         setLoading(false);
       })
@@ -426,7 +458,7 @@ function Workspace({
         setLoading(false);
       });
     return () => controller.abort();
-  }, [plan, product, axis, columns, labels, timeline.revision, onStale]);
+  }, [plan, product, axis, columns, labels, where, timeline.revision, onStale]);
 
   // Events follow the loaded range.
   const eventWidth = useRef(width);
@@ -554,12 +586,13 @@ function Workspace({
       c: settings.columns.join(","),
     });
     if (settings.labels.length) next.set("o", settings.labels.join(","));
+    if (settings.where) next.set("w", settings.where);
     history.replaceState(
       null,
       "",
       "#" + next.toString().replaceAll("%2C", ","),
     );
-  }, [range, product, axis, settings.columns, settings.labels]);
+  }, [range, product, axis, settings.columns, settings.labels, settings.where]);
 
   // The panel's countdowns were computed from one calendar edition. Markers from another
   // could sit where the inputs say no event was, so they are not drawn.
@@ -571,7 +604,11 @@ function Workspace({
       buildPanelContent({
         timeline,
         axis,
-        data,
+        // Shading for another condition is not drawn while the new one loads or fails.
+        data:
+          data && dataWhere !== where
+            ? { ...data, match: undefined, condition: undefined }
+            : data,
         settings: { ...settings, columns, labels, pivots: pivotFrame },
         pivots: knownPivots,
         events: shownEvents,
@@ -582,6 +619,8 @@ function Workspace({
       timeline,
       axis,
       data,
+      dataWhere,
+      where,
       settings,
       columns,
       labels,
@@ -592,9 +631,20 @@ function Workspace({
     ],
   );
 
+  // A newer navigation command cancels a pending jump at once, before its animation
+  // reports a move of the view.
+  const cancelJump = useCallback(() => {
+    if (pending.current) {
+      jumps.current++;
+      pending.current = false;
+    }
+  }, []);
   const go = useCallback(
-    (view: View, animate = true) => chart.current?.setView(view, animate),
-    [],
+    (view: View, animate = true) => {
+      cancelJump();
+      chart.current?.setView(view, animate);
+    },
+    [cancelJump],
   );
   const current = () => chart.current?.getView() ?? { u0: 0, u1: axis.total };
   const shift = (fraction: number) => {
@@ -618,15 +668,73 @@ function Workspace({
   };
   const stepDay = (by: number) =>
     go(dayView(dayAt((current().u0 + current().u1) / 2) + by));
+  // Centre the view on the first minute of the next or previous stretch of the condition.
+  const jump = (by: 1 | -1) => {
+    if (!where) {
+      setFinder(true);
+      return;
+    }
+    const ticket = ++jumps.current;
+    pending.current = true;
+    const view = current();
+    const mid = (view.u0 + view.u1) / 2;
+    const held = anchor.current;
+    const from =
+      held && Math.abs(held.u - mid) < 1
+        ? held.at
+        : Math.round(axis.toT(Math.max(0, Math.min(axis.total - 1, mid))));
+    panels
+      .find(
+        product,
+        where,
+        by > 0 ? { after: from } : { before: from },
+        timeline.revision,
+      )
+      .then((next) => {
+        if (ticket !== jumps.current) return;
+        pending.current = false;
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        if (next.at == null) {
+          setFound(`No ${by > 0 ? "later" : "earlier"} stretch of ${where}`);
+          return;
+        }
+        const u = axis.toU(next.at - 30);
+        const now = current();
+        const half = (now.u1 - now.u0) / 2;
+        anchor.current = { at: next.at, u };
+        // Scheduled minutes: a stretch can continue across a closure.
+        setFound(
+          `${format(next.at, "full")} · held ${next.length} scheduled min · ${next.runs!.toLocaleString()} stretches in all`,
+        );
+        chart.current?.setView({ u0: u - half, u1: u + half }, true);
+      })
+      .catch((e: Error) => {
+        if (ticket !== jumps.current) return;
+        pending.current = false;
+        setFound(e.message);
+      });
+  };
+  const applyWhere = (next: string) => {
+    jumps.current++;
+    pending.current = false;
+    anchor.current = null;
+    setFound(undefined);
+    change({ where: next });
+  };
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
     const target = event.target as HTMLElement;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     // Escape closes the picker from inside its search box and checkboxes too.
-    if (event.key === "Escape" && picker) {
+    if (event.key === "Escape" && (picker || finder)) {
       event.preventDefault();
       setPicker(false);
+      setFinder(false);
       return;
     }
     if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
@@ -642,8 +750,16 @@ function Workspace({
       "]": () => stepDay(1),
       f: () => preset("session"),
       a: () => preset("all"),
-      i: () => setPicker((open) => !open),
-      Escape: () => setPicker(false),
+      i: () => {
+        setFinder(false);
+        setPicker((open) => !open);
+      },
+      w: () => {
+        setPicker(false);
+        setFinder((open) => !open);
+      },
+      ",": () => jump(-1),
+      ".": () => jump(1),
     };
     const action = actions[event.key];
     if (!action) return;
@@ -668,7 +784,11 @@ function Workspace({
         weights={weights}
         formatTime={format}
         label={`${product} front contract with research panel inputs over time`}
+        onNavigate={cancelJump}
         onView={(view, settled) => {
+          // A gesture moving the view cancels a pending jump. A settled report only
+          // closes an earlier move, which must not cancel a newer jump.
+          if (!settled) cancelJump();
           followEdge(view);
           if (!settled) return;
           setRange(view);
@@ -751,9 +871,42 @@ function Workspace({
         <span className="spacer" />
         <span className="group">
           <button
+            aria-pressed={finder}
+            title="Find where a condition held  W"
+            onClick={() => {
+              setPicker(false);
+              setFinder(!finder);
+            }}
+          >
+            {settings.where ? "Where ✓" : "Find where"}
+          </button>
+          {settings.where && (
+            <>
+              <button
+                className="icon"
+                aria-label="Previous stretch"
+                title="Previous stretch where it held  ,"
+                onClick={() => jump(-1)}
+              >
+                ◀
+              </button>
+              <button
+                className="icon"
+                aria-label="Next stretch"
+                title="Next stretch where it held  ."
+                onClick={() => jump(1)}
+              >
+                ▶
+              </button>
+            </>
+          )}
+          <button
             aria-pressed={picker}
             title="Choose inputs, ladders and outcomes  I"
-            onClick={() => setPicker(!picker)}
+            onClick={() => {
+              setFinder(false);
+              setPicker(!picker);
+            }}
           >
             Inputs · {columns.length}
             {labels.length > 0 && ` · outcomes ${labels.length}`}
@@ -780,6 +933,17 @@ function Workspace({
           </span>
         )}
         {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
+        {labelsHidden && (
+          <span title="Outcomes where the condition held are read from What followed, which logs the look">
+            outcomes hidden while shading
+          </span>
+        )}
+        {absent.length > 0 && (
+          <span className="error">
+            The condition names {absent.join(", ")}, not in the {product} panel
+          </span>
+        )}
+        {found && <span>{found}</span>}
         {otherEdition && (
           <span title="Rebuild the panel to draw the current calendar">
             Events hidden: the calendar edition differs from the panel's
@@ -798,6 +962,17 @@ function Workspace({
           onClose={() => setPicker(false)}
         />
       )}
+      {finder && (
+        <FindSheet
+          timeline={timeline}
+          product={product}
+          products={products}
+          where={settings.where}
+          reads={reads}
+          onApply={applyWhere}
+          onClose={() => setFinder(false)}
+        />
+      )}
     </div>
   );
 }
@@ -810,6 +985,8 @@ function PanelExplorer() {
   // Counts panel rebuilds seen and addresses followed, so each starts from a fresh view.
   const [rebuilt, setRebuilt] = useState(0);
   const [visit, setVisit] = useState(0);
+  // Outcome reads outlive a product's workspace, so a late card is not lost.
+  const reads = useRef(newReads()).current;
   // The stale chart goes at once: the wait and any failure are shown in its place.
   const reload = useCallback(() => {
     setTimeline(undefined);
@@ -864,6 +1041,7 @@ function PanelExplorer() {
         products={products}
         onProduct={setChoice}
         timeline={timeline}
+        reads={reads}
         onStale={reload}
       />
     );
