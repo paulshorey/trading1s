@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from datetime import date
 from functools import cache
 from pathlib import Path
@@ -360,6 +361,11 @@ def main() -> None:
                 for p in args.products
             ]
             research.add_peers([b["folder"] for b in built])
+            # `latest` serves the newest manifest. A panel already published under the
+            # requested identity is returned unchanged, so mark each one now: the panels
+            # this command reports are the ones the next study and the explorer read.
+            for b in built:
+                os.utime(Path(b["folder"]) / "manifest.json")
             shown = ("product", "folder", "panel_id", "rows", "clearing_dates", "rolls")
             print(json.dumps([{k: b[k] for k in shown} for b in built], indent=2))
             return

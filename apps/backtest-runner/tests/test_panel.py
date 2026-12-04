@@ -1,10 +1,13 @@
 """The research panel: scheduled-minute frame, causal features and separate labels."""
 
+import json
+import os
+import sys
 from datetime import date
 
 import numpy as np
 import pytest
-from backtest_runner import panel
+from backtest_runner import bar_cli, panel
 from strategy_core import reference_calendar as rc
 
 MINUTE = panel.MINUTE
@@ -478,3 +481,25 @@ def test_peer_columns_change_together_with_their_recorded_source(tmp_path, monke
     assert len(names) == len(set(names)) == 3 + 6
     with pytest.raises(ValueError, match="one folder"):
         panel.add_peers([es, peered(tmp_path / "other", "NQ", 1)])
+
+
+def test_the_panel_command_leaves_the_panels_it_reports_as_the_latest(tmp_path, monkeypatch):
+    """Full, then shorter, then full again: the third command returns the full panel
+    already published, and the next study must read it, not the shorter one."""
+
+    def publish(name, at):
+        folder = tmp_path / f"ES-development-{name}"
+        folder.mkdir()
+        manifest = dict(panel_id=name, product="ES", features=[], labels=[])
+        (folder / "manifest.json").write_text(json.dumps(manifest))
+        os.utime(folder / "manifest.json", (at, at))
+        return manifest | dict(folder=str(folder), rows=0, clearing_dates=0, rolls=[])
+
+    full = publish("full", 1_000)
+    publish("short", 2_000)
+    assert panel.latest("ES", root=tmp_path).manifest["panel_id"] == "short"
+    monkeypatch.setattr(panel, "build", lambda *args: full)
+    monkeypatch.setattr(panel, "add_peers", lambda folders: None)
+    monkeypatch.setattr(sys, "argv", ["research", "panel", "ES", "--out", str(tmp_path)])
+    bar_cli.main()
+    assert panel.latest("ES", root=tmp_path).manifest["panel_id"] == "full"

@@ -63,7 +63,7 @@ A pivot is known from the end of the minute whose close confirmed it, never from
 
 #### What the pivot screen found
 
-Both screens were rerun on the rebuilt panels, ES, NQ, CL, GC, ZN and 6E together (`uv run research study screen ES NQ CL GC ZN 6E --entry next_open`, then `--entry close`). The 66 earlier inputs reproduced their stored correlations exactly and kept every pass. Of the 84 new pairs per screen, 47 passed with next-open entry and 49 with close entry. Exploration results, without fills:
+Both screens were rerun on the rebuilt panels, ES, NQ, CL, GC, ZN and 6E together (`uv run research study screen ES NQ CL GC ZN 6E --entry next_open`, then `--entry close`). The 66 earlier inputs reproduced their stored correlations exactly and kept every pass. Of the 168 new pairs per screen (21 inputs, four horizons, direction and volatility), 47 passed with next-open entry and 49 with close entry. Exploration results, without fills:
 
 - **Distance from a level points against the move.** `pivot_high_*`, `pivot_low_*` and `pivot_leg_*` pass for direction at 15 and 60 minutes on every frame, and at 5 minutes on the 15- and 60-minute frames, with rank correlations of −0.013 to −0.023 at 60 minutes. A close far above its last low tends to fall back, as for `mom_*`, `range_pos_*` and `rsi_*`.
 - **The structure states carry no direction.** `pivot_trend_60`, `pivot_trend_240`, every `rsi_pivot_trend_*`, every `pivot_agree_*` and every `pivot_breach_*` stay within ±0.01 at 60 minutes and fail. Only `pivot_trend_15` passes (−0.016 at 60 minutes), and it too points against the move. Agreement of price and RSI structure, the project's central idea, adds nothing in this form.

@@ -256,6 +256,7 @@ function Workspace({
   const [error, setError] = useState<string>();
   const [events, setEvents] = useState<EventsData | null>(null);
   const [pivots, setPivots] = useState<PanelPivots | null>(null);
+  const [viewPivots, setViewPivots] = useState<PanelPivots | null>(null);
   const [picker, setPicker] = useState(false);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
@@ -479,14 +480,47 @@ function Workspace({
       .catch(() => undefined);
     return () => controller.abort();
   }, [product, loadedStart, loadedEnd, pivotFrame, timeline.revision, onStale]);
+  // More than the limit in the loaded range, which reaches past the view on both sides:
+  // ask again for the settled view alone, so the pivots appear once the view holds few
+  // enough, even when zooming in keeps the loaded range.
+  const overflow = pivots !== null && pivots.pivots === null;
+  const viewStart =
+    overflow && plan ? Math.floor(axis.toT(plan.u0)) : undefined;
+  const viewEnd = overflow && plan ? Math.ceil(axis.toT(plan.u1)) : undefined;
+  useEffect(() => {
+    setViewPivots(null);
+    if (viewStart === undefined || viewEnd === undefined || !pivotFrame) return;
+    const controller = new AbortController();
+    panels
+      .pivots(
+        product,
+        viewStart,
+        viewEnd,
+        pivotFrame,
+        PIVOT_LIMIT,
+        timeline.revision,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setViewPivots(next);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [product, viewStart, viewEnd, pivotFrame, timeline.revision, onStale]);
+  const shownPivots = pivots?.pivots ? pivots : (viewPivots ?? pivots);
   // The chart shows what was known at its right edge: a pivot confirmed after the last
   // visible second is not drawn, though its extreme is in view. The edge follows the view
   // while it moves. Pivots arrive in order of confirmation, so the drawn ones are a prefix,
   // and the page renders again only when a confirmation crosses the edge.
   const edge = useRef(Infinity);
   const confirmations = useMemo(
-    () => pivots?.pivots?.map((pivot) => pivot[0]) ?? [],
-    [pivots],
+    () => shownPivots?.pivots?.map((pivot) => pivot[0]) ?? [],
+    [shownPivots],
   );
   // Confirmations are whole seconds, so one at or before the edge is below its floor + 1.
   const countAt = useCallback(
@@ -502,10 +536,10 @@ function Workspace({
   };
   const knownPivots = useMemo(
     () =>
-      pivots?.pivots
-        ? { ...pivots, pivots: pivots.pivots.slice(0, knownCount) }
-        : pivots,
-    [pivots, knownCount],
+      shownPivots?.pivots
+        ? { ...shownPivots, pivots: shownPivots.pivots.slice(0, knownCount) }
+        : shownPivots,
+    [shownPivots, knownCount],
   );
 
   // Keep the address shareable.

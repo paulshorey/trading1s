@@ -374,7 +374,7 @@ function pivotLayers(
   if (!frame || !pivots || pivots.frame !== frame) return [];
   if (!pivots.pivots) {
     notes.push(
-      `${frameName(frame)} pivots hidden: ${pivots.count.toLocaleString()} in the loaded range. Zoom in.`,
+      `${frameName(frame)} pivots hidden: too many to draw (${pivots.count.toLocaleString()}). Zoom in.`,
     );
     return [];
   }
