@@ -12,12 +12,14 @@ import { dayLabel, levelName, timeFormatter, ZONES } from "@/signals/format";
 import { Panel as Sheet } from "@/signals/panels";
 import {
   buildPanelContent,
+  frameName,
   PANEL_DEFAULTS,
   type PanelSettings,
 } from "@/panel/content";
 import {
   panels,
   type PanelCatalog,
+  type PanelPivots,
   type PanelTimeline,
   type PanelWindow,
 } from "@/panel/data";
@@ -28,6 +30,8 @@ import "@/panel/panel.css";
 const SETTINGS_KEY = "trading1s.panel.settings.v1";
 const TOOLBAR = 46;
 const PAD = 0.6;
+/** The most pivots of one frame the server sends for a loaded range; beyond it, a count. */
+const PIVOT_LIMIT = 600;
 const RANGES: [string, number | "session" | "all"][] = [
   ["4h", 14400],
   ["1D", "session"],
@@ -138,6 +142,20 @@ function Picker({
         </label>
       ))}
       <label className="field">
+        Price pivots
+        <select
+          value={settings.pivots}
+          onChange={(e) => change({ pivots: Number(e.target.value) })}
+        >
+          <option value={0}>None</option>
+          {timeline.pivot_frames.map((frame) => (
+            <option key={frame} value={frame}>
+              {frameName(frame)} frame
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="field">
         Time zone
         <select
           value={settings.zone}
@@ -236,6 +254,7 @@ function Workspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
   const [events, setEvents] = useState<EventsData | null>(null);
+  const [pivots, setPivots] = useState<PanelPivots | null>(null);
   const [picker, setPicker] = useState(false);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
@@ -426,6 +445,37 @@ function Workspace({
     return () => controller.abort();
   }, [product, loadedStart, loadedEnd, settings.events]);
 
+  // Pivots of the chosen frame follow the loaded range, from the timeline's panel only.
+  const pivotFrame = timeline.pivot_frames.includes(settings.pivots)
+    ? settings.pivots
+    : 0;
+  useEffect(() => {
+    setPivots(null);
+    if (loadedStart === undefined || loadedEnd === undefined || !pivotFrame)
+      return;
+    const controller = new AbortController();
+    panels
+      .pivots(
+        product,
+        loadedStart,
+        loadedEnd,
+        pivotFrame,
+        PIVOT_LIMIT,
+        timeline.revision,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setPivots(next);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [product, loadedStart, loadedEnd, pivotFrame, timeline.revision, onStale]);
+
   // Keep the address shareable.
   useEffect(() => {
     if (!range) return;
@@ -454,12 +504,24 @@ function Workspace({
         timeline,
         axis,
         data,
-        settings: { ...settings, columns, labels },
+        settings: { ...settings, columns, labels, pivots: pivotFrame },
+        pivots,
         events: shownEvents,
         inset: TOOLBAR,
         format,
       }),
-    [timeline, axis, data, settings, columns, labels, shownEvents, format],
+    [
+      timeline,
+      axis,
+      data,
+      settings,
+      columns,
+      labels,
+      pivotFrame,
+      pivots,
+      shownEvents,
+      format,
+    ],
   );
 
   const go = useCallback(

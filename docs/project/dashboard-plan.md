@@ -18,7 +18,7 @@ What the signal explorer cannot do. The panel explorer and inventory page of ste
 
 | Limit | Consequence |
 | --- | --- |
-| It reads only the engine's sealed datasets | One product-year and a few fixture dates. None of the panel's 74 to 76 inputs, six products or 12.5 years |
+| It reads only the engine's sealed datasets | One product-year and a few fixture dates. None of the panel's 95 to 97 inputs, six products or 12.5 years |
 | The column catalog holds names and units | No description, no test result and no state beside an input |
 | It draws simulator ledgers only | No model forecast and no decision of a panel rule can be seen |
 | Every chart has a time axis | No distribution, no table of outcomes by condition, by year or by product |
@@ -36,7 +36,7 @@ Each step is one PR and is useful without the next. Calculations stay in Python 
 
 ### 2. The research panel in the chart
 
-**Built**, as its own page at `/panel/` with its own routes under `/api/panel/`, leaving the signal explorer's window route alone. Two parts of the plan below are not done: a series' chart form is still picked from its unit and name, not from declared display metadata, so a flag or a sign is drawn as a line and not as a strip row; and the ladders have no pivot structure until step 6. The plan was:
+**Built**, as its own page at `/panel/` with its own routes under `/api/panel/`, leaving the signal explorer's window route alone. The server declares each input's display form, a flag or a sign is a strip row, and the ladders show the panel pivots of step 6. An event clock is still a line and not drawn beside its events. The plan was:
 
 Add the panel as a second source of the window route: ES, NQ, CL, GC, ZN and 6E from 2010 to 2022 at one minute and coarser. Columns are memory-mapped files, so a window is cheap to serve.
 
@@ -75,13 +75,13 @@ A `combine` study evaluates named combinations within one layer on identical dec
 The engine's per-second structure is published in full for GC 2021 only. Two routes extend it:
 
 - **Certified rollout** of the delivery features, one product-period at a time, under the [rollout gates](plan.md#before-expanding-to-the-full-archive). Slow by design.
-- **Exploration-grade pivots in the panel.** Close-confirmed pivots of price and RSI on minute-based frames such as 15 minutes, one hour and four hours, giving a price trend, an RSI trend, their agreement and a breach flag per frame for six products and 12.5 years. A rebuild takes about seven minutes a product. The one-hour frame steps by one minute, as the engine's slow frame does. The engine's fast and middle frames step by seconds and are not reproduced.
+- **Exploration-grade pivots in the panel.** **Built**, as described in the [research guide](research-loop.md#pivot-structure) and drawn in the panel explorer. Close-confirmed pivots of price and RSI on minute-based frames such as 15 minutes, one hour and four hours, giving a price trend, an RSI trend, their agreement and a breach flag per frame for six products and 12.5 years. A GC rebuild took 78 seconds and 4.4 GB of memory. The one-hour frame steps by one minute, as the engine's slow frame does. The engine's fast and middle frames step by seconds and are not reproduced.
 
 The second route comes first. It puts the project's central idea, pivot structure across timeframes, through the screen and the models for the first time, and the ladders of step 2 then show real structure states.
 
 ## Order
 
-Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots can be built beside them. Then step 3, then 4 and 5.
+Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed. Then step 3, then 5 and 4.
 
 ## Decisions for Paul
 

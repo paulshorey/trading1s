@@ -16,13 +16,30 @@ export type PanelTimeline = {
   bucket_limit: number;
   column_limit: number;
   sessions: PanelSession[];
-  /** Name, unit, description, family. */
-  features: [string, string, string, string][];
+  /** Name, unit, description, family and how the chart draws it. */
+  features: [string, string, string, string, Display][];
+  /** Frames in minutes whose confirmed price pivots the panel stores. */
+  pivot_frames: number[];
   /** Outcomes measured after the decision: name, description, unit. */
   labels: [string, string, string][];
   /** Clearing date and the delivery month that became the front on it. */
   rolls: [string, string][];
   ladders: { id: string; title: string; rungs: string[] }[];
+};
+
+/** A sign of -1, 0 or +1 and a 0/1 flag are strip rows; the rest are lines. */
+export type Display = "flag" | "sign" | "index" | "clock" | "share" | "line";
+
+/** Confirmed at, extreme at, side (+1 high), the extreme close, and the class: +1 higher,
+ * -1 lower, 0 equal, 2 first of its segment. */
+export type PanelPivot = [number, number, 1 | -1, number, number];
+
+export type PanelPivots = {
+  frame: number;
+  revision: string;
+  count: number;
+  /** Null when more pivots fall in the range than were asked for. */
+  pivots: PanelPivot[] | null;
 };
 
 export type PanelWindow = {
@@ -82,6 +99,19 @@ export const panels = {
           labels: labels.join(","),
           revision,
         }),
+      { signal },
+    ),
+  pivots: (
+    product: string,
+    start: number,
+    end: number,
+    frame: number,
+    limit: number,
+    revision: string,
+    signal?: AbortSignal,
+  ) =>
+    api<PanelPivots>(
+      "panel/pivots?" + query({ product, start, end, frame, limit, revision }),
       { signal },
     ),
   events: (

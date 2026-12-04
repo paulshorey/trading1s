@@ -2,7 +2,9 @@ import type {
   Content,
   Layer,
   LegendItem,
+  Marker,
   Pane,
+  Segment,
   TradingAxis,
   VLine,
 } from "@lib/research-charts";
@@ -15,8 +17,14 @@ import {
   tickDigits,
   title,
 } from "@/signals/format";
-import { DOWN, EVENT_COLORS, FLAT, UP, WARN } from "@/signals/panes";
-import type { PanelTimeline, PanelWindow } from "@/panel/data";
+import { DOWN, EVENT_COLORS, FLAT, SERIOUS, UP, WARN } from "@/signals/panes";
+import type {
+  Display,
+  PanelPivot,
+  PanelPivots,
+  PanelTimeline,
+  PanelWindow,
+} from "@/panel/data";
 import { unitName } from "@/units";
 
 export type PanelSettings = {
@@ -27,6 +35,8 @@ export type PanelSettings = {
   /** Outcomes measured after the decision. Drawn apart from the inputs. */
   labels: string[];
   ladders: Record<string, boolean>;
+  /** The frame in minutes whose confirmed price pivots are drawn on price, 0 for none. */
+  pivots: number;
   events: boolean;
   sessions: boolean;
 };
@@ -37,12 +47,23 @@ export const PANEL_DEFAULTS: PanelSettings = {
   volume: true,
   columns: ["rsi_15", "mom_60"],
   labels: [],
-  ladders: { momentum: true, rsi: true, range: false, structure: true },
+  ladders: {
+    momentum: true,
+    rsi: true,
+    range: false,
+    pivot: true,
+    rsi_pivot: true,
+    structure: true,
+  },
+  pivots: 60,
   events: true,
   sessions: true,
 };
 
 const LINE = "#338ced";
+const PIVOT = "#c9a0ff";
+/** Pivots are labelled HH, HL, LH or LL when no more than this many are drawn. */
+const PIVOT_LABELS = 120;
 const GUIDE = "#3b4852";
 /** More roll markers than this in the loaded range would bury the chart. */
 const ROLL_LIMIT = 16;
@@ -51,23 +72,27 @@ const SHORT: Record<string, string> = {
   momentum: "mom",
   rsi: "RSI",
   range: "range",
+  pivot: "pivot",
+  rsi_pivot: "RSI pivot",
   structure: "steps",
 };
 
-/** How a column is drawn, from its unit and name. */
-function form(name: string, unit: string) {
-  if (unit === "index_0_100")
+export const frameName = (minutes: number) =>
+  minutes % 60 ? `${minutes}m` : `${minutes / 60}h`;
+
+/** How an outcome or an input drawn as a line is shaped. */
+function form(unit: string, display: Display | undefined) {
+  if (display === "index" || unit === "index_0_100")
     return {
       range: [0, 100] as [number, number],
       guides: [30, 50, 70],
       show: fixed,
     };
-  if (unit === "seconds")
+  if (display === "clock" || unit === "seconds")
     return { guides: [], show: (v: number | null | undefined) => duration(v) };
-  if (name.startsWith("range_pos"))
+  if (display === "share")
     return { range: [0, 1] as [number, number], guides: [0.5], show: fixed };
-  if (name.startsWith("activity_")) return { guides: [], show: fixed };
-  if (unit === "flag")
+  if (display === "flag" || display === "sign" || unit === "flag")
     return {
       range: [0, 1] as [number, number],
       guides: [],
@@ -88,11 +113,12 @@ export function buildPanelContent(input: {
   axis: TradingAxis;
   data: PanelWindow | null;
   settings: PanelSettings;
+  pivots: PanelPivots | null;
   events: EventsData | null;
   inset: number;
   format(t: number, kind: "full" | "date"): string;
 }): { content: Content; notes: string[] } {
-  const { timeline, data, settings, events } = input;
+  const { timeline, data, settings, events, pivots } = input;
   const notes: string[] = [];
   if (!data || !data.t.length)
     return {
@@ -106,6 +132,9 @@ export function buildPanelContent(input: {
   const { t, step } = data;
   const gap = step >= 86400 ? Infinity : Math.max(step * 1.5, 90);
   const units = new Map(timeline.features.map(([name, unit]) => [name, unit]));
+  const displays = new Map(
+    timeline.features.map(([name, , , , display]) => [name, display]),
+  );
   const outcomes = new Map(
     timeline.labels.map(([name, , unit]) => [name, unit]),
   );
@@ -130,6 +159,7 @@ export function buildPanelContent(input: {
           up: UP,
           down: DOWN,
         },
+        ...pivotLayers(pivots, settings.pivots, notes),
       ],
       legend: (i) => {
         if (i === null) return [];
@@ -183,9 +213,10 @@ export function buildPanelContent(input: {
     unit: string,
     color: string,
   ) => {
-    const y = id.startsWith("out:") ? data.labels[name] : data.columns[name];
+    const outcome = id.startsWith("out:");
+    const y = outcome ? data.labels[name] : data.columns[name];
     if (!y) return;
-    const shape = form(name, unit);
+    const shape = form(unit, outcome ? undefined : displays.get(name));
     panes.push({
       id,
       title: heading,
@@ -221,8 +252,12 @@ export function buildPanelContent(input: {
             ],
     });
   };
+  // A sign or a flag reads best as a strip row beside the others; the rest are lines.
+  const strip = (name: string) =>
+    ["sign", "flag"].includes(displays.get(name) ?? "");
   for (const name of settings.columns)
-    line(`in:${name}`, name, name, units.get(name) ?? "", LINE);
+    if (!strip(name))
+      line(`in:${name}`, name, name, units.get(name) ?? "", LINE);
   // Outcomes are known only after the decision, so they wear the warning colour.
   for (const name of settings.labels)
     line(
@@ -251,6 +286,29 @@ export function buildPanelContent(input: {
         })
       : [],
   );
+  const signals = settings.columns.filter(strip).flatMap((name) => {
+    const values = data.columns[name];
+    if (!values) return [];
+    const flag = displays.get(name) === "flag";
+    return [
+      {
+        label: name,
+        color: (i: number) => {
+          const v = values[i];
+          if (v == null) return null;
+          if (flag) return v > 0 ? SERIOUS : FLAT;
+          return v > 0 ? UP : v < 0 ? DOWN : FLAT;
+        },
+      },
+    ];
+  });
+  if (signals.length)
+    panes.push({
+      id: "signals",
+      title: "Signals",
+      height: signals.length * 12 + 2,
+      layers: [{ type: "strips", t, step, rows: signals }],
+    });
   if (rows.length)
     panes.push({
       id: "ladders",
@@ -304,4 +362,62 @@ export function buildPanelContent(input: {
   }
   vlines.sort((a, b) => a.t - b.t);
   return { content: { panes, vlines, snap: t, snapStep: step }, notes };
+}
+
+/** Confirmed price pivots of one frame: a triangle at the extreme close, a dashed line to
+ * the minute whose close confirmed it, and a hollow circle there. */
+function pivotLayers(
+  pivots: PanelPivots | null,
+  frame: number,
+  notes: string[],
+): Layer[] {
+  if (!frame || !pivots || pivots.frame !== frame) return [];
+  if (!pivots.pivots) {
+    notes.push(
+      `${frameName(frame)} pivots hidden: ${pivots.count.toLocaleString()} in the loaded range. Zoom in.`,
+    );
+    return [];
+  }
+  const labelled = pivots.pivots.length <= PIVOT_LABELS;
+  const lags: Segment[] = [];
+  const confirmations: Marker[] = [];
+  const marks: Marker[] = [];
+  for (const pivot of pivots.pivots) {
+    const [confirmed, extreme, side, price] = pivot;
+    lags.push({
+      t0: extreme,
+      y0: price,
+      t1: confirmed,
+      y1: price,
+      color: PIVOT + "99",
+      dash: [2, 2],
+    });
+    confirmations.push({
+      t: confirmed,
+      y: price,
+      shape: "circle",
+      size: 2,
+      color: PIVOT,
+      hollow: true,
+    });
+    marks.push({
+      t: extreme,
+      y: price,
+      shape: side > 0 ? "down" : "up",
+      color: PIVOT,
+      size: 4.5,
+      text: labelled ? classText(pivot) : undefined,
+    });
+  }
+  return [
+    { type: "segments", items: lags },
+    { type: "markers", items: confirmations },
+    { type: "markers", items: marks },
+  ];
+}
+
+function classText([, , side, , cls]: PanelPivot) {
+  if (cls === 2) return "";
+  if (cls === 0) return side > 0 ? "EH" : "EL";
+  return (cls > 0 ? "H" : "L") + (side > 0 ? "H" : "L");
 }
