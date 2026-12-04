@@ -374,6 +374,24 @@ def test_publishing_never_moves_a_published_panel(tmp_path, monkeypatch):
     assert len(older.pivots("price_15")) == 0 and older.pivots("price_15").dtype == panel.PIVOT
 
 
+def test_peer_columns_written_in_place_by_an_older_writer_are_rewritten_once(tmp_path):
+    es, nq = peered(tmp_path, "ES", 0), peered(tmp_path, "NQ", 100)
+    # An older writer overwrote the columns in place and stopped half way: the manifest
+    # names NQ's panel, one column holds another panel's values.
+    manifest = panel.json.loads((es / "manifest.json").read_text())
+    for h in (5, 15, 60):
+        np.save(es / "features" / f"peer_nq_mom_{h}.npy", np.full(3, 100.0 + h, np.float32))
+        manifest["features"].append(dict(name=f"peer_nq_mom_{h}", unit="atr", description="x"))
+    np.save(es / "features" / "peer_nq_mom_5.npy", np.full(3, 999.0, np.float32))
+    manifest["peers"] = {"NQ": nq.name}
+    (es / "manifest.json").write_text(panel.json.dumps(manifest))
+    assert panel.add_peers([es, nq])["ES"] == [f"peer_nq_mom_{h}" for h in (5, 15, 60)]
+    fixed = panel.Panel(es)
+    for h in (5, 15, 60):
+        assert fixed.feature(f"peer_nq_mom_{h}").tolist() == [100.0 + h] * 3
+    assert panel.add_peers([es, nq])["ES"] == []
+
+
 def peered(root, product, mom):
     folder = root / f"{product}-development-{product.lower()}{int(mom)}"
     (folder / "base").mkdir(parents=True)
@@ -436,6 +454,17 @@ def test_peer_columns_change_together_with_their_recorded_source(tmp_path, monke
         panel.add_peers([es, peered(tmp_path, "NQ", 350)])
     monkeypatch.setattr(panel.os, "replace", real_replace)
     assert panel.Panel(es).manifest == after.manifest
+    assert len(list(es.glob("peers-*"))) == 3 and list(es.glob(".manifest.*"))
+    # Removing that generation fails once: the marker stays, so the next writer finishes.
+    real_rmtree = panel.shutil.rmtree
+
+    def refused(path, **options):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(panel.shutil, "rmtree", refused)
+    with pytest.raises(PermissionError):
+        panel.add_peers([es, newer])
+    monkeypatch.setattr(panel.shutil, "rmtree", real_rmtree)
     assert len(list(es.glob("peers-*"))) == 3 and list(es.glob(".manifest.*"))
     # Two complete refreshes replace every peer, twice. A reader of the first manifest
     # still reads a column it never opened: a published generation is never removed.

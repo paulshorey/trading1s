@@ -18,7 +18,7 @@ import re
 import shutil
 import uuid
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -950,9 +950,11 @@ def add_peers(folders):
 
 def _add_peers(product, folder, manifest, loaded):
     _clear_abandoned(folder, manifest)
-    # A peer whose recorded panel and columns are already in place is left alone, so a
-    # rerun or a retry rewrites only what changed and publishes nothing when nothing did.
-    have = {f["name"]: f for f in manifest["features"]}
+    # A peer whose recorded panel and generation columns are already in place is left
+    # alone, so a rerun or a retry rewrites only what changed and publishes nothing when
+    # nothing did. A column outside a generation was overwritten in place by an older
+    # writer, which may have stopped half way, so it is rewritten once.
+    paths = {f["name"]: f.get("path", "") for f in manifest["features"]}
     recorded = manifest.get("peers", {})
     changed = [
         peer
@@ -960,7 +962,10 @@ def _add_peers(product, folder, manifest, loaded):
         if peer in loaded
         and (
             recorded.get(peer) != loaded[peer][1]["panel_id"]
-            or any(f"peer_{peer.lower()}_mom_{h}" not in have for h in PEER_MINUTES)
+            or not all(
+                paths.get(f"peer_{peer.lower()}_mom_{h}", "").startswith("peers-")
+                for h in PEER_MINUTES
+            )
         )
     ]
     if not changed:
@@ -981,13 +986,19 @@ def _clear_abandoned(folder, manifest):
     one was consumed by its rename. The generation a staged manifest names was never
     published unless the current manifest reads from it."""
     for abandoned in folder.glob(".peers-*"):
-        shutil.rmtree(abandoned, ignore_errors=True)
+        _remove(abandoned)
     used = {f.get("path", "").split("/")[0] for f in manifest["features"]}
     for staged in folder.glob(".manifest.peers-*.json"):
         generation = staged.name.removeprefix(".manifest.").removesuffix(".json")
         if generation not in used:
-            shutil.rmtree(folder / generation, ignore_errors=True)
+            _remove(folder / generation)  # an error keeps the marker for the next writer
         staged.unlink(missing_ok=True)
+
+
+def _remove(path):
+    """Remove a folder; one already gone is removed. Any other error is raised."""
+    with suppress(FileNotFoundError):
+        shutil.rmtree(path)
 
 
 def _write_peers(folder, manifest, loaded, changed, generation, staging):

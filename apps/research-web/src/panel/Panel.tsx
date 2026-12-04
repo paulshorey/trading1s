@@ -346,6 +346,9 @@ function Workspace({
         : month;
     chart.current?.setView(view.u1 > view.u0 ? view : month);
     setRange(chart.current?.getView() ?? view);
+    edge.current = axis.toT(
+      Math.min(axis.total, (chart.current?.getView() ?? view).u1),
+    );
   }, [axis]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const plan = useMemo(() => {
@@ -477,15 +480,26 @@ function Workspace({
     return () => controller.abort();
   }, [product, loadedStart, loadedEnd, pivotFrame, timeline.revision, onStale]);
   // The chart shows what was known at its right edge: a pivot confirmed after the last
-  // visible minute is not drawn, though its extreme is in view. Pivots arrive in order of
-  // confirmation, so the drawn ones are a prefix that changes only when one crosses the edge.
-  const edge = range ? axis.toT(Math.min(axis.total, range.u1)) : Infinity;
-  const knownCount = pivots?.pivots
-    ? lowerBound(
-        pivots.pivots.map((pivot) => pivot[0]),
-        edge + 1,
-      )
-    : 0;
+  // visible second is not drawn, though its extreme is in view. The edge follows the view
+  // while it moves. Pivots arrive in order of confirmation, so the drawn ones are a prefix,
+  // and the page renders again only when a confirmation crosses the edge.
+  const edge = useRef(Infinity);
+  const confirmations = useMemo(
+    () => pivots?.pivots?.map((pivot) => pivot[0]) ?? [],
+    [pivots],
+  );
+  // Confirmations are whole seconds, so one at or before the edge is below its floor + 1.
+  const countAt = useCallback(
+    (at: number) => lowerBound(confirmations, Math.floor(at) + 1),
+    [confirmations],
+  );
+  const [knownCount, setKnownCount] = useState(0);
+  useEffect(() => setKnownCount(countAt(edge.current)), [countAt]);
+  const followEdge = (view: View) => {
+    edge.current = axis.toT(Math.min(axis.total, view.u1));
+    const count = countAt(edge.current);
+    if (count !== knownCount) setKnownCount(count);
+  };
   const knownPivots = useMemo(
     () =>
       pivots?.pivots
@@ -619,6 +633,7 @@ function Workspace({
         formatTime={format}
         label={`${product} front contract with research panel inputs over time`}
         onView={(view, settled) => {
+          followEdge(view);
           if (!settled) return;
           setRange(view);
           setWidth(chart.current?.plotWidth() ?? 1200);
