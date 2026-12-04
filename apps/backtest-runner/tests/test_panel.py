@@ -421,13 +421,30 @@ def test_peer_columns_change_together_with_their_recorded_source(tmp_path, monke
     assert after.feature("peer_zn_mom_60").tolist() == [260.0] * 3
     # A reader that opened the manifest before the update still reads its own columns.
     assert first.feature("peer_nq_mom_60").tolist() == [160.0] * 3
-    # A second complete refresh replaces every peer. Readers of both earlier manifests
-    # still read their own columns: a published generation is never removed.
-    panel.add_peers([es, peered(tmp_path, "NQ", 400), peered(tmp_path, "ZN", 500)])
-    assert panel.Panel(es).feature("peer_zn_mom_5").tolist() == [505.0] * 3
-    assert first.feature("peer_zn_mom_5").tolist() == [205.0] * 3
+    # A rerun with the same panels writes nothing.
+    assert panel.add_peers([es, newer, zn])["ES"] == []
+    assert len(list(es.glob("peers-*"))) == 2
+    # The publishing rename fails after the columns are in place: readers see the old
+    # manifest, and the next writer removes the unpublished generation and its manifest.
+    real_replace = panel.os.replace
+
+    def stopped(*args):
+        raise OSError("stopped")
+
+    monkeypatch.setattr(panel.os, "replace", stopped)
+    with pytest.raises(OSError):
+        panel.add_peers([es, peered(tmp_path, "NQ", 350)])
+    monkeypatch.setattr(panel.os, "replace", real_replace)
+    assert panel.Panel(es).manifest == after.manifest
+    assert len(list(es.glob("peers-*"))) == 3 and list(es.glob(".manifest.*"))
+    # Two complete refreshes replace every peer, twice. A reader of the first manifest
+    # still reads a column it never opened: a published generation is never removed.
+    for mom in (400, 600):
+        panel.add_peers([es, peered(tmp_path, "NQ", mom), peered(tmp_path, "ZN", mom + 100)])
+    assert not list(es.glob(".manifest.*")) and len(list(es.glob("peers-*"))) == 4
+    assert panel.Panel(es).feature("peer_zn_mom_5").tolist() == [705.0] * 3
+    assert first.feature("peer_zn_mom_15").tolist() == [215.0] * 3
     assert after.feature("peer_nq_mom_15").tolist() == [315.0] * 3
-    assert len(list(es.glob("peers-*"))) == 3
     names = [f["name"] for f in after.manifest["features"]]
     assert len(names) == len(set(names)) == 3 + 6
     with pytest.raises(ValueError, match="one folder"):

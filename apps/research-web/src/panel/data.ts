@@ -76,7 +76,13 @@ export const panels = {
   catalog: (signal?: AbortSignal) =>
     api<PanelCatalog>("panel/catalog", { signal }),
   timeline: (product: string, signal?: AbortSignal) =>
-    api<PanelTimeline>("panel/timeline?" + query({ product }), { signal }),
+    api<PanelTimeline>("panel/timeline?" + query({ product }), { signal }).then(
+      // An API from before stored pivots sends no frames.
+      (timeline) => ({
+        ...timeline,
+        pivot_frames: timeline.pivot_frames ?? [],
+      }),
+    ),
   window: (
     product: string,
     start: number,

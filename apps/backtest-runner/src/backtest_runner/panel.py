@@ -59,6 +59,7 @@ PEERS = {
     "ZN": ("ES", "GC"),
     "6E": ("GC", "ZN"),
 }
+PEER_MINUTES = (5, 15, 60)  # each peer's recent moves, in minutes
 NAMED_EVENTS = (
     "fomc_statement",
     "us_employment",
@@ -927,9 +928,10 @@ def add_peers(folders):
     naming those files and the panels they came from replaces the old one in one rename.
     A reader therefore sees the old peers or the new ones, never a mixture, and a failure
     before the rename leaves the panel as it was. A peer whose panel is not given keeps
-    its columns and its recorded source. A published generation is never removed, since a
-    reader that opened an older manifest may still read it; it goes with its panel's
-    folder. A generation staged by a writer that stopped is removed by the next one."""
+    its columns and its recorded source, and one whose recorded panel is unchanged is not
+    rewritten. A published generation is never removed, since a reader that opened an
+    older manifest may still read it; it goes with its panel's folder. What a writer that
+    stopped left unpublished is removed by the next one."""
     folders = [Path(folder) for folder in folders]
     if not folders:
         return {}
@@ -947,31 +949,57 @@ def add_peers(folders):
 
 
 def _add_peers(product, folder, manifest, loaded):
-    # Writers hold the publishing lock, so a staged generation found now is abandoned.
-    for abandoned in folder.glob(".peers-*"):
-        shutil.rmtree(abandoned, ignore_errors=True)
+    _clear_abandoned(folder, manifest)
+    # A peer whose recorded panel and columns are already in place is left alone, so a
+    # rerun or a retry rewrites only what changed and publishes nothing when nothing did.
+    have = {f["name"]: f for f in manifest["features"]}
+    recorded = manifest.get("peers", {})
+    changed = [
+        peer
+        for peer in PEERS.get(product, ())
+        if peer in loaded
+        and (
+            recorded.get(peer) != loaded[peer][1]["panel_id"]
+            or any(f"peer_{peer.lower()}_mom_{h}" not in have for h in PEER_MINUTES)
+        )
+    ]
+    if not changed:
+        return []
     generation = f"peers-{uuid.uuid4().hex[:12]}"
     staging = folder / f".{generation}"
     staging.mkdir()
     try:
-        return _write_peers(product, folder, manifest, loaded, generation, staging)
+        return _write_peers(folder, manifest, loaded, changed, generation, staging)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
 
-def _write_peers(product, folder, manifest, loaded, generation, staging):
+def _clear_abandoned(folder, manifest):
+    """Remove what a peer writer that stopped left behind. Writers hold the publishing
+    lock, so a staged generation is abandoned, and so is a staged manifest: a published
+    one was consumed by its rename. The generation a staged manifest names was never
+    published unless the current manifest reads from it."""
+    for abandoned in folder.glob(".peers-*"):
+        shutil.rmtree(abandoned, ignore_errors=True)
+    used = {f.get("path", "").split("/")[0] for f in manifest["features"]}
+    for staged in folder.glob(".manifest.peers-*.json"):
+        generation = staged.name.removeprefix(".manifest.").removesuffix(".json")
+        if generation not in used:
+            shutil.rmtree(folder / generation, ignore_errors=True)
+        staged.unlink(missing_ok=True)
+
+
+def _write_peers(folder, manifest, loaded, changed, generation, staging):
     ends = np.load(folder / "base/end_ns.npy")
     names, sources = [], dict(manifest.get("peers", {}))
-    for peer in PEERS.get(product, ()):
-        if peer not in loaded:
-            continue
+    for peer in changed:
         other = loaded[peer][0]
         sources[peer] = loaded[peer][1]["panel_id"]
         theirs = np.load(other / "base/end_ns.npy")
         place = np.minimum(np.searchsorted(theirs, ends), len(theirs) - 1)
         match = theirs[place] == ends
-        for h in (5, 15, 60):
+        for h in PEER_MINUTES:
             values = Panel(other).feature(f"mom_{h}")[place]
             name = f"peer_{peer.lower()}_mom_{h}"
             np.save(

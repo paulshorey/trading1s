@@ -10,6 +10,7 @@ import {
 import { levelFor, type EventsData } from "@/signals/data";
 import { dayLabel, levelName, timeFormatter, ZONES } from "@/signals/format";
 import { Panel as Sheet } from "@/signals/panels";
+import { lowerBound } from "@/signals/panes";
 import {
   buildPanelContent,
   frameName,
@@ -475,6 +476,23 @@ function Workspace({
       .catch(() => undefined);
     return () => controller.abort();
   }, [product, loadedStart, loadedEnd, pivotFrame, timeline.revision, onStale]);
+  // The chart shows what was known at its right edge: a pivot confirmed after the last
+  // visible minute is not drawn, though its extreme is in view. Pivots arrive in order of
+  // confirmation, so the drawn ones are a prefix that changes only when one crosses the edge.
+  const edge = range ? axis.toT(Math.min(axis.total, range.u1)) : Infinity;
+  const knownCount = pivots?.pivots
+    ? lowerBound(
+        pivots.pivots.map((pivot) => pivot[0]),
+        edge + 1,
+      )
+    : 0;
+  const knownPivots = useMemo(
+    () =>
+      pivots?.pivots
+        ? { ...pivots, pivots: pivots.pivots.slice(0, knownCount) }
+        : pivots,
+    [pivots, knownCount],
+  );
 
   // Keep the address shareable.
   useEffect(() => {
@@ -505,7 +523,7 @@ function Workspace({
         axis,
         data,
         settings: { ...settings, columns, labels, pivots: pivotFrame },
-        pivots,
+        pivots: knownPivots,
         events: shownEvents,
         inset: TOOLBAR,
         format,
@@ -518,7 +536,7 @@ function Workspace({
       columns,
       labels,
       pivotFrame,
-      pivots,
+      knownPivots,
       shownEvents,
       format,
     ],
