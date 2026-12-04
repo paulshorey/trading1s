@@ -38,7 +38,7 @@ Each of the three timeframes publishes these twelve, on each delivery ([definiti
 | `pivot_scale_ratio` | input | Reversal threshold at the newer confirmed side over the older: above one is expansion |
 | `high_agreement`, `low_agreement` | signal | Price class times RSI class: positive agrees, negative diverges |
 | `relative_volume` | input | Window volume over the previous session's at the same scheduled offset |
-| `volume_confirmed_direction` | signal | +1 for higher highs and lows, −1 for lower highs and lows, each only with relative volume above one; 0 when known and not confirmed; missing when a class or the volume baseline is unknown |
+| `volume_confirmed_direction` | signal | +1 for higher highs and lows, −1 for lower highs and lows, each only with relative volume above one; 0 when known and not confirmed; missing when either price pivot class or relative volume is unavailable |
 
 Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event (`EVENT.since`, `EVENT.until`), each with a flag for an approximate time. The [continuous comparison](continuous-comparison.md) reads five inputs on GC 2020 and 2022: `fast_return` and `slow_return` (the fast and slow `ret_atr`), and the middle frame's `price_trend`, `support_distance` and `rsi_change`.
 
@@ -235,6 +235,6 @@ Probabilities are not calibrated on earlier folds. No model reads an engine inpu
 ## Gaps
 
 - **No rule registry.** Rules live in four modules, each with its own list of variants (`bar_simulator.VARIANTS`, `structure_policy.VARIANTS`, `continuous_policy.Switches`, `studies.bracket_model`). There is no one place to switch a rule on or off or to combine two. The [dashboard plan](dashboard-plan.md#5-rule-registry-and-combinations) proposes one.
-- **Pivot structure is untested at scale.** The project's central idea, price and RSI pivot structure across three timeframes, exists for GC only, in full for 2021, and has only been tried as fixed five-minute rules and two small diagnostics. The panel's range inputs approximate it and do not reproduce it.
+- **Pivot structure is untested at scale.** The project's central idea, price and RSI pivot structure across three timeframes, is published in full for GC 2021 only (CL, RTY and ZN have short fixtures), and has only been tried as fixed five-minute rules and two small diagnostics. The panel's range inputs approximate it and do not reproduce it.
 - **Nothing shows a model's or a panel rule's decisions on a chart.** Study summaries hold totals by date. The explorer draws engine inputs and simulator ledgers only.
 - **Planned inputs not built:** overnight and opening ranges, and weekly momentum beyond 20 dates.

@@ -4,7 +4,7 @@ Paul asked on December 4, 2026 for a dashboard that shows every input, trend sig
 
 ## What the signal explorer already does
 
-The [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) is one full-window chart on a trading-time axis, over every sealed delivery-feature session it finds: GC 2021 in full and the short fixtures. At display buckets from one second to one trade date it draws the following. Candles and volume aggregate the whole bucket; every other series is sampled at the bucket's last decision second. A wide view hides a timeframe's pivot markers when there are too many and shows their count:
+The [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) is one full-window chart on a trading-time axis, over every sealed delivery-feature session it finds: GC 2021 in full and the short fixtures. At display buckets from one second to one trade date it draws the following. Candles and volume aggregate the whole bucket; inputs, levels and clocks are sampled at the bucket's last decision second; pivots and events keep their own times. A wide view hides a timeframe's price or RSI pivots when that series has too many and shows their count:
 
 - candles, volume, confirmed price and RSI pivots with their HH, HL, LH and LL classes, and the confirmed levels;
 - RSI for each of the three timeframes;
