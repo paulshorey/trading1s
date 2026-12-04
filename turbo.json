@@ -12,11 +12,23 @@
     },
     "dev": {
       "cache": false,
-      "persistent": true
+      "persistent": true,
+      "passThroughEnv": ["RESEARCH_WEB_PORT", "RESEARCH_API_PORT"]
     },
     "research-web#build": {
       "dependsOn": ["^build"],
       "outputs": ["dist/**"]
+    },
+    "start": {
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["RESEARCH_WEB_PORT", "RESEARCH_API_PORT"]
+    },
+    "research-web#start": {
+      "dependsOn": ["build"],
+      "cache": false,
+      "persistent": true,
+      "passThroughEnv": ["RESEARCH_WEB_PORT", "RESEARCH_API_PORT"]
     }
   }
 }

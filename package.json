@@ -6,14 +6,17 @@
     "node": ">=20"
   },
   "scripts": {
+    "dev": "turbo run dev --filter=research-web --filter=backtest-runner",
+    "start": "turbo run start --filter=research-web --filter=backtest-runner",
+    "dev:web": "turbo run dev --filter=research-web",
+    "dev:api": "turbo run dev --filter=backtest-runner",
+    "api": "uv run --no-sync research serve --port ${RESEARCH_API_PORT:-8001}",
     "build": "turbo run build",
     "test": "TRADING1S_REQUIRE_DB=1 uv run --no-sync pytest -q -n 6",
     "test:fast": "TRADING1S_REQUIRE_DB=1 uv run --no-sync pytest -q -n 4 -m 'not slow'",
     "lint": "uv run --no-sync ruff check . && uv run --no-sync ruff format --check .",
-    "dev": "turbo run dev",
     "deps:install": "pnpm install --frozen-lockfile && uv sync --frozen",
     "catalog": "uv run --no-sync research catalog",
-    "api": "uv run --no-sync research serve",
     "cloud:install": "sh scripts/cloud-install.sh",
     "cloud:start": "python3 --version",
     "audit-day": "uv run --no-sync research audit-day"

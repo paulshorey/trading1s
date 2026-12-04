@@ -7,6 +7,7 @@
   "scripts": {
     "build": "uv run --no-sync python -m compileall -q src",
     "test": "uv run --no-sync pytest tests",
-    "dev": "uv run --no-sync research serve"
+    "dev": "uv run --no-sync research serve --port ${RESEARCH_API_PORT:-8001}",
+    "start": "uv run --no-sync research serve --port ${RESEARCH_API_PORT:-8001}"
   }
 }
