@@ -7,7 +7,7 @@ the inputs. The buckets are a display of the panel and never feed a model.
 """
 
 import threading
-from datetime import date
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -103,12 +103,28 @@ def label_unit(name):
     return "atr"
 
 
+# No served minute may end after the development period's last UTC day.
+CUTOFF_NS = int(datetime.combine(DEVELOPMENT[1] + timedelta(days=1), time(), UTC).timestamp())
+CUTOFF_NS *= SECOND
+
+
+def products(root):
+    """Products with a published development panel. A builder's staging folder
+    (.partial-...) is not one."""
+    found = {
+        p.parent.name.split("-development-")[0]
+        for p in Path(root).glob("*-development-*/manifest.json")
+    }
+    return sorted(p for p in found if p.isalnum())
+
+
 def reviewable(panel):
     """Refuse a panel that is not wholly inside the development period, whatever its
     folder is called."""
     manifest = panel.manifest
     first, last = (date.fromisoformat(manifest[k]) for k in ("start", "end"))
     dates = panel.base("date")
+    ends = panel.base("end_ns")
     lower, upper = (d.year * 10000 + d.month * 100 + d.day for d in DEVELOPMENT)
     if (
         manifest["period"] != "development"
@@ -116,6 +132,8 @@ def reviewable(panel):
         or last > DEVELOPMENT[1]
         # Every stored row, in whatever order the rows are.
         or (len(dates) and not lower <= int(dates.min()) <= int(dates.max()) <= upper)
+        or (len(ends) and int(ends.max()) > CUTOFF_NS)
+        or any(date.fromisoformat(r["date"]) > DEVELOPMENT[1] for r in manifest["rolls"])
     ):
         raise ValueError("Only a development panel is open for review")
 
@@ -157,6 +175,8 @@ class Loaded:
 
     def __init__(self, panel, revision):
         reviewable(panel)
+        if not len(panel.base("end_ns")):
+            raise ValueError(f"The {panel.product} panel has no rows to draw")
         self.panel = panel
         # Changes when the panel is rebuilt or its manifest is rewritten in place.
         self.revision = revision
@@ -185,18 +205,14 @@ class PanelCharts:
         self.loaded = {}
         self.lock = threading.Lock()
 
-    def _products(self):
-        found = {}
-        for path in sorted(self.root.glob("*-development-*/manifest.json")):
-            found.setdefault(path.parent.name.split("-development-")[0], None)
-        return list(found)
-
     def catalog(self):
-        """Products with a development panel, and the latest panel of each."""
+        """Products with a development panel that has rows, and the latest panel of each."""
         result = {}
-        for product in self._products():
+        for product in products(self.root):
             panel = research.latest(product, "development", self.root)
             reviewable(panel)
+            if not len(panel.base("end_ns")):
+                continue
             manifest = panel.manifest
             result[product] = dict(
                 panel=manifest["panel_id"],

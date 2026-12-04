@@ -443,6 +443,11 @@ function Workspace({
     );
   }, [range, product, axis, settings.columns, settings.labels]);
 
+  // The panel's countdowns were computed from one calendar edition. Markers from another
+  // could sit where the inputs say no event was, so they are not drawn.
+  const otherEdition =
+    events !== null && events.edition !== timeline.calendar_edition;
+  const shownEvents = otherEdition ? null : events;
   const built = useMemo(
     () =>
       buildPanelContent({
@@ -450,11 +455,11 @@ function Workspace({
         axis,
         data,
         settings: { ...settings, columns, labels },
-        events,
+        events: shownEvents,
         inset: TOOLBAR,
         format,
       }),
-    [timeline, axis, data, settings, columns, labels, events, format],
+    [timeline, axis, data, settings, columns, labels, shownEvents, format],
   );
 
   const go = useCallback(
@@ -644,6 +649,11 @@ function Workspace({
           </span>
         )}
         {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
+        {otherEdition && (
+          <span title="Rebuild the panel to draw the current calendar">
+            Events hidden: the calendar edition differs from the panel's
+          </span>
+        )}
         {built.notes.map((note) => (
           <span key={note}>{note}</span>
         ))}

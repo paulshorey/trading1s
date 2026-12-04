@@ -15,6 +15,7 @@ from strategy_core.native_windows import FRAMES
 
 from . import panel as research
 from .panel_chart import family, label_unit, reviewable
+from .panel_chart import products as published
 
 ENGINE = {
     "rsi": ("input", "Same-phase Wilder RSI"),
@@ -249,9 +250,7 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
     """Everything there is to show: panel inputs with their screen results, labels, the
     engine's inputs and signals, the rules tried and the models."""
     root = Path(root)
-    built = {
-        p.parent.name.split("-development-")[0] for p in root.glob("*-development-*/manifest.json")
-    }
+    built = set(published(root))
     products = [p for p in order if p in built] + sorted(built - set(order))
     panels = [research.latest(p, "development", root) for p in products]
     for panel in panels:

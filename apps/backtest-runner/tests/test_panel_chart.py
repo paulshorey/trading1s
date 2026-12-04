@@ -229,6 +229,42 @@ def test_only_a_development_panel_is_served(tmp_path):
             PanelCharts(tmp_path / "rows").catalog()
     np.save(folder / "base" / "date.npy", dates)
     assert PanelCharts(tmp_path / "rows").timeline("NQ")["panel"] == "testNQ"
+    # A minute that ends after the period, under a clearing date inside it, is refused too.
+    ends = base["end_ns"]
+    np.save(folder / "base" / "end_ns.npy", np.where(middle, panel_chart.CUTOFF_NS + SECOND, ends))
+    for read in (lambda c: c.timeline("NQ"), lambda c: c.window("NQ", OPEN, OPEN + 600, 60)):
+        with pytest.raises(ValueError, match="Only a development panel"):
+            read(PanelCharts(tmp_path / "rows"))
+    np.save(folder / "base" / "end_ns.npy", ends)
+    # So is a roll dated after it.
+    path = folder / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["rolls"].append(dict(date="2023-01-03", front="2023-03", gap=1.0))
+    path.write_text(json.dumps(manifest))
+    for read in (lambda c: c.timeline("NQ"), lambda c: c.window("NQ", OPEN, OPEN + 600, 60)):
+        with pytest.raises(ValueError, match="Only a development panel"):
+            read(PanelCharts(tmp_path / "rows"))
+
+
+def test_staged_and_empty_panels_are_not_offered(tmp_path):
+    for product in ("ES", "NQ"):
+        fake_panel(tmp_path, product)
+    # A build that stopped before publishing leaves its staging folder with a manifest.
+    staged = tmp_path / ".partial-ES-development-testES"
+    (tmp_path / "ES-development-testES").rename(staged)
+    fake_panel(tmp_path, "ES")
+    assert panel_chart.products(tmp_path) == ["ES", "NQ"]
+    assert list(PanelCharts(tmp_path).catalog()) == ["ES", "NQ"]
+    assert inventory.inventory(tmp_path, tmp_path / "studies", PAIR)["products"] == ["ES", "NQ"]
+    # A published panel with no rows is left out of the catalog and refused when opened.
+    folder = tmp_path / "NQ-development-testNQ"
+    for part in ("base", "features", "labels"):
+        for column in (folder / part).glob("*.npy"):
+            np.save(column, np.load(column)[:0])
+    charts = PanelCharts(tmp_path)
+    assert list(charts.catalog()) == ["ES"]
+    with pytest.raises(ValueError, match="no rows to draw"):
+        charts.timeline("NQ")
 
 
 def test_a_window_names_the_panel_revision_it_was_read_from(tmp_path):
