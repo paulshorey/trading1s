@@ -6,6 +6,7 @@ correction here scores the same stored runs again.
 
 import hashlib
 import shlex
+from pathlib import Path
 
 import numpy as np
 from strategy_core import research_stats as stats
@@ -116,11 +117,12 @@ def _marks(found):
         years_positive=sum(v > 0 for v in found["by_year"].values()),
         positive_without_best_year=bool(found["without_best_year"] > 0),
     )
-    need = int(np.ceil(0.8 * len(runs)))  # 12 of 15
+    if len(runs) != len(OFFSETS):
+        raise ValueError(f"A fit needs one run at each of the {len(OFFSETS)} offsets")
     marks["passed"] = bool(
         marks["pooled_above_two_se"]
-        and marks["offsets_positive"] >= need
-        and marks["ledgers_positive"] >= need
+        and marks["offsets_positive"] >= 12
+        and marks["ledgers_positive"] >= 12
         and marks["years_positive"] >= 6
         and marks["positive_without_best_year"]
     )
@@ -166,9 +168,10 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
     inputs = studies._inputs(panels)
     if hashlib.sha256("\n".join(inputs).encode()).hexdigest() != INPUTS_DIGEST:
         raise ValueError("The six panels do not share the declared inputs")
-    labelled, missing = {}, []
+    labelled, missing, evidence = {}, [], []
     for label, names, options in declared_runs(inputs):
-        found = studies.stored("bracket", [by_name[n] for n in names], out, **options)
+        fit = [by_name[n] for n in names]
+        found = studies.stored("bracket", fit, out, **options)
         if found is None:
             missing.append(_command(names, options, root, out))
             continue
@@ -177,6 +180,18 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
         if found["inputs"] != inputs:
             raise ValueError(f"A stored {label} run did not use the declared inputs")
         labelled.setdefault(label, []).append(found)
+        # Name the exact summary read, so a later rerun at the same ID shows as a change.
+        study_id = studies._study_id(studies._identity("bracket", fit, options))
+        path = Path(out) / f"bracket-{study_id[:12]}" / "summary.json"
+        evidence.append(
+            dict(
+                label=label,
+                offset=options["offset"],
+                seed=options["seed"],
+                summary=path.parent.name,
+                sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+            )
+        )
     if missing:
         raise ValueError(f"{len(missing)} bracket runs are not stored yet:\n" + "\n".join(missing))
     fits = {label: _pooled(labelled[label], PRODUCT) for label in ("pooled", "alone")}
@@ -189,6 +204,7 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
         products=list(PRODUCTS),
         inputs=inputs,
         offsets=list(OFFSETS),
+        evidence=evidence,
         fits=fits,
         marks=marks,
         passed=bool(all(m["passed"] for m in marks.values())),

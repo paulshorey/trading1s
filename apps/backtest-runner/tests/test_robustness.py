@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from backtest_runner import robustness, studies
+from backtest_runner import bar_cli, robustness, studies
 
 SHARED = ["mom_240", "mom_60"]
 YEARS = range(2015, 2023)
@@ -78,6 +80,9 @@ def test_the_marks_pool_offsets_by_date_and_need_every_mark():
     assert set(found["by_year"]) == set(YEARS) and np.isnan(found["by_year"][2022])
     assert robustness._marks(found)["years_positive"] == 6 and np.isnan(found["usd_per_trade"])
     assert robustness._marks(found)["ledgers_positive"] == 0
+    # Each mark counts fifteen offsets, so a fit with fewer runs is refused.
+    with pytest.raises(ValueError, match="one run at each of the 15 offsets"):
+        robustness._marks(robustness._pooled(steady[:14], "NQ"))
 
 
 def keep(out, panels, options, summary):
@@ -154,6 +159,12 @@ def test_the_check_reads_only_the_declared_runs(tmp_path, monkeypatch):
     assert len(found["reported"]["seeds"]) == 5
     assert set(found["reported"]["other_products"]) == {"ES", "CL", "GC", "ZN", "6E"}
     json.dumps(found, default=float)
+    # The verdict names every summary it read and the digest of its bytes.
+    assert len(found["evidence"]) == 64
+    first = found["evidence"][0]
+    assert (first["label"], first["offset"], first["seed"]) == ("pooled", 0, 7)
+    read = Path(tmp_path) / first["summary"] / "summary.json"
+    assert first["sha256"] == hashlib.sha256(read.read_bytes()).hexdigest()
     # Asking again with NQ alone, or in another order, cannot stand in for the six-product fit.
     for other in ([nq], six[::-1], six[:5]):
         with pytest.raises(ValueError, match="declared products in order: ES NQ CL GC ZN 6E"):
@@ -187,3 +198,18 @@ def test_a_change_to_the_check_keeps_the_stored_runs(tmp_path, monkeypatch):
     changed.write_text("# a corrected check\n")
     assert studies._identity("robustness", six, {}, also=(changed,))["code"] != verdict["code"]
     assert studies._identity("bracket", six, dict(horizon=60)) == bracket
+
+
+@pytest.mark.parametrize(
+    ("words", "error"),
+    [
+        (["bracket", "NQ", "--offset", "-75"], "--offset from 0 to 14"),
+        (["bracket", "NQ", "--offset", "15"], "--offset from 0 to 14"),
+        (["robustness", "NQ", "--horizon", "240"], "takes no study options"),
+    ],
+)
+def test_the_cli_refuses_options_outside_the_declaration(words, error, monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["research", "study", *words])
+    with pytest.raises(SystemExit) as stopped:
+        bar_cli.main()
+    assert stopped.value.code == 1 and error in capsys.readouterr().err

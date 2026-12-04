@@ -267,9 +267,17 @@ def main() -> None:
                 )
                 if v is not None
             }
+            # Decisions are sampled every 15 scheduled minutes; a negative row would wrap
+            # around to the panel's end.
+            if args.offset is not None and not 0 <= args.offset < 15:
+                raise ValueError("Give an --offset from 0 to 14")
             if args.name == "robustness":
                 from . import robustness
 
+                if options:
+                    raise ValueError(
+                        "The robustness study takes no study options: its runs are declared"
+                    )
                 found = robustness.run(
                     args.products, args.panels or research.PANELS, args.out or studies.STUDIES
                 )
