@@ -1,0 +1,211 @@
+"""Find where a condition held on the research panel, and what followed."""
+
+import json
+
+import numpy as np
+import pytest
+from backtest_runner import bar_cli, panel_find
+from backtest_runner import panel as research
+from backtest_runner.panel_chart import PanelCharts
+from strategy_core.market import SECOND
+
+DATES = (20181227, 20181228, 20181231, 20190102, 20190103)
+MINUTES = 300  # one segment a date, from 23:00 UTC the evening before
+FIRST = 1_545_865_200  # 2018-12-26 23:00 UTC
+
+
+def outcome_panel(root, product="ES", extra=()):
+    """Five clearing dates around the split. `mom_60` alternates sign every ten minutes,
+    and each forward move is +1 after a positive `mom_60` and -1 after a negative one."""
+    ends, dates, ids = [], [], []
+    for k, day in enumerate(DATES):
+        start = FIRST + 86400 * (k + (k >= 3))  # no session on New Year's Day
+        ends += [start + 60 * (m + 1) for m in range(MINUTES)]
+        dates += [day] * MINUTES
+        ids += [k] * MINUTES
+    n = len(ends)
+    state = np.ones(n, np.int8)
+    state[5] = -1  # on the five-minute decision grid
+    sign = np.where((np.arange(n) // 10) % 2 == 0, 1.0, -1.0)
+    close = 2500 + np.cumsum(sign) * 0.25
+    base = dict(
+        end_ns=np.array(ends, np.int64) * SECOND,
+        date=np.array(dates, np.int32),
+        segment=np.array(ids, np.int32),
+        state=state,
+        open=close,
+        high=close + 0.25,
+        low=close - 0.25,
+        close=close,
+        volume=np.full(n, 10.0),
+        tick=np.full(n, 0.25),
+    )
+    features = dict(vol_ticks=np.full(n, 4.0), mom_60=sign * 1.5, rsi_15=50 + 10 * sign)
+    features |= {name: np.ones(n) for name in extra}
+    features = {k: np.where(state < 0, np.nan, v).astype(np.float32) for k, v in features.items()}
+    labels = {"next_open": np.zeros(n, np.float32)}
+    for h in research.HORIZONS:
+        labels[f"fwd_{h}"] = sign.astype(np.float32)
+        labels[f"lvol_{h}"] = np.full(n, 0.1, np.float32)
+    folder = root / f"{product}-development-test{product}"
+    for part, columns in (("base", base), ("features", features), ("labels", labels)):
+        (folder / part).mkdir(parents=True)
+        for name, values in columns.items():
+            np.save(folder / part / f"{name}.npy", values)
+    manifest = dict(
+        panel_id=f"test{product}",
+        product=product,
+        period="development",
+        start="2010-06-07",
+        end="2022-12-31",
+        calendar_edition="test",
+        rows=n,
+        features=[dict(name=k, unit="atr", description=k) for k in features],
+        labels=[dict(name=k, description=k) for k in labels],
+        rolls=[],
+    )
+    (folder / "manifest.json").write_text(json.dumps(manifest))
+    return base
+
+
+def test_find_jumps_to_the_next_and_previous_run_of_a_condition(tmp_path):
+    base = outcome_panel(tmp_path)
+    ends = (base["end_ns"] // SECOND).tolist()
+    charts = PanelCharts(tmp_path)
+    found = charts.find("ES", "mom_60 < 0", after=ends[0])
+    # The first negative stretch is minutes 10 to 19.
+    assert (found["at"], found["until"]) == (ends[10], ends[19])
+    assert found["condition"] == "mom_60 < 0" and found["runs"] == len(ends) // 20
+    assert found["defined"] == len(ends) - 1  # the unknown minute is outside
+    assert charts.find("ES", "mom_60 < 0", after=ends[10])["at"] == ends[30]
+    assert charts.find("ES", "mom_60 < 0", before=ends[30])["at"] == ends[10]
+    assert charts.find("ES", "mom_60 < 0", before=ends[10])["at"] is None
+    assert charts.find("ES", "mom_60 < 0", after=ends[-1])["at"] is None
+    assert charts.find("ES", "mom_60 < 0", after=ends[0], revision="old")["at"] is None
+    with pytest.raises(ValueError, match="outcome"):
+        charts.find("ES", "fwd_60 > 0", after=ends[0])
+    with pytest.raises(ValueError, match="no input"):
+        charts.find("ES", "peer_nq_mom_5 > 0", after=ends[0])
+    with pytest.raises(ValueError, match="after or before"):
+        charts.find("ES", "mom_60 < 0")
+
+
+def test_a_window_reports_the_share_of_each_bucket_where_the_condition_held(tmp_path):
+    base = outcome_panel(tmp_path)
+    ends = (base["end_ns"] // SECOND).tolist()
+    charts = PanelCharts(tmp_path)
+    found = charts.window("ES", ends[0] - 60, ends[59], 900, where="mom_60 > 0")
+    # Fifteen-minute buckets of alternating ten-minute stretches; the unknown minute in
+    # the first bucket is left out of its share.
+    assert found["match"] == [
+        round(9 / 14, 3),
+        round(10 / 15, 3),
+        round(5 / 15, 3),
+        round(5 / 15, 3),
+    ]
+    assert found["condition"] == "mom_60 > 0"
+    assert "match" not in charts.window("ES", ends[0] - 60, ends[59], 900)
+
+
+def test_outcomes_read_the_play_years_purged_at_the_split_and_are_logged(tmp_path):
+    outcome_panel(tmp_path / "panel")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    card = panel_find.outcomes(charts, ["ES"], "mom_60 > 0", looks=looks)
+    assert card["years"] == "2010 to 2018" and card["products"] == ["ES"]
+    rows_2018 = 3 * MINUTES // 5
+    assert card["decisions"] == rows_2018 - 1  # the unknown minute is not a decision
+    for h in research.HORIZONS:
+        match = card["horizons"][str(h)]["match"]
+        assert match["mean"] == pytest.approx(1.0) and match["up"] == pytest.approx(1.0)
+        # Rows whose horizon ends in 2019 are purged: the last h minutes of 2018.
+        purged = -(-h // 5)
+        both = card["horizons"][str(h)]["base"]
+        assert both["rows"] == rows_2018 - 1 - purged
+        assert match["cost"] == pytest.approx((2 + 5 / 12.5) / (4 * np.sqrt(h)))
+    assert [y["year"] for y in card["by_year"]] == [2018]
+    assert card["by_product"][0]["product"] == "ES"
+    assert card["look"] == dict(number=1, condition_looks=1, condition_checks=0)
+    # The check years are a separate action, counted as a check of the condition.
+    check = panel_find.outcomes(charts, ["ES"], "mom_60>0", span="check", looks=looks)
+    assert check["years"] == "2019 to 2022" and [y["year"] for y in check["by_year"]] == [2019]
+    assert check["decisions"] == 2 * MINUTES // 5
+    assert check["look"] == dict(number=2, condition_looks=2, condition_checks=1)
+    logged = [json.loads(line) for line in looks.read_text().splitlines()]
+    assert [r["span"] for r in logged] == ["play", "check"]
+    assert logged[0]["condition"] == "mom_60 > 0" and logged[0]["panels"] == {"ES": "testES"}
+    assert panel_find.outcomes(charts, ["ES"], "rsi_15 < 50", looks=looks)["look"]["number"] == 3
+
+
+def test_outcomes_skip_a_product_without_an_input_and_refuse_bad_choices(tmp_path):
+    outcome_panel(tmp_path / "panel", "ES", extra=("peer_nq_mom_5",))
+    outcome_panel(tmp_path / "panel", "NQ")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    card = panel_find.outcomes(charts, ["ES", "NQ"], "peer_nq_mom_5 > 0", looks=looks)
+    assert card["products"] == ["ES"] and card["skipped"] == {"NQ": ["peer_nq_mom_5"]}
+    both = panel_find.outcomes(charts, ["ES", "NQ"], "mom_60 > 0", looks=looks)
+    assert [p["product"] for p in both["by_product"]] == ["ES", "NQ"]
+    assert both["horizons"]["60"]["match"]["dates"] == 3  # dates shared by products
+    for kwargs, message in (
+        (dict(span="holdout"), "play years or the check years"),
+        (dict(entry="vwap"), "next_open or at the close"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            panel_find.outcomes(charts, ["ES"], "mom_60 > 0", looks=looks, **kwargs)
+    with pytest.raises(ValueError, match="No chosen product"):
+        panel_find.outcomes(charts, ["NQ"], "peer_nq_mom_5 > 0", looks=looks)
+    assert len(looks.read_text().splitlines()) == 2  # a refused card is not a look
+
+
+def test_the_routes_serve_find_on_get_and_outcomes_on_post_only(tmp_path, monkeypatch):
+    base = outcome_panel(tmp_path / "panel")
+    ends = (base["end_ns"] // SECOND).tolist()
+    charts = PanelCharts(tmp_path / "panel")
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    found = bar_cli.panel_route(
+        "find", dict(product=["ES"], where=["mom_60 < 0"], after=[str(ends[0])])
+    )
+    assert found["at"] == ends[10]
+    params = dict(products=["ES"], where=["mom_60 > 0"])
+    with pytest.raises(FileNotFoundError):
+        bar_cli.panel_route("outcomes", params)
+    with pytest.raises(FileNotFoundError):
+        bar_cli.panel_route("find", params, "POST")
+    card = bar_cli.panel_route("outcomes", params, "POST")
+    assert card["look"]["number"] == 1 and (tmp_path / "looks.jsonl").exists()
+    window = dict(
+        product=["ES"],
+        start=[str(ends[0] - 60)],
+        end=[str(ends[59])],
+        step=["900"],
+        where=["mom_60 > 0"],
+    )
+    assert len(bar_cli.panel_route("window", window)["match"]) == 4
+
+
+def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    outcome_panel(tmp_path / "panel")
+    charts = PanelCharts(tmp_path / "panel")
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/api/panel/outcomes?products=ES&where=mom_60%3E0"
+    try:
+        with pytest.raises(urllib.error.HTTPError) as refused:
+            urllib.request.urlopen(urllib.request.Request(url, method="POST"))
+        assert refused.value.code == 400
+        assert not (tmp_path / "looks.jsonl").exists()
+        sent = urllib.request.Request(
+            url, method="POST", headers={bar_cli.WRITE_HEADER: "research-web"}
+        )
+        with urllib.request.urlopen(sent) as answer:
+            assert json.load(answer)["look"]["number"] == 1
+    finally:
+        server.shutdown()
+        server.server_close()

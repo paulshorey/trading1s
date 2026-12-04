@@ -16,3 +16,46 @@
   top: 48px;
   bottom: auto;
 }
+/* Find where */
+.clause {
+  display: grid;
+  grid-template-columns: 1fr 52px 76px 24px;
+  gap: 4px;
+  margin-top: 6px;
+}
+.clause input {
+  min-width: 0;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--raised);
+  font: 12px var(--mono);
+}
+.panel-body .actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.panel-body .actions .spacer {
+  flex: 1;
+}
+.panel-body code {
+  font: 11.5px var(--mono);
+  color: #dfe7ea;
+}
+.check-note,
+.outcome-card .checked,
+button.warn {
+  color: #fbb315;
+}
+.outcome-card h3 {
+  margin-top: 12px;
+}
+.grid.outcome tr.apart td,
+.grid.outcome tr.apart th {
+  background: rgba(56, 189, 248, 0.1);
+}
+.hint.error {
+  color: #ff8f8f;
+}

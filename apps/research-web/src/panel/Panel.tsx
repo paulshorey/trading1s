@@ -24,6 +24,7 @@ import {
   type PanelTimeline,
   type PanelWindow,
 } from "@/panel/data";
+import { conditionNames, FindSheet } from "@/panel/Find";
 import { unitName } from "@/units";
 import "@/signals/signals.css";
 import "@/panel/panel.css";
@@ -63,6 +64,7 @@ function loadSettings(): PanelSettings {
       ? (list(hash.get("c")) ?? [])
       : (stored.columns ?? PANEL_DEFAULTS.columns),
     labels: hash.has("c") ? (list(hash.get("o")) ?? []) : (stored.labels ?? []),
+    where: hash.has("c") ? (hash.get("w") ?? "") : (stored.where ?? ""),
   };
 }
 
@@ -258,6 +260,10 @@ function Workspace({
   const [pivots, setPivots] = useState<PanelPivots | null>(null);
   const [viewPivots, setViewPivots] = useState<PanelPivots | null>(null);
   const [picker, setPicker] = useState(false);
+  const [finder, setFinder] = useState(false);
+  const [found, setFound] = useState<string>();
+  /** The run start the view was last moved to, and where the view's centre was then. */
+  const anchor = useRef<{ at: number; u: number } | null>(null);
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -285,6 +291,11 @@ function Workspace({
     () => settings.labels.filter((name) => known.labels.has(name)),
     [settings.labels, known],
   );
+  // A condition naming an input this product's panel lacks is kept, but not sent.
+  const absent = conditionNames(settings.where).filter(
+    (name) => !known.columns.has(name),
+  );
+  const where = absent.length ? "" : settings.where;
 
   const { axis, days } = useMemo(() => {
     const spans: Span[] = [];
@@ -374,7 +385,7 @@ function Workspace({
   // Load buckets around the view. The previous range stays on screen meanwhile.
   useEffect(() => {
     if (!plan) return;
-    const key = `${product}|${plan.step}|${columns.join(",")}|${labels.join(",")}`;
+    const key = `${product}|${plan.step}|${columns.join(",")}|${labels.join(",")}|${where}`;
     const have = loaded.current;
     if (
       have?.key === key &&
@@ -399,6 +410,7 @@ function Workspace({
         columns,
         labels,
         timeline.revision,
+        where,
         controller.signal,
       )
       .then((next) => {
@@ -426,7 +438,7 @@ function Workspace({
         setLoading(false);
       });
     return () => controller.abort();
-  }, [plan, product, axis, columns, labels, timeline.revision, onStale]);
+  }, [plan, product, axis, columns, labels, where, timeline.revision, onStale]);
 
   // Events follow the loaded range.
   const eventWidth = useRef(width);
@@ -554,12 +566,13 @@ function Workspace({
       c: settings.columns.join(","),
     });
     if (settings.labels.length) next.set("o", settings.labels.join(","));
+    if (settings.where) next.set("w", settings.where);
     history.replaceState(
       null,
       "",
       "#" + next.toString().replaceAll("%2C", ","),
     );
-  }, [range, product, axis, settings.columns, settings.labels]);
+  }, [range, product, axis, settings.columns, settings.labels, settings.where]);
 
   // The panel's countdowns were computed from one calendar edition. Markers from another
   // could sit where the inputs say no event was, so they are not drawn.
@@ -618,15 +631,62 @@ function Workspace({
   };
   const stepDay = (by: number) =>
     go(dayView(dayAt((current().u0 + current().u1) / 2) + by));
+  // Centre the view on the first minute of the next or previous stretch of the condition.
+  const jump = (by: 1 | -1) => {
+    if (!where) {
+      setFinder(true);
+      return;
+    }
+    const view = current();
+    const mid = (view.u0 + view.u1) / 2;
+    const held = anchor.current;
+    const from =
+      held && Math.abs(held.u - mid) < 1
+        ? held.at
+        : Math.round(axis.toT(Math.max(0, Math.min(axis.total - 1, mid))));
+    panels
+      .find(
+        product,
+        where,
+        by > 0 ? { after: from } : { before: from },
+        timeline.revision,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        if (next.at == null) {
+          setFound(`No ${by > 0 ? "later" : "earlier"} stretch of ${where}`);
+          return;
+        }
+        const u = axis.toU(next.at - 30);
+        const half = (view.u1 - view.u0) / 2;
+        anchor.current = { at: next.at, u };
+        const minutes = Math.round((next.until! - next.at) / 60) + 1;
+        setFound(
+          `${format(next.at, "full")} · held ${minutes} min · ${next.runs!.toLocaleString()} stretches in all`,
+        );
+        go({ u0: u - half, u1: u + half });
+      })
+      .catch((e: Error) => setFound(e.message));
+  };
+  const applyWhere = (next: string) => {
+    anchor.current = null;
+    setFound(undefined);
+    change({ where: next });
+  };
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
     const target = event.target as HTMLElement;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     // Escape closes the picker from inside its search box and checkboxes too.
-    if (event.key === "Escape" && picker) {
+    if (event.key === "Escape" && (picker || finder)) {
       event.preventDefault();
       setPicker(false);
+      setFinder(false);
       return;
     }
     if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
@@ -642,8 +702,16 @@ function Workspace({
       "]": () => stepDay(1),
       f: () => preset("session"),
       a: () => preset("all"),
-      i: () => setPicker((open) => !open),
-      Escape: () => setPicker(false),
+      i: () => {
+        setFinder(false);
+        setPicker((open) => !open);
+      },
+      w: () => {
+        setPicker(false);
+        setFinder((open) => !open);
+      },
+      ",": () => jump(-1),
+      ".": () => jump(1),
     };
     const action = actions[event.key];
     if (!action) return;
@@ -751,9 +819,42 @@ function Workspace({
         <span className="spacer" />
         <span className="group">
           <button
+            aria-pressed={finder}
+            title="Find where a condition held  W"
+            onClick={() => {
+              setPicker(false);
+              setFinder(!finder);
+            }}
+          >
+            {settings.where ? "Where ✓" : "Find where"}
+          </button>
+          {settings.where && (
+            <>
+              <button
+                className="icon"
+                aria-label="Previous stretch"
+                title="Previous stretch where it held  ,"
+                onClick={() => jump(-1)}
+              >
+                ◀
+              </button>
+              <button
+                className="icon"
+                aria-label="Next stretch"
+                title="Next stretch where it held  ."
+                onClick={() => jump(1)}
+              >
+                ▶
+              </button>
+            </>
+          )}
+          <button
             aria-pressed={picker}
             title="Choose inputs, ladders and outcomes  I"
-            onClick={() => setPicker(!picker)}
+            onClick={() => {
+              setFinder(false);
+              setPicker(!picker);
+            }}
           >
             Inputs · {columns.length}
             {labels.length > 0 && ` · outcomes ${labels.length}`}
@@ -780,6 +881,12 @@ function Workspace({
           </span>
         )}
         {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
+        {absent.length > 0 && (
+          <span className="error">
+            The condition names {absent.join(", ")}, not in the {product} panel
+          </span>
+        )}
+        {found && <span>{found}</span>}
         {otherEdition && (
           <span title="Rebuild the panel to draw the current calendar">
             Events hidden: the calendar edition differs from the panel's
@@ -796,6 +903,16 @@ function Workspace({
           settings={settings}
           change={change}
           onClose={() => setPicker(false)}
+        />
+      )}
+      {finder && (
+        <FindSheet
+          timeline={timeline}
+          product={product}
+          products={products}
+          where={settings.where}
+          onApply={applyWhere}
+          onClose={() => setFinder(false)}
         />
       )}
     </div>

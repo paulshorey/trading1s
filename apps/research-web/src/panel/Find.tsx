@@ -1,0 +1,360 @@
+import { useState } from "react";
+import { Panel as Sheet } from "@/signals/panels";
+import {
+  panels,
+  type OutcomeCard,
+  type OutcomePair,
+  type OutcomeStats,
+  type PanelTimeline,
+} from "@/panel/data";
+
+const OPERATORS = [">", ">=", "<", "<=", "=", "!="] as const;
+const MAX_CLAUSES = 8;
+const CLAUSE = /^\s*([A-Za-z][A-Za-z0-9_]*)\s*(>=|<=|!=|>|<|=)\s*(\S+)\s*$/;
+
+type Clause = { name: string; op: string; value: string };
+
+/** Clauses of a condition's text; text that does not parse gives none. */
+export function readClauses(text: string): Clause[] {
+  const clauses: Clause[] = [];
+  for (const part of text.split(";")) {
+    if (!part.trim()) continue;
+    const found = CLAUSE.exec(part);
+    if (!found) return [];
+    clauses.push({ name: found[1], op: found[2], value: found[3] });
+  }
+  return clauses;
+}
+
+/** The canonical text, as the server writes it back: `a > 1; b <= 2`. */
+export function writeClauses(clauses: Clause[]) {
+  return clauses
+    .filter((c) => c.name && c.value.trim() !== "")
+    .map((c) => `${c.name} ${c.op} ${Number(c.value)}`)
+    .join("; ");
+}
+
+export const conditionNames = (text: string) => [
+  ...new Set(readClauses(text).map((c) => c.name)),
+];
+
+const num = (v: number | null | undefined, digits = 3) =>
+  v == null ? "—" : (v > 0 ? "+" : "") + v.toFixed(digits);
+const share = (v: number | null | undefined) =>
+  v == null ? "—" : `${(v * 100).toFixed(1)}%`;
+const plusMinus = (
+  v: number | null | undefined,
+  se: number | null | undefined,
+  show: (v: number | null | undefined) => string,
+) =>
+  v == null
+    ? "—"
+    : `${show(v)} ± ${se == null ? "—" : show(se).replace("+", "")}`;
+
+/** Two standard errors from the base mean: a difference worth a second look, not a result. */
+function apart(match: OutcomeStats, base: OutcomeStats) {
+  if (match.mean == null || base.mean == null || !match.mean_se) return false;
+  return Math.abs(match.mean - base.mean) > 2 * match.mean_se;
+}
+
+function Rows({
+  rows,
+}: {
+  rows: { key: string; label: string; pair: OutcomePair }[];
+}) {
+  return (
+    <table className="grid outcome">
+      <thead>
+        <tr>
+          <th></th>
+          <th title="Decisions where it held, and their distinct dates">
+            n · dates
+          </th>
+          <th title="Mean move in the horizon's volatility units, ± a standard error from resampling whole dates">
+            mean ± se
+          </th>
+          <th title="The same for every decision where the condition was defined">
+            all
+          </th>
+          <th title="Share of the moves that were not flat that rose">up</th>
+          <th title="Share of moves that were exactly zero">flat</th>
+          <th title="Round-trip cost in the same volatility units">cost</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map(({ key, label, pair: { match, base } }) => (
+          <tr key={key} className={apart(match, base) ? "apart" : undefined}>
+            <th>{label}</th>
+            <td>
+              {match.rows.toLocaleString()} · {match.dates.toLocaleString()}
+            </td>
+            <td>{plusMinus(match.mean, match.mean_se, num)}</td>
+            <td>{num(base.mean)}</td>
+            <td>{plusMinus(match.up, match.up_se, share)}</td>
+            <td>{share(match.flat)}</td>
+            <td>{num(match.cost).replace("+", "")}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Card({ card }: { card: OutcomeCard }) {
+  const horizons = Object.keys(card.horizons)
+    .map(Number)
+    .sort((a, b) => a - b);
+  const skipped = Object.entries(card.skipped);
+  return (
+    <section className="outcome-card" aria-label="What followed">
+      <h3>
+        What followed · {card.years}
+        {card.span === "check" && <span className="checked"> · check</span>}
+      </h3>
+      <p className="hint">
+        <b>{card.condition}</b> held at {card.matches.toLocaleString()} of{" "}
+        {card.decisions.toLocaleString()} decisions (every {card.every}th
+        minute) on {card.dates.toLocaleString()} dates, in{" "}
+        {card.products.join(" ")}. Entry at the {card.entry.replace("_", " ")}.{" "}
+        {card.note}
+      </p>
+      {skipped.length > 0 && (
+        <p className="hint">
+          Left out:{" "}
+          {skipped
+            .map(([p, names]) => `${p} (no ${names.join(", ")})`)
+            .join("; ")}
+          .
+        </p>
+      )}
+      <Rows
+        rows={horizons.map((h) => ({
+          key: String(h),
+          label: `${h} min`,
+          pair: card.horizons[String(h)],
+        }))}
+      />
+      <h3>By year · {card.detail} min</h3>
+      <Rows
+        rows={card.by_year.map(({ year, ...pair }) => ({
+          key: String(year),
+          label: String(year),
+          pair,
+        }))}
+      />
+      {card.by_product.length > 1 && (
+        <>
+          <h3>By product · {card.detail} min</h3>
+          <Rows
+            rows={card.by_product.map(({ product, ...pair }) => ({
+              key: product,
+              label: product,
+              pair,
+            }))}
+          />
+        </>
+      )}
+      <p className="hint look">
+        Look {card.look.number} in the log. This condition:{" "}
+        {card.look.condition_looks} look
+        {card.look.condition_looks === 1 ? "" : "s"},{" "}
+        {card.look.condition_checks} check
+        {card.look.condition_checks === 1 ? "" : "s"}. A highlighted row is more
+        than two standard errors from all decisions; with many looks, some will
+        be by chance.
+      </p>
+    </section>
+  );
+}
+
+export function FindSheet({
+  timeline,
+  product,
+  products,
+  where,
+  onApply,
+  onClose,
+}: {
+  timeline: PanelTimeline;
+  product: string;
+  products: string[];
+  where: string;
+  onApply(where: string): void;
+  onClose(): void;
+}) {
+  const [clauses, setClauses] = useState<Clause[]>(() => {
+    const found = readClauses(where);
+    return found.length ? found : [{ name: "mom_60", op: ">", value: "0" }];
+  });
+  const [scope, setScope] = useState<"one" | "all">("one");
+  const [entry, setEntry] = useState<"next_open" | "close">("next_open");
+  const [card, setCard] = useState<OutcomeCard>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string>();
+  const [checking, setChecking] = useState(false);
+  const known = new Set(timeline.features.map(([name]) => name));
+  const families = new Map<string, string[]>();
+  for (const [name, , , family] of timeline.features)
+    families.set(family, [...(families.get(family) ?? []), name]);
+  const text = writeClauses(clauses);
+  const invalid = clauses.some(
+    (c) =>
+      !known.has(c.name) ||
+      !Number.isFinite(Number(c.value)) ||
+      c.value.trim() === "",
+  );
+  const edit = (i: number, patch: Partial<Clause>) =>
+    setClauses(clauses.map((c, j) => (i === j ? { ...c, ...patch } : c)));
+
+  const read = (span: "play" | "check") => {
+    setBusy(true);
+    setError(undefined);
+    panels
+      .outcomes(scope === "one" ? [product] : products, text, span, entry)
+      .then((next) => {
+        setCard(next);
+        setChecking(false);
+      })
+      .catch((e: Error) => setError(e.message))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <Sheet title="Find where" wide onClose={onClose}>
+      <p className="hint">
+        Shade the minutes where every clause held. A minute where an input is
+        unknown is outside the condition. Step between stretches with ◀ ▶ or
+        the , and . keys.
+      </p>
+      {clauses.map((clause, i) => (
+        <div className="clause" key={i}>
+          <select
+            aria-label={`Input of clause ${i + 1}`}
+            value={clause.name}
+            onChange={(e) => edit(i, { name: e.target.value })}
+          >
+            {!known.has(clause.name) && (
+              <option value={clause.name}>{clause.name} (not in panel)</option>
+            )}
+            {[...families].map(([family, names]) => (
+              <optgroup key={family} label={family}>
+                {names.map((name) => (
+                  <option key={name}>{name}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+          <select
+            aria-label={`Operator of clause ${i + 1}`}
+            value={clause.op}
+            onChange={(e) => edit(i, { op: e.target.value })}
+          >
+            {OPERATORS.map((op) => (
+              <option key={op}>{op}</option>
+            ))}
+          </select>
+          <input
+            aria-label={`Value of clause ${i + 1}`}
+            inputMode="decimal"
+            value={clause.value}
+            onChange={(e) => edit(i, { value: e.target.value })}
+          />
+          <button
+            className="icon"
+            aria-label={`Remove clause ${i + 1}`}
+            disabled={clauses.length === 1}
+            onClick={() => setClauses(clauses.filter((_, j) => j !== i))}
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+      <div className="actions">
+        <button
+          disabled={clauses.length >= MAX_CLAUSES}
+          onClick={() =>
+            setClauses([
+              ...clauses,
+              { name: clauses.at(-1)!.name, op: ">", value: "0" },
+            ])
+          }
+        >
+          And…
+        </button>
+        <span className="spacer" />
+        <button disabled={!where} onClick={() => onApply("")}>
+          Clear
+        </button>
+        <button
+          className="primary"
+          disabled={invalid}
+          onClick={() => onApply(text)}
+        >
+          Shade
+        </button>
+      </div>
+      <p className="hint">
+        <code>{text || "—"}</code>
+      </p>
+
+      <h3>What followed</h3>
+      <p className="hint">
+        Reading outcomes is a look, and every look is logged with a running
+        count. The play years are 2010 to 2018, with any outcome that ends in
+        2019 left out.
+      </p>
+      <div className="actions">
+        <select
+          aria-label="Products"
+          value={scope}
+          onChange={(e) => setScope(e.target.value as "one" | "all")}
+        >
+          <option value="one">{product}</option>
+          <option value="all">All {products.length} products</option>
+        </select>
+        <select
+          aria-label="Entry"
+          value={entry}
+          onChange={(e) => setEntry(e.target.value as "next_open" | "close")}
+        >
+          <option value="next_open">Enter at next open</option>
+          <option value="close">Enter at the close</option>
+        </select>
+        <span className="spacer" />
+        <button disabled={invalid || busy} onClick={() => read("play")}>
+          Show 2010–2018
+        </button>
+      </div>
+      <div className="actions">
+        <span className="spacer" />
+        {!checking ? (
+          <button disabled={invalid || busy} onClick={() => setChecking(true)}>
+            Check 2019–2022…
+          </button>
+        ) : (
+          <>
+            <button onClick={() => setChecking(false)}>Cancel</button>
+            <button
+              className="warn"
+              disabled={invalid || busy}
+              onClick={() => read("check")}
+            >
+              Read 2019–2022
+            </button>
+          </>
+        )}
+      </div>
+      {checking && (
+        <p className="hint check-note">
+          Read the check years once you have settled on a condition in the play
+          years. They are logged as a check of this condition. They already
+          informed the stored screens and models, so a check is a development
+          comparison, not an independent test.
+        </p>
+      )}
+      {busy && <p className="hint">Reading…</p>}
+      {error && <p className="hint error">{error}</p>}
+      {card && <Card card={card} />}
+    </Sheet>
+  );
+}

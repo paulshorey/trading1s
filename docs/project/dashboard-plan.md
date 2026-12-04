@@ -47,12 +47,14 @@ Add the panel as a second source of the window route: ES, NQ, CL, GC, ZN and 6E 
 
 ### 3. Find where
 
+**Built**, in the panel explorer as described in its [guide](../../apps/research-web/README.md#panel-explorer): a condition of up to eight clauses joined by "and", match shading, next and previous stretch, and an outcome card logged as a look. It conditions on panel inputs only, including the pivot signs; conditions on GC 2021 engine signals wait for the signal explorer. A browser test drives it against a fake panel. The plan was:
+
 A condition builder over inputs and signals, for example "60- and 240-minute momentum up and 15-minute RSI below 40", or on GC 2021 "fast and middle price trend up, slow down".
 
 - The chart shades every matching span and keys jump to the next and previous one.
 - A card beside it reports the matches and their distinct dates, and what followed: the mean move and the share that rose at 5, 15, 60 and 240 minutes with standard errors that resample whole dates, the forward volatility, the round-trip cost on the same scale, and the same by year and by product. These are tables and small bars in HTML, so the chart library needs no new chart type.
 - **Every look at outcomes is a trial.** The server appends each condition whose outcomes were shown to `data/research/looks.jsonl` and the card shows the running count. The route serves development dates only, as the explorer does.
-- **Playground and check years (needs Paul's decision).** By default the card reads 2010 to 2018. The years 2019 to 2022 are shown by a separate action, logged as one check of that condition, with labels purged at the split. A condition tuned by hand on the first span then has years it was not tuned on, without touching the confirmation period. Those years already informed the stored screens and models, so a check there is a development comparison, not an independent one.
+- **Playground and check years.** By default the card reads 2010 to 2018. The years 2019 to 2022 are shown by a separate action, logged as one check of that condition, with labels purged at the split. A condition tuned by hand on the first span then has years it was not tuned on, without touching the confirmation period. Those years already informed the stored screens and models, so a check there is a development comparison, not an independent one.
 
 ### 4. Rules and models on the chart
 
@@ -81,9 +83,11 @@ The second route comes first. It puts the project's central idea, pivot structur
 
 ## Order
 
-Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed. Then step 3, then 5 and 4.
+Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed, then step 3. Then 5 and 4.
 
-## Decisions for Paul
+## Decisions
 
-1. The playground and check years of step 3: 2010 to 2018 and 2019 to 2022, or another split, or none.
-2. Whether a per-second view of three timeframes on products other than GC matters now. If minute frames are enough to judge an idea, the certified rollout can wait for a candidate.
+In December 2026 Paul accepted the recommended answers to the two open questions:
+
+1. Step 3 reads 2010 to 2018 as play years and 2019 to 2022 only as a separate, logged check.
+2. Minute frames are enough to judge an idea for now, so the certified per-second rollout beyond GC waits for a candidate.

@@ -1,0 +1,190 @@
+"""What followed where a condition held: the outcome card of the panel explorer.
+
+Every card is a look at outcomes and is appended to `looks.jsonl` beside the panels, with a
+running count. By default a card reads the playground years, June 2010 to December 2018,
+with every label that reaches into 2019 purged. The check years, 2019 to 2022, are read
+only by a separate action, logged as a check of that condition. Those years already
+informed the stored screens and models, so a check is a development comparison, not an
+independent one. Nothing outside the development period is read.
+
+Decision rows are every fifth scheduled minute with a known price, as in the screen. A
+move is the label `fwd_h` from the next minute's open (or from the close), in the
+horizon's volatility units, beside the round-trip cost in the same units. These are
+exploration results without fills.
+"""
+
+import fcntl
+import json
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+from strategy_core import conditions
+
+from . import panel as research
+
+EVERY = 5
+SPLIT = 20190101  # first clearing date of the check years
+SPANS = {
+    "play": dict(years="2010 to 2018", first=0, last=SPLIT - 1),
+    "check": dict(years="2019 to 2022", first=SPLIT, last=99991231),
+}
+DETAIL = 60  # the horizon broken down by year and by product
+ENTRIES = ("next_open", "close")
+
+
+def _rows(panel):
+    state = np.asarray(panel.base("state"))
+    index = np.arange(0, len(state), EVERY)
+    return index[state[index] >= 0]
+
+
+def _read(charts, product, clauses, span, entry):
+    """One product's decision rows in the span, with the condition and the outcomes."""
+    from .studies import _entry_shift, cost_ticks
+
+    held = charts._load(product)
+    panel = held.panel
+    missing = [n for n in conditions.names(clauses) if n not in held.features]
+    if missing:
+        return None, missing, held
+    rows = _rows(panel)
+    dates = panel.base("date")  # memory-mapped: read only the rows used
+    day = dates[rows].astype(np.int64)
+    bounds = SPANS[span]
+    inside = (day >= bounds["first"]) & (day <= bounds["last"])
+    rows, day = rows[inside], day[inside]
+    match, defined, _ = charts.condition(held, conditions.text(clauses))
+    vol = panel.feature("vol_ticks")[rows].astype(np.float64)
+    cost = cost_ticks(panel)[rows]
+    found = dict(
+        day=day,
+        year=day // 10000,
+        match=match[rows],
+        defined=defined[rows],
+        horizons={},
+    )
+    last = len(dates) - 1
+    for h in research.HORIZONS:
+        move = panel.label(f"fwd_{h}")[rows].astype(np.float64)
+        move = move - _entry_shift(panel, rows, h, entry)
+        if span == "play":
+            # Purged at the split: no playground outcome ends in a check year.
+            move = np.where(dates[np.minimum(rows + h, last)] >= SPLIT, np.nan, move)
+        found["horizons"][h] = dict(
+            move=move,
+            cost=cost / (vol * np.sqrt(h)),
+            volatility=panel.label(f"lvol_{h}")[rows].astype(np.float64),
+        )
+    return found, [], held
+
+
+def outcomes(charts, products, where, span="play", entry="next_open", looks=None):
+    """The outcome card of a condition over the given products, logged as one look."""
+    if span not in SPANS:
+        raise ValueError("Choose the play years or the check years")
+    if entry not in ENTRIES:
+        raise ValueError("Choose entry at the next_open or at the close")
+    products = list(dict.fromkeys(products))
+    if not products:
+        raise ValueError("Choose at least one product")
+    clauses = conditions.parse(where)
+    text = conditions.text(clauses)
+    parts, skipped, panels = {}, {}, {}
+    for product in products:
+        found, missing, held = _read(charts, product, clauses, span, entry)
+        panels[product] = held.panel.manifest["panel_id"]
+        if found is None:
+            skipped[product] = missing
+        else:
+            parts[product] = found
+    if not parts:
+        raise ValueError("No chosen product has every input the condition names")
+
+    def joined(key, h=None):
+        if h is None:
+            return np.concatenate([part[key] for part in parts.values()])
+        return np.concatenate([part["horizons"][h][key] for part in parts.values()])
+
+    # Products share calendar dates, and a date's moves are related across products, so
+    # whole dates are resampled together.
+    day, year = joined("day"), joined("year")
+    codes = conditions.date_codes(day)
+    match, defined = joined("match"), joined("defined")
+    owner = np.concatenate([np.full(len(part["day"]), p) for p, part in parts.items()])
+
+    def card(h, mask):
+        return conditions.summary(
+            joined("move", h), joined("cost", h), joined("volatility", h), codes, mask
+        )
+
+    horizons = {
+        str(h): dict(match=card(h, match), base=card(h, defined)) for h in research.HORIZONS
+    }
+    by_year = [
+        dict(
+            year=int(y),
+            match=card(DETAIL, match & (year == y)),
+            base=card(DETAIL, defined & (year == y)),
+        )
+        for y in np.unique(year[defined])
+    ]
+    by_product = [
+        dict(
+            product=p,
+            match=card(DETAIL, match & (owner == p)),
+            base=card(DETAIL, defined & (owner == p)),
+        )
+        for p in parts
+    ]
+    record = dict(
+        at=datetime.now(UTC).isoformat(timespec="seconds"),
+        condition=text,
+        span=span,
+        entry=entry,
+        products=list(parts),
+        panels={p: panels[p] for p in parts},
+        rows=int((match & np.isfinite(joined("move", DETAIL))).sum()),
+    )
+    look = log_look(looks or Path(charts.root).parent / "looks.jsonl", record)
+    return dict(
+        condition=text,
+        span=span,
+        years=SPANS[span]["years"],
+        entry=entry,
+        every=EVERY,
+        products=list(parts),
+        skipped=skipped,
+        panels=record["panels"],
+        decisions=int(defined.sum()),
+        matches=int(match.sum()),
+        dates=len(np.unique(day[match])),
+        horizons=horizons,
+        detail=DETAIL,
+        by_year=by_year,
+        by_product=by_product,
+        look=look,
+        note="Exploration without fills. Moves and cost are in the horizon's volatility units.",
+    )
+
+
+def log_look(path, record):
+    """Append one look and return the running counts: all looks, and this condition's
+    looks and checks."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            handle.seek(0)
+            earlier = [json.loads(line) for line in handle if line.strip()]
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+            handle.flush()
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+    same = [r for r in earlier if r.get("condition") == record["condition"]]
+    return dict(
+        number=len(earlier) + 1,
+        condition_looks=len(same) + 1,
+        condition_checks=sum(r.get("span") == "check" for r in same) + (record["span"] == "check"),
+    )

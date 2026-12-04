@@ -60,6 +60,55 @@ export type PanelWindow = {
   labels: Record<string, Column>;
   /** Ladder, then rung: -1, 0 or +1 at each bucket's last minute. */
   ladders: Record<string, Record<string, Column>>;
+  /** With a condition: the share of each bucket's minutes where it is defined that it held. */
+  match?: Column;
+  condition?: string;
+};
+
+export type PanelFound = {
+  revision: string;
+  /** End of the first minute of the run found, and of its last minute. */
+  at: number | null;
+  until: number | null;
+  condition?: string;
+  runs?: number;
+  minutes?: number;
+  defined?: number;
+};
+
+/** One group of decisions: moves and cost in the horizon's volatility units. */
+export type OutcomeStats = {
+  rows: number;
+  dates: number;
+  mean?: number | null;
+  mean_se?: number | null;
+  /** Share of the moves that were not flat that rose. */
+  up?: number | null;
+  up_se?: number | null;
+  flat?: number | null;
+  cost?: number | null;
+  volatility?: number | null;
+};
+
+export type OutcomePair = { match: OutcomeStats; base: OutcomeStats };
+
+export type OutcomeCard = {
+  condition: string;
+  span: "play" | "check";
+  years: string;
+  entry: string;
+  every: number;
+  products: string[];
+  skipped: Record<string, string[]>;
+  decisions: number;
+  matches: number;
+  dates: number;
+  horizons: Record<string, OutcomePair>;
+  detail: number;
+  by_year: (OutcomePair & { year: number })[];
+  by_product: (OutcomePair & { product: string })[];
+  look: { number: number; condition_looks: number; condition_checks: number };
+  note: string;
 };
 
 export type PanelCatalog = Record<
@@ -92,6 +141,7 @@ export const panels = {
     labels: string[],
     /** The timeline's revision. A rebuilt panel answers with its own and no buckets. */
     revision: string,
+    where: string,
     signal?: AbortSignal,
   ) =>
     api<PanelWindow>(
@@ -104,8 +154,33 @@ export const panels = {
           columns: columns.join(","),
           labels: labels.join(","),
           revision,
+          ...(where ? { where } : {}),
         }),
       { signal },
+    ),
+  find: (
+    product: string,
+    where: string,
+    from: { after: number } | { before: number },
+    revision: string,
+    signal?: AbortSignal,
+  ) =>
+    api<PanelFound>(
+      "panel/find?" + query({ product, where, revision, ...from }),
+      { signal },
+    ),
+  /** Reads outcomes, so the server records it as a look. */
+  outcomes: (
+    products: string[],
+    where: string,
+    span: "play" | "check",
+    entry: "next_open" | "close",
+  ) =>
+    api<OutcomeCard>(
+      "panel/outcomes?" +
+        query({ products: products.join(","), where, span, entry }),
+      // The server records looks only from a request carrying this header.
+      { method: "POST", headers: { "X-Research-Client": "research-web" } },
     ),
   pivots: (
     product: string,
