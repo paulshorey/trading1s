@@ -12,9 +12,12 @@ const proxy = {
 // Print the chart's address once the server listens. "/" is the data catalog.
 function chartAddress(): Plugin {
   const announce = (server: { httpServer: ViteDevServer["httpServer"] }) => {
-    server.httpServer?.once("listening", () =>
-      console.log(`\n  Signal chart: http://127.0.0.1:${port}/signals/\n`),
-    );
+    const http = server.httpServer;
+    http?.once("listening", () => {
+      const address = http.address();
+      const bound = typeof address === "object" && address ? address.port : port;
+      console.log(`\n  Signal chart: http://127.0.0.1:${bound}/signals/\n`);
+    });
   };
   return {
     name: "chart-address",
