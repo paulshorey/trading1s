@@ -270,8 +270,8 @@ function Workspace({
   const [picker, setPicker] = useState(false);
   const [finder, setFinder] = useState(false);
   const [found, setFound] = useState<string>();
-  /** The run start the view was last moved to, and where the view's centre was then. */
-  const anchor = useRef<{ at: number; u: number } | null>(null);
+  /** The run start the view was last moved to, cleared on any separate navigation. */
+  const anchor = useRef<number | null>(null);
   /** Counts jumps, condition changes and moves of the view made while a jump is pending:
    * an answer to an older one is dropped. */
   const jumps = useRef(0);
@@ -632,8 +632,9 @@ function Workspace({
   );
 
   // A newer navigation command cancels a pending jump at once, before its animation
-  // reports a move of the view.
-  const cancelJump = useCallback(() => {
+  // reports a move of the view, and clears the stretch cursor.
+  const leaveJump = useCallback(() => {
+    anchor.current = null;
     if (pending.current) {
       jumps.current++;
       pending.current = false;
@@ -641,10 +642,10 @@ function Workspace({
   }, []);
   const go = useCallback(
     (view: View, animate = true) => {
-      cancelJump();
+      leaveJump();
       chart.current?.setView(view, animate);
     },
-    [cancelJump],
+    [leaveJump],
   );
   const current = () => chart.current?.getView() ?? { u0: 0, u1: axis.total };
   const shift = (fraction: number) => {
@@ -678,11 +679,9 @@ function Workspace({
     pending.current = true;
     const view = current();
     const mid = (view.u0 + view.u1) / 2;
-    const held = anchor.current;
     const from =
-      held && Math.abs(held.u - mid) < 1
-        ? held.at
-        : Math.round(axis.toT(Math.max(0, Math.min(axis.total - 1, mid))));
+      anchor.current ??
+      Math.round(axis.toT(Math.max(0, Math.min(axis.total - 1, mid))));
     panels
       .find(
         product,
@@ -705,7 +704,7 @@ function Workspace({
         const u = axis.toU(next.at - 30);
         const now = current();
         const half = (now.u1 - now.u0) / 2;
-        anchor.current = { at: next.at, u };
+        anchor.current = next.at;
         // Scheduled minutes: a stretch can continue across a closure.
         setFound(
           `${format(next.at, "full")} · held ${next.length} scheduled min · ${next.runs!.toLocaleString()} stretches in all`,
@@ -784,11 +783,12 @@ function Workspace({
         weights={weights}
         formatTime={format}
         label={`${product} front contract with research panel inputs over time`}
-        onNavigate={cancelJump}
+        onNavigate={leaveJump}
         onView={(view, settled) => {
-          // A gesture moving the view cancels a pending jump. A settled report only
-          // closes an earlier move, which must not cancel a newer jump.
-          if (!settled) cancelJump();
+          // A gesture moving the view cancels a pending jump and clears the stretch
+          // cursor. A settled report only closes an earlier move, which must not cancel
+          // a newer jump or clear its cursor.
+          if (!settled) leaveJump();
           followEdge(view);
           if (!settled) return;
           setRange(view);

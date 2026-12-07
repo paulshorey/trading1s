@@ -190,21 +190,64 @@ function Card({ card }: { card: OutcomeCard }) {
   );
 }
 
-/** Outcome reads, kept above the sheet and the product's workspace, so closing the sheet
- * or switching products loses neither a read's ID nor a card that arrives later. */
+const UNANSWERED_KEY = "trading1s.panel.unanswered.v1";
+const MAX_UNANSWERED = 32;
+
+function loadUnanswered(): Map<string, string> {
+  try {
+    const raw = sessionStorage.getItem(UNANSWERED_KEY);
+    if (!raw) return new Map();
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed))
+      return new Map(
+        parsed.filter(
+          (entry): entry is [string, string] =>
+            Array.isArray(entry) &&
+            entry.length === 2 &&
+            typeof entry[0] === "string" &&
+            typeof entry[1] === "string",
+        ),
+      );
+  } catch {
+    // Unreadable or unavailable sessionStorage starts empty.
+  }
+  return new Map();
+}
+
+function saveUnanswered(unanswered: Map<string, string>) {
+  while (unanswered.size > MAX_UNANSWERED) {
+    const oldest = unanswered.keys().next().value;
+    if (oldest === undefined) break;
+    unanswered.delete(oldest);
+  }
+  try {
+    if (unanswered.size)
+      sessionStorage.setItem(UNANSWERED_KEY, JSON.stringify([...unanswered]));
+    else sessionStorage.removeItem(UNANSWERED_KEY);
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+/** Outcome reads, kept above the sheet and the product's workspace, so closing the sheet,
+ * switching products or refreshing loses neither a read's ID nor its result or error. */
 export type Reads = {
-  /** Read IDs by request, until the card arrives: a retry after a lost answer reuses one. */
+  /** Read IDs by request, persisted in sessionStorage until the card arrives: a retry
+   * after a lost answer or refresh reuses the ID and is not logged twice. */
   unanswered: Map<string, string>;
-  /** The last card delivered for each product. */
-  cards: Map<string, OutcomeCard>;
+  /** The last card delivered for each product, bound to the revision it was read on. */
+  cards: Map<string, { revision: string; card: OutcomeCard }>;
+  /** The last read error for each product, bound to the revision it failed on. */
+  errors: Map<string, { revision: string; message: string }>;
   /** True while a read is in flight: one read at a time, so cards cannot cross. */
   pending: boolean;
   listeners: Set<() => void>;
 };
 
 export const newReads = (): Reads => ({
-  unanswered: new Map(),
+  unanswered: loadUnanswered(),
   cards: new Map(),
+  errors: new Map(),
   pending: false,
   listeners: new Set(),
 });
@@ -247,8 +290,12 @@ export function FindSheet({
   const [entry, setEntry] = useState<"next_open" | "close">("next_open");
   useReads(reads);
   const busy = reads.pending;
-  const card = reads.cards.get(product);
-  const [error, setError] = useState<string>();
+  const savedCard = reads.cards.get(product);
+  const card =
+    savedCard?.revision === timeline.revision ? savedCard.card : undefined;
+  const savedError = reads.errors.get(product);
+  const error =
+    savedError?.revision === timeline.revision ? savedError.message : undefined;
   const [checking, setChecking] = useState(false);
   const known = new Set(timeline.features.map(([name]) => name));
   const families = new Map<string, string[]>();
@@ -266,31 +313,37 @@ export function FindSheet({
 
   const read = (span: "play" | "check") => {
     if (reads.pending) return;
+    const chosen = scope === "one" ? [product] : [product, ...products];
+    const requestRevision = timeline.revision;
     reads.pending = true;
+    reads.errors.delete(chosen[0]);
     changed(reads);
-    setError(undefined);
     // The chart shades the condition the card describes.
     if (text !== where) onApply(text);
-    const chosen = scope === "one" ? [product] : [product, ...products];
     const request = JSON.stringify([
       chosen,
       text,
       span,
       entry,
-      timeline.revision,
+      requestRevision,
     ]);
     // A read keeps its ID until its card arrives, so a retry after a lost answer, even
-    // from a reopened sheet, is the look the server may already have logged.
+    // from a reopened sheet or refreshed tab, is the look the server may already have logged.
     const { unanswered } = reads;
     const id =
       unanswered.get(request) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     unanswered.set(request, id);
+    saveUnanswered(unanswered);
     panels
-      .outcomes(chosen, text, span, entry, timeline.revision, id)
+      .outcomes(chosen, text, span, entry, requestRevision, id)
       .then((next) => {
-        if (unanswered.get(request) === id) unanswered.delete(request);
-        reads.cards.set(chosen[0], next);
+        if (unanswered.get(request) === id) {
+          unanswered.delete(request);
+          saveUnanswered(unanswered);
+        }
+        reads.cards.set(chosen[0], { revision: requestRevision, card: next });
+        reads.errors.delete(chosen[0]);
         setChecking(false);
       })
       .catch((e: Error) => {
@@ -300,9 +353,14 @@ export function FindSheet({
           e instanceof ApiError &&
           e.status === 409 &&
           unanswered.get(request) === id
-        )
+        ) {
           unanswered.delete(request);
-        setError(e.message);
+          saveUnanswered(unanswered);
+        }
+        reads.errors.set(chosen[0], {
+          revision: requestRevision,
+          message: e.message,
+        });
       })
       .finally(() => {
         reads.pending = false;

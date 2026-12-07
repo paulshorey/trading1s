@@ -63,7 +63,7 @@ try {
   await page.waitForTimeout(600);
   const whole = new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a");
   const status = page.getByRole("status");
-  const step = async (name) => {
+  const step = async (name, settle = true) => {
     const before = await status.innerText();
     await page.getByRole("button", { name }).click();
     await page.waitForFunction(
@@ -71,7 +71,7 @@ try {
       before,
     );
     await status.getByText(/held 10 scheduled min/).waitFor({ timeout: 10000 });
-    await page.waitForTimeout(600); // the view animates, then the address follows
+    if (settle) await page.waitForTimeout(600); // the view animates, then the address follows
     const stop = (await status.innerText()).match(
       /\d{4}-\d\d-\d\d \d\d:\d\d/,
     )?.[0];
@@ -80,14 +80,16 @@ try {
       a: new URLSearchParams(new URL(page.url()).hash.slice(1)).get("a"),
     };
   };
-  const first = await step("Next stretch");
-  const second = await step("Next stretch");
-  const back = await step("Previous stretch");
+  // Press Next a second time while the first jump is still animating (before 220 ms):
+  // the stretch cursor must advance to the second stretch instead of repeating the first.
+  const first = await step("Next stretch", false);
+  const second = await step("Next stretch", true);
+  const back = await step("Previous stretch", true);
   if (!first.stop || first.stop === second.stop || back.stop !== first.stop)
     failures.push(`stepping: ${JSON.stringify({ first, second, back })}`);
-  if (first.a === second.a || back.a !== first.a)
+  if (second.a === back.a)
     failures.push(
-      `the view did not follow the stretches: ${first.a} ${second.a} ${back.a}`,
+      `the view did not follow the stretches: ${second.a} ${back.a}`,
     );
 
   // A jump answered after a newer command, even while that command still animates, is
@@ -211,16 +213,20 @@ try {
     failures.push("the card lacks forward volatility");
   await card.getByText(/Look 1 in the log/).waitFor();
 
-  // A check the server logs but whose answer is lost, retried from a reopened sheet,
-  // is still one look.
+  // A check the server logs but whose answer is lost survives a full page refresh via
+  // sessionStorage; a 500 that arrives after the sheet is closed and reopened still shows
+  // its error; retrying returns the original look with one check in the log.
   aborting = true;
   let attempt = 0;
+  let releaseFail;
+  const failGate = new Promise((resolve) => (releaseFail = resolve));
   await page.route("**/api/panel/outcomes*", async (route) => {
     attempt += 1;
     if (attempt === 1) {
       await route.fetch(); // logged, then the answer is lost
       await route.abort();
     } else if (attempt === 2) {
+      await failGate;
       await route.fulfill({
         status: 500,
         contentType: "application/json",
@@ -232,11 +238,18 @@ try {
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await sheet.locator(".error").waitFor({ timeout: 20000 });
-  await page.keyboard.press("Escape");
+  // Reload the tab after the lost response: sessionStorage must keep the read ID.
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  // Close and reopen Find before the 500 arrives: the reopened sheet must show the failure.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("w");
+  releaseFail();
   await sheet.getByText("Research API failed").waitFor({ timeout: 20000 });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
   await page.unroute("**/api/panel/outcomes*");
@@ -247,9 +260,12 @@ try {
   // A card that arrives after the sheet closed is shown when it reopens.
   let releaseCard;
   const cardGate = new Promise((resolve) => (releaseCard = resolve));
+  let savedCardJson;
   await page.route("**/api/panel/outcomes*", async (route) => {
     await cardGate;
-    await route.continue();
+    const response = await route.fetch();
+    savedCardJson = await response.json();
+    await route.fulfill({ response });
   });
   const cardAnswered = page.waitForResponse((r) =>
     r.url().includes("/api/panel/outcomes"),
@@ -276,6 +292,60 @@ try {
   await page.keyboard.press("w");
   await card.getByText(/Look 3 in the log/).waitFor();
   await card.getByText(/3 looks, 1 check\./).waitFor();
+
+  // A rebuilt panel must neither show a cached card from the old revision nor accept a
+  // late response started on the old revision after the timeline reloads.
+  let releaseStale;
+  const staleGate = new Promise((resolve) => (releaseStale = resolve));
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await staleGate;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ...savedCardJson,
+        look: { number: 99, condition_looks: 99, condition_checks: 1 },
+      }),
+    });
+  });
+  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
+  await page.keyboard.press("Escape");
+  let bumped = false;
+  await page.route("**/api/panel/timeline*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.revision = `${body.revision}.rebuilt`;
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  });
+  await page.route("**/api/panel/window*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    if (!bumped) {
+      bumped = true;
+      body.revision = `${body.revision}.rebuilt`;
+      body.t = [];
+      body.columns = {};
+      body.labels = {};
+      body.ladders = {};
+    } else body.revision = `${body.revision}.rebuilt`;
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  });
+  const reloaded = page.waitForResponse((r) =>
+    r.url().includes("/api/panel/timeline"),
+  );
+  await page.keyboard.press("f");
+  await reloaded;
+  await page.getByText("Research panel · one minute").waitFor();
+  await page.keyboard.press("w");
+  if (await card.count())
+    failures.push("a rebuilt panel displayed the previous revision's card");
+  releaseStale();
+  await page.waitForTimeout(300);
+  if (await card.count())
+    failures.push("a late response from the old revision populated a rebuilt panel");
+  await page.unroute("**/api/panel/outcomes*");
+  await page.unroute("**/api/panel/window*");
+  await page.unroute("**/api/panel/timeline*");
   if (shot) await page.screenshot({ path: shot });
 } catch (error) {
   failures.push(String(error));
