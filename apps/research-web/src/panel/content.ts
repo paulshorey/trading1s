@@ -356,12 +356,18 @@ export function buildPanelContent(input: {
         if (index === null) return [];
         const k = nearestAt(fs.t, t[index]);
         if (k < 0) return [];
-        return [
+        const items: LegendItem[] = [];
+        if (fs.t[k] !== t[index])
+          items.push({
+            label: input.format(fs.t[k], step >= 86400 ? "date" : "full"),
+          });
+        items.push(
           { label: "forecast", value: signed(fs.forecast[k]), color: LINE },
           { label: "cost", value: fixed(fs.cost[k]), color: "#e8eef1" },
           { label: "realized", value: signed(fs.actual[k]), color: WARN },
           { label: fs.take[k] ? "traded" : "declined" },
-        ];
+        );
+        return items;
       },
     });
   }
@@ -411,11 +417,17 @@ export function buildPanelContent(input: {
         if (index === null) return [];
         const k = nearestAt(vs.t, t[index]);
         if (k < 0) return [];
-        return [
+        const items: LegendItem[] = [];
+        if (vs.t[k] !== t[index])
+          items.push({
+            label: input.format(vs.t[k], step >= 86400 ? "date" : "full"),
+          });
+        items.push(
           { label: "model", value: signed(vs.forecast[k]), color: LINE },
           { label: "clock", value: signed(vs.clock[k]), color: "#93a1aa" },
           { label: "realized", value: signed(vs.actual[k]), color: WARN },
-        ];
+        );
+        return items;
       },
     });
   }
@@ -698,7 +710,7 @@ function classText([, , side, , cls]: PanelPivot) {
 function nearestAt(seriesT: number[], target: number): number {
   if (!seriesT.length) return -1;
   const k = lowerBound(seriesT, target + 1) - 1;
-  return k >= 0 ? k : 0;
+  return k >= 0 ? k : -1;
 }
 
 /** Rule decisions and policy trades from a bracket study trace: hollow triangles where
@@ -789,6 +801,15 @@ function studyDecisionLayers(
         size: detailed ? 4 : 2.5,
       },
     );
+    if (detailed && d.entry_t[i] !== d.t[i] && d.decision_price[i] != null)
+      marks.push({
+        t: d.t[i],
+        y: d.decision_price[i]!,
+        shape: "diamond",
+        color: "#e8eef1",
+        size: 2.5,
+        hollow: true,
+      });
   }
   const layers: Layer[] = [];
   if (boxes.length) layers.push({ type: "boxes", items: boxes });

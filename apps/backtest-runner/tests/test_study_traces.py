@@ -1,14 +1,17 @@
 """Versioned study traces, digest-preserved robustness evidence, and panel trace API."""
 
+import fcntl
 import hashlib
 import json
 import os
+import shutil
+import threading
 from pathlib import Path
 
 import numpy as np
 import pytest
 from backtest_runner import bar_cli, panel, robustness, studies, study_traces
-from backtest_runner.panel_chart import PanelCharts
+from backtest_runner.panel_chart import CUTOFF_NS, PanelCharts
 from test_robustness import SHARED, fakes, store_all
 from test_studies import stored
 
@@ -54,6 +57,10 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     monkeypatch.setattr(robustness.research, "latest", lambda p, period, root: by_name[p])
     runs = robustness.declared_runs(studies._inputs(six))
     store_all(tmp_path, six, runs)
+    # Remove any pre-existing evidence archive so all 64 summaries start as legacy
+    # pre-Step-4 `summary.json` files on disk (matching the real historical verdict).
+    shutil.rmtree(tmp_path / study_traces.EVIDENCE_DIR, ignore_errors=True)
+    assert not (tmp_path / study_traces.EVIDENCE_DIR).exists()
 
     # 1. Publish the failing 64-run robustness verdict.
     verdict_kept = robustness.run(robustness.PRODUCTS, out=tmp_path)
@@ -112,11 +119,14 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
         with pytest.raises(OSError, match="power lost"):
             studies._keep(identity, rewritten_result, tmp_path, trace=fake_trace)
 
-    # No partial trace is visible after the interruption.
+    # No partial trace is visible after the interruption, summary.json rolled back to its
+    # original bytes, and all 64 original digests remain verifiable immediately.
     assert not (target_folder / study_traces.TRACE_MANIFEST).exists()
     assert not list(target_folder.glob("trace-v*"))
     assert not list(target_folder.glob(".trace-v*"))
     assert study_traces.load_manifest(target_folder) is None
+    assert (target_folder / "summary.json").read_bytes() == original_summary_bytes
+    assert studies.verify_verdict(verdict_path, out=tmp_path)["count"] == 64
 
     # 3. Retry cleanly: the trace now publishes tied to the new summary digest.
     studies._keep(identity, rewritten_result, tmp_path, trace=fake_trace)
@@ -127,6 +137,16 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert manifest["trace_version"] == study_traces.TRACE_VERSION
     assert manifest["summary_sha256"] == new_sha
 
+    # 3b. A subsequent failed rewrite of an ALREADY-WORKING trace must leave the existing
+    #     trace online and unchanged (rolling back summary.json on trace.json failure).
+    second_result = rewritten_result | dict(second_attempt=True)
+    with monkeypatch.context() as cut:
+        cut.setattr(os, "replace", interrupt_trace_manifest)
+        with pytest.raises(OSError, match="power lost"):
+            studies._keep(identity, second_result, tmp_path, trace=fake_trace)
+    still_online = study_traces.load_manifest(target_folder)
+    assert still_online is not None and still_online[2] == new_sha
+
     # 4. Read all 64 original summaries against their recorded digests with the failed
     #    verdict unchanged. The rewritten folder's original bytes come from evidence/.
     verified = studies.verify_verdict(verdict_path, out=tmp_path)
@@ -136,6 +156,64 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert Path(verified["resolved"][0]["source"]).parent.name == study_traces.EVIDENCE_DIR
     assert verified["resolved"][0]["sha256"] == original_sha
     assert "rewritten_for_trace" not in verified["resolved"][0]["summary_data"]
+
+
+def test_concurrent_trace_publications_serialize_and_retain_published_generations(
+    tmp_path, monkeypatch
+):
+    six = fakes()
+    identity = studies._identity("bracket", [six[1]], dict(horizon=60, offset=0, seed=7))
+    folder = tmp_path / f"bracket-{studies._study_id(identity)[:12]}"
+    trace_payload = dict(
+        study="bracket",
+        options=dict(horizon=60),
+        products={"NQ": dict(row=np.array([1], dtype=np.int32))},
+    )
+    a_staging = threading.Event()
+    release_a = threading.Event()
+    orig_stage = study_traces.stage_trace
+    first = True
+    gate = threading.Lock()
+
+    def pause_first(*args, **kwargs):
+        nonlocal first
+        wait_here = False
+        with gate:
+            if first:
+                first = False
+                wait_here = True
+        if wait_here:
+            a_staging.set()
+            assert release_a.wait(timeout=10)
+        return orig_stage(*args, **kwargs)
+
+    monkeypatch.setattr(study_traces, "stage_trace", pause_first)
+    errors = []
+
+    def worker(tag):
+        try:
+            studies._keep(identity, dict(tag=tag), tmp_path, trace=trace_payload)
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread_a = threading.Thread(target=worker, args=("a",))
+    thread_a.start()
+    assert a_staging.wait(timeout=10)
+    # Deterministic lock proof: while A publishes, `.publish.lock` is exclusively held.
+    with open(folder / ".publish.lock", "a+") as probe, pytest.raises(BlockingIOError):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    thread_b = threading.Thread(target=worker, args=("b",))
+    thread_b.start()
+    release_a.set()
+    thread_a.join(timeout=15)
+    thread_b.join(timeout=15)
+    assert not errors
+    # Both published generations are retained (never deleted underneath readers), and
+    # the live manifest resolves cleanly.
+    gens = sorted(d.name for d in folder.glob("trace-v*") if d.is_dir())
+    assert len(gens) == 2
+    loaded = study_traces.load_manifest(folder)
+    assert loaded is not None and loaded[1]["generation"] in gens
 
 
 def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_routes(
@@ -255,6 +333,21 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
     assert v_resp["study"] == "volatility"
     assert len(v_resp["series"]["t"]) > 0
 
+    # Pinned digest mismatch returns stale + digest_changed cleanly.
+    mismatch = bar_cli.panel_route(
+        "trace",
+        {
+            "product": ["GC"],
+            "run": [b_folder.name],
+            "start": [str(t0)],
+            "end": [str(t1)],
+            "revision": [rev],
+            "digest": ["0" * 64],
+        },
+    )
+    assert mismatch["stale"] is True and mismatch["digest_changed"] is True
+    assert mismatch["summary_sha256"] == b_manifest["summary_sha256"]
+
     # Security and integrity checks: traversal, tampered .npz, mismatched summary_sha256.
     with pytest.raises(ValueError, match="Invalid study run id"):
         bar_cli.panel_route(
@@ -271,3 +364,104 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
     assert study_traces.load_manifest(b_folder) is None
     after = bar_cli.panel_route("studies", {"product": ["GC"], "revision": [rev]})
     assert b_folder.name not in {s["id"] for s in after["studies"]}
+
+
+def test_pooled_study_refuses_out_of_period_other_product_and_peer_refresh_invalidates_trace(
+    dev_panels, tmp_path
+):
+    root, built = dev_panels
+    # Copy both panels to a private root and plant one 2023 UTC row in CL only.
+    bad_root = tmp_path / "bad_panels"
+    shutil.copytree(root, bad_root)
+    cl_dir = bad_root / "CL-development-b"
+    ends = np.load(cl_dir / "base/end_ns.npy").copy()
+    ends[-1] = CUTOFF_NS
+    np.save(cl_dir / "base/end_ns.npy", ends)
+    out = tmp_path / "studies"
+    for name in ("volatility", "bracket"):
+        with pytest.raises(ValueError, match="development"):
+            studies.run(name, ["GC", "CL"], root=bad_root, out=out, horizon=15, first_test=2015)
+
+    # Refreshing a product's peer manifest while keeping base `panel_id` unchanged must
+    # invalidate earlier traces built against the superseded peers.
+    peer_root = tmp_path / "peer_panels"
+    shutil.copytree(root, peer_root)
+    gc_dir = peer_root / "GC-development-a"
+    kept = studies.run("volatility", ["GC"], root=peer_root, out=out, horizon=15, first_test=2015)
+    run_id = Path(kept["folder"]).name
+    charts = PanelCharts(peer_root)
+    listed = study_traces.list_studies(charts, "GC", out)
+    assert [s["id"] for s in listed["studies"]] == [run_id]
+
+    # Change recorded peer panel ID without changing GC's base panel_id.
+    gc_manifest_path = gc_dir / "manifest.json"
+    gc_manifest = json.loads(gc_manifest_path.read_text()) | dict(peers=dict(ZN="new-zn-peer"))
+    gc_manifest_path.write_text(json.dumps(gc_manifest))
+    charts_after = PanelCharts(peer_root)
+    assert study_traces.list_studies(charts_after, "GC", out)["studies"] == []
+    ends_gc = np.asarray(built[0].base("end_ns")) // panel.NS
+    with pytest.raises(ValueError, match="not built on the current GC panel"):
+        study_traces.load_trace(charts_after, "GC", run_id, int(ends_gc[0]), int(ends_gc[-1]), out)
+
+
+def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_closure(
+    dev_panels, tmp_path
+):
+    root, built = dev_panels
+    gc = built[0]
+    ends_ns = np.asarray(gc.base("end_ns"), dtype=np.int64)
+    diffs = np.diff(ends_ns)
+    # Find one consecutive minute (60s apart) and one post-closure jump (> 60s apart).
+    consec = int(np.flatnonzero(diffs == panel.MINUTE)[0])
+    closure = int(np.flatnonzero(diffs > panel.MINUTE)[0])
+
+    out = tmp_path / "studies"
+    identity = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open"))
+    fake_trace = dict(
+        study="bracket",
+        options=dict(horizon=15, entry="next_open", stops="gap", cost_model="base"),
+        products={
+            "GC": dict(
+                # Trade 0: consecutive bar, exits in the VERY FIRST bar (exit_row == entry_row).
+                # Trade 1: decision right before closure, enters at reopen bar's open.
+                row=np.array([consec, closure], dtype=np.int32),
+                entry_row=np.array([consec + 1, closure + 1], dtype=np.int32),
+                exit_row=np.array([consec + 1, closure + 2], dtype=np.int32),
+                side=np.array([1, -1], dtype=np.int8),
+                take=np.array([1, 1], dtype=np.uint8),
+                ledger=np.array([1, 1], dtype=np.uint8),
+                hit=np.array([1, -1], dtype=np.int8),
+                forecast=np.array([0.2, 0.2], dtype=np.float32),
+                chance=np.array([0.6, 0.6], dtype=np.float32),
+                cost=np.array([0.05, 0.05], dtype=np.float32),
+                gross=np.array([2.0, -1.0], dtype=np.float32),
+                net=np.array([1.95, -1.05], dtype=np.float32),
+                usd=np.array([200.0, -100.0], dtype=np.float32),
+                entry_price=np.array([1800.0, 1810.0], dtype=np.float64),
+                stop_price=np.array([1795.0, 1815.0], dtype=np.float64),
+                target_price=np.array([1810.0, 1800.0], dtype=np.float64),
+                exit_price=np.array([1810.0, 1815.0], dtype=np.float64),
+            )
+        },
+    )
+    kept = studies._keep(identity, dict(folds=[dict(test_year=2015)]), out, trace=fake_trace)
+    charts = PanelCharts(root)
+    resp = study_traces.load_trace(
+        charts,
+        "GC",
+        Path(kept["folder"]).name,
+        int(ends_ns[0] // panel.NS),
+        int(ends_ns[-1] // panel.NS),
+        out,
+    )
+    d = resp["decisions"]
+    # First-bar exit: entry_t is open of `consec + 1` (60s before exit_t), not collapsed to 0.
+    assert d["t"][0] == int(ends_ns[consec] // panel.NS)
+    assert d["entry_t"][0] == int((ends_ns[consec + 1] - panel.MINUTE) // panel.NS)
+    assert d["exit_t"][0] == int(ends_ns[consec + 1] // panel.NS)
+    assert d["exit_t"][0] - d["entry_t"][0] == 60
+    # Across closure: entry_t is reopen bar's open (> decision_t, 60s before reopen bar's close).
+    assert d["t"][1] == int(ends_ns[closure] // panel.NS)
+    assert d["entry_t"][1] == int((ends_ns[closure + 1] - panel.MINUTE) // panel.NS)
+    assert d["entry_t"][1] > d["t"][1]
+    assert d["exit_t"][1] == int(ends_ns[closure + 2] // panel.NS)

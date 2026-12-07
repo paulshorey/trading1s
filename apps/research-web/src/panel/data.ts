@@ -190,6 +190,7 @@ export type BracketTrace = {
   revision: string;
   run: string;
   stale?: boolean;
+  digest_changed?: boolean;
   study?: "bracket";
   study_id?: string;
   summary_sha256?: string;
@@ -209,6 +210,7 @@ export type VolatilityTrace = {
   revision: string;
   run: string;
   stale?: boolean;
+  digest_changed?: boolean;
   study?: "volatility";
   study_id?: string;
   summary_sha256?: string;
@@ -340,12 +342,13 @@ export const panels = {
     start: number,
     end: number,
     revision: string,
+    digest: string,
     limit: number,
     signal?: AbortSignal,
   ) =>
     api<T>(
       "panel/trace?" +
-        query({ product, run, start, end, revision, limit }),
+        query({ product, run, start, end, revision, digest, limit }),
       { signal },
     ),
 };

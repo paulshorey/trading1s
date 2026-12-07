@@ -1,28 +1,33 @@
 """Versioned, atomic per-decision study traces and panel-explorer endpoints.
 
 Each `bracket` or `volatility` study run publishes a versioned trace beside its
-`summary.json`, tied to the run's `study_id` and exact `summary_sha256`. Traces are
-written into an immutable generation directory and published in one atomic replacement
-of `trace.json`, so an interrupted write never exposes partial data.
+`summary.json`, tied to the run's `study_id` and exact `summary_sha256`. Writers
+serialize per study folder through `.publish.lock`, stage immutable `trace-v1-*`
+generations before replacing `summary.json` and `trace.json`, and retain published
+generations so concurrent readers are never broken. If replacing `trace.json` fails
+after `summary.json` is updated, the previous `summary.json` is restored atomically
+so an existing working trace stays online.
 
 Every published summary is also archived by its SHA-256 digest under `<out>/evidence/`
 so prior verdicts (such as the 64 runs behind the NQ robustness check) remain verifiable
 even if a summary folder is later overwritten under the same study ID.
 """
 
+import fcntl
 import hashlib
 import json
 import math
 import os
 import shutil
 import uuid
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
 import numpy as np
 
 from . import panel as research
+from . import periods
 
 TRACE_VERSION = 1
 TRACE_MANIFEST = "trace.json"
@@ -70,6 +75,19 @@ def _write_atomic(path: Path, payload: bytes) -> None:
         raise
 
 
+@contextmanager
+def publish_lock(folder: Path):
+    """Serialize summary and trace publications targeting the same study folder."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    with open(folder / ".publish.lock", "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
@@ -83,19 +101,15 @@ def archive_bytes(out: Path, payload: bytes) -> str:
     return digest
 
 
-def write_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict) -> dict:
-    """Publish a versioned trace atomically beside `folder / 'summary.json'`.
-
-    Per-product `.npz` files are staged in a hidden sibling directory, renamed into an
-    immutable `trace-v<ver>-<gen>` directory, and then referenced by an atomically
-    replaced `trace.json` manifest. An interruption at any point leaves either the
-    previous intact trace or no trace at all.
-    """
+def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
+    """Stage an immutable trace generation and its manifest file without touching any
+    live `trace.json` or `summary.json`. Returns `(final_dir, staged_manifest, manifest)`."""
     folder = Path(folder)
     gen = uuid.uuid4().hex[:12]
     final_name = f"trace-v{TRACE_VERSION}-{gen}"
     staging_dir = folder / f".{final_name}"
     final_dir = folder / final_name
+    staged_manifest = folder / f".partial-trace-{gen}.json"
     staging_dir.mkdir(parents=True, exist_ok=False)
     renamed = False
     try:
@@ -119,20 +133,35 @@ def write_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict) -
             products=product_meta,
         )
         payload = json.dumps(manifest, indent=1, allow_nan=False).encode("utf-8")
-        _write_atomic(folder / TRACE_MANIFEST, payload)
+        with open(staged_manifest, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
     except BaseException:
+        staged_manifest.unlink(missing_ok=True)
         shutil.rmtree(final_dir if renamed else staging_dir, ignore_errors=True)
         raise
-    # Best-effort cleanup of superseded trace generations now that trace.json points here.
-    for old in folder.glob("trace-v*"):
-        if old.name != final_name and old.is_dir():
-            with suppress(OSError):
-                shutil.rmtree(old)
-    for stale in folder.glob(".trace-v*"):
-        if stale.is_dir():
-            with suppress(OSError):
-                shutil.rmtree(stale)
-    return manifest
+    return final_dir, staged_manifest, manifest
+
+
+def write_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict) -> dict:
+    """Publish a versioned trace atomically beside `folder / 'summary.json'` under the
+    folder's publish lock. Published generations are retained so concurrent readers stay
+    valid; only hidden abandoned staging directories are cleared."""
+    folder = Path(folder)
+    with publish_lock(folder):
+        final_dir, staged_manifest, manifest = stage_trace(folder, study_id, summary_sha256, trace)
+        try:
+            os.replace(staged_manifest, folder / TRACE_MANIFEST)
+        except BaseException:
+            staged_manifest.unlink(missing_ok=True)
+            shutil.rmtree(final_dir, ignore_errors=True)
+            raise
+        for stale in folder.glob(".trace-v*"):
+            if stale.is_dir():
+                with suppress(OSError):
+                    shutil.rmtree(stale)
+        return manifest
 
 
 def _safe_folder(studies_root: Path, run_id: str) -> Path:
@@ -150,6 +179,12 @@ def _safe_folder(studies_root: Path, run_id: str) -> Path:
     if folder.parent != root or not folder.is_dir():
         raise FileNotFoundError(f"Study run {run_id!r} not found")
     return folder
+
+
+def _folds_in_development(summary: dict) -> bool:
+    """Refuse any summary whose folds reach past the development period."""
+    max_year = periods.DEVELOPMENT[1].year
+    return all(int(f.get("test_year", 0)) <= max_year for f in summary.get("folds", []))
 
 
 def load_manifest(folder: Path):
@@ -173,6 +208,8 @@ def load_manifest(folder: Path):
         return None
     if manifest.get("study") != summary.get("study"):
         return None
+    if not _folds_in_development(summary):
+        return None
     gen = manifest.get("generation", "")
     if not gen or "/" in gen or "\\" in gen or gen.startswith("."):
         return None
@@ -181,11 +218,19 @@ def load_manifest(folder: Path):
     return summary, manifest, summary_sha256
 
 
-def _panel_matches(summary: dict, product: str, panel_id: str) -> bool:
-    return any(
+def _panel_matches(summary: dict, panel) -> bool:
+    """A trace belongs to `panel` only when both the base `panel_id` and its recorded
+    peer panel IDs match the current manifest."""
+    product = panel.product
+    panel_id = panel.manifest["panel_id"]
+    if not any(
         isinstance(item, list) and len(item) == 2 and item[0] == product and item[1] == panel_id
         for item in summary.get("panels", [])
-    )
+    ):
+        return False
+    recorded_peers = summary.get("peers", {}).get(product, {})
+    current_peers = panel.manifest.get("peers", {})
+    return recorded_peers == current_peers
 
 
 def _headline(study: str, summary: dict, product: str) -> dict:
@@ -238,7 +283,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
             if loaded is None:
                 continue
             summary, manifest, summary_sha256 = loaded
-            if not _panel_matches(summary, product, panel_id):
+            if not _panel_matches(summary, panel):
                 continue
             meta = manifest.get("products", {}).get(product)
             if not meta:
@@ -302,6 +347,7 @@ def load_trace(
     studies_root: Path,
     revision: str | None = None,
     limit: int = DEFAULT_DECISION_LIMIT,
+    expected_digest: str | None = None,
 ) -> dict:
     """Serve one verified study trace over `[start, end]` for `product`'s current panel."""
     if start > end:
@@ -319,8 +365,17 @@ def load_trace(
     if loaded is None:
         raise FileNotFoundError(f"No verified trace for study run {run_id!r}")
     summary, manifest, summary_sha256 = loaded
-    if not _panel_matches(summary, product, panel_id):
+    if not _panel_matches(summary, panel):
         raise ValueError(f"Study run {run_id!r} was not built on the current {product} panel")
+    if expected_digest is not None and expected_digest != summary_sha256:
+        return dict(
+            product=product,
+            run=run_id,
+            revision=rev,
+            stale=True,
+            digest_changed=True,
+            summary_sha256=summary_sha256,
+        )
     arrays = _load_verified_npz(folder, manifest, product)
     end_ns = panel.base("end_ns")
     n_rows = len(end_ns)
@@ -338,17 +393,24 @@ def load_trace(
         headline=_headline(study, summary, product),
     )
 
-    def ts_of(rows: np.ndarray) -> np.ndarray:
+    def ts_of(rows: np.ndarray, at_open: bool = False) -> np.ndarray:
         if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= n_rows):
             raise ValueError(f"Trace row index out of panel bounds for {run_id!r}")
-        return (np.asarray(end_ns[rows], dtype=np.int64) // research.NS).astype(np.int64)
+        raw = np.asarray(end_ns[rows], dtype=np.int64)
+        if at_open:
+            raw = raw - research.MINUTE
+        return (raw // research.NS).astype(np.int64)
 
     if study == "bracket":
         rows = arrays["row"].astype(np.int64)
         entry_rows = arrays["entry_row"].astype(np.int64)
         exit_rows = arrays["exit_row"].astype(np.int64)
+        is_next_open = manifest.get("options", {}).get("entry") == "next_open"
         decision_t = ts_of(rows)
-        entry_t = ts_of(entry_rows)
+        # `next_open` enters at the opening boundary of `entry_row` (`end_ns - 60s`),
+        # not its close, so first-bar exits keep their full 60-second duration and
+        # post-closure entries sit at the reopen open.
+        entry_t = ts_of(entry_rows, at_open=is_next_open)
         exit_t = ts_of(exit_rows)
         close_arr = np.asarray(panel.base("close"), dtype=np.float64)
         decision_price = close_arr[rows]

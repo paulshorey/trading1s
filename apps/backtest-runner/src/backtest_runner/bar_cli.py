@@ -131,6 +131,7 @@ def panel_route(name, params, method="GET"):
             studies_dir(),
             maybe("revision"),
             int(params.get("limit", [str(DEFAULT_DECISION_LIMIT)])[0]),
+            maybe("digest"),
         )
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))

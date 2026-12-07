@@ -288,9 +288,13 @@ function Workspace({
   const [finder, setFinder] = useState(false);
   const [studyOpen, setStudyOpen] = useState(false);
   const [studyList, setStudyList] = useState<PanelStudy[]>([]);
+  const [studyRefresh, setStudyRefresh] = useState(0);
   const [studiesLoading, setStudiesLoading] = useState(false);
   const [studiesError, setStudiesError] = useState<string>();
   const [bracketTrace, setBracketTrace] = useState<BracketTrace | null>(null);
+  const [viewBracketTrace, setViewBracketTrace] = useState<BracketTrace | null>(
+    null,
+  );
   const [volTrace, setVolTrace] = useState<VolatilityTrace | null>(null);
   const [tradeNote, setTradeNote] = useState<string>();
   const [found, setFound] = useState<string>();
@@ -639,32 +643,38 @@ function Workspace({
         setStudiesLoading(false);
       });
     return () => controller.abort();
-  }, [product, timeline.revision, onStale]);
+  }, [product, timeline.revision, studyRefresh, onStale]);
 
-  const activeBracket = useMemo(
+  const activeBracketStudy = useMemo(
     () =>
-      studyList.some(
+      studyList.find(
         (s) => s.study === "bracket" && s.id === settings.study.bracket,
-      )
-        ? settings.study.bracket
-        : "",
+      ) ?? null,
     [studyList, settings.study.bracket],
   );
-  const activeVol = useMemo(
+  const activeVolStudy = useMemo(
     () =>
-      studyList.some(
+      studyList.find(
         (s) => s.study === "volatility" && s.id === settings.study.volatility,
-      )
-        ? settings.study.volatility
-        : "",
+      ) ?? null,
     [studyList, settings.study.volatility],
   );
+  const activeBracket = activeBracketStudy?.id ?? "";
+  const activeBracketDigest = activeBracketStudy?.summary_sha256 ?? "";
+  const activeVol = activeVolStudy?.id ?? "";
+  const activeVolDigest = activeVolStudy?.summary_sha256 ?? "";
+  // Like outcome labels, study traces carry realized outcomes and are suspended while a
+  // Find condition is shaded so conditional outcomes are read only through What followed.
+  const studiesHidden = where !== "" && (activeBracket !== "" || activeVol !== "");
 
   useEffect(() => {
     setBracketTrace(null);
+    setViewBracketTrace(null);
     setTradeNote(undefined);
     if (
+      where ||
       !activeBracket ||
+      !activeBracketDigest ||
       loadedStart === undefined ||
       loadedEnd === undefined
     )
@@ -677,6 +687,7 @@ function Workspace({
         loadedStart,
         loadedEnd,
         timeline.revision,
+        activeBracketDigest,
         TRACE_LIMIT,
         controller.signal,
       )
@@ -686,17 +697,97 @@ function Workspace({
           stale.current = true;
           return;
         }
+        if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
+          setStudyRefresh((n) => n + 1);
+          return;
+        }
+        setStudiesError(undefined);
         setBracketTrace(next);
       })
       .catch((e: Error) => {
         if (!controller.signal.aborted) setStudiesError(e.message);
       });
     return () => controller.abort();
-  }, [product, activeBracket, loadedStart, loadedEnd, timeline.revision, onStale]);
+  }, [
+    where,
+    product,
+    activeBracket,
+    activeBracketDigest,
+    loadedStart,
+    loadedEnd,
+    timeline.revision,
+    onStale,
+  ]);
+
+  // If the padded loaded range exceeded the decision limit, retry for the visible view
+  // alone (as pivots do) so zooming in draws markers immediately.
+  const traceOverflow =
+    !where && bracketTrace !== null && bracketTrace.decisions === null;
+  const traceViewStart =
+    traceOverflow && plan ? Math.floor(axis.toT(plan.u0)) : undefined;
+  const traceViewEnd =
+    traceOverflow && plan ? Math.ceil(axis.toT(plan.u1)) : undefined;
+  useEffect(() => {
+    setViewBracketTrace(null);
+    if (
+      where ||
+      !activeBracket ||
+      !activeBracketDigest ||
+      traceViewStart === undefined ||
+      traceViewEnd === undefined
+    )
+      return;
+    const controller = new AbortController();
+    panels
+      .trace<BracketTrace>(
+        product,
+        activeBracket,
+        traceViewStart,
+        traceViewEnd,
+        timeline.revision,
+        activeBracketDigest,
+        TRACE_LIMIT,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
+          setStudyRefresh((n) => n + 1);
+          return;
+        }
+        setViewBracketTrace(next);
+      })
+      .catch(() => undefined);
+    return () => controller.abort();
+  }, [
+    where,
+    product,
+    activeBracket,
+    activeBracketDigest,
+    traceViewStart,
+    traceViewEnd,
+    timeline.revision,
+    onStale,
+  ]);
+  const shownBracketTrace = where
+    ? null
+    : bracketTrace?.decisions
+      ? bracketTrace
+      : (viewBracketTrace ?? bracketTrace);
 
   useEffect(() => {
     setVolTrace(null);
-    if (!activeVol || loadedStart === undefined || loadedEnd === undefined)
+    if (
+      where ||
+      !activeVol ||
+      !activeVolDigest ||
+      loadedStart === undefined ||
+      loadedEnd === undefined
+    )
       return;
     const controller = new AbortController();
     panels
@@ -706,6 +797,7 @@ function Workspace({
         loadedStart,
         loadedEnd,
         timeline.revision,
+        activeVolDigest,
         TRACE_LIMIT,
         controller.signal,
       )
@@ -715,13 +807,28 @@ function Workspace({
           stale.current = true;
           return;
         }
+        if (next.digest_changed || next.summary_sha256 !== activeVolDigest) {
+          setStudyRefresh((n) => n + 1);
+          return;
+        }
+        setStudiesError(undefined);
         setVolTrace(next);
       })
       .catch((e: Error) => {
         if (!controller.signal.aborted) setStudiesError(e.message);
       });
     return () => controller.abort();
-  }, [product, activeVol, loadedStart, loadedEnd, timeline.revision, onStale]);
+  }, [
+    where,
+    product,
+    activeVol,
+    activeVolDigest,
+    loadedStart,
+    loadedEnd,
+    timeline.revision,
+    onStale,
+  ]);
+  const shownVolTrace = where ? null : volTrace;
 
   // Keep the address shareable.
   useEffect(() => {
@@ -770,8 +877,8 @@ function Workspace({
         settings: { ...settings, columns, labels, pivots: pivotFrame },
         pivots: knownPivots,
         events: shownEvents,
-        bracketTrace,
-        volTrace,
+        bracketTrace: shownBracketTrace,
+        volTrace: shownVolTrace,
         inset: TOOLBAR,
         format,
       }),
@@ -787,8 +894,8 @@ function Workspace({
       pivotFrame,
       knownPivots,
       shownEvents,
-      bracketTrace,
-      volTrace,
+      shownBracketTrace,
+      shownVolTrace,
       format,
     ],
   );
@@ -893,7 +1000,7 @@ function Workspace({
   };
 
   const stepTrade = (by: 1 | -1) => {
-    const eq = bracketTrace?.equity;
+    const eq = shownBracketTrace?.equity;
     if (!eq || !eq.entry_t.length) return;
     const view = current();
     const midT = axis.toT(
@@ -1162,6 +1269,11 @@ function Workspace({
             outcomes hidden while shading
           </span>
         )}
+        {studiesHidden && (
+          <span title="Outcomes where the condition held are read from What followed, which logs the look">
+            study traces hidden while shading
+          </span>
+        )}
         {absent.length > 0 && (
           <span className="error">
             The condition names {absent.join(", ")}, not in the {product} panel
@@ -1205,9 +1317,10 @@ function Workspace({
           loading={studiesLoading}
           error={studiesError}
           settings={settings.study}
-          bracketTrace={bracketTrace}
-          volTrace={volTrace}
+          bracketTrace={shownBracketTrace}
+          volTrace={shownVolTrace}
           tradeNote={tradeNote}
+          hiddenByCondition={studiesHidden}
           onChange={changeStudy}
           onStepTrade={stepTrade}
           onClose={() => setStudyOpen(false)}

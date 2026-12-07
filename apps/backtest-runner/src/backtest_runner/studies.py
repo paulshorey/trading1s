@@ -7,6 +7,9 @@ They use no fills and are not evidence of an executable edge.
 
 import hashlib
 import json
+import os
+import shutil
+from contextlib import suppress
 from datetime import date
 from pathlib import Path
 
@@ -22,6 +25,7 @@ from strategy_core import research_trades as trades
 from . import panel as research
 from . import periods, study_traces
 from .databento_common import ROOT
+from .panel_chart import reviewable
 
 STUDIES = ROOT / "data/research/studies"
 ERAS = {"2010-2014": (2010, 2014), "2015-2018": (2015, 2018), "2019-2022": (2019, 2022)}
@@ -1019,19 +1023,47 @@ def verify_verdict(verdict_path, out=None):
 def _keep(identity, result, out=STUDIES, trace=None):
     """Store a summary atomically under its identity, archiving any overwritten bytes and
     the new bytes by SHA-256 digest so prior verdicts stay verifiable. When `trace` is
-    provided, publish it atomically beside the summary tied to its digest."""
+    provided, stage the immutable trace generation before replacing `summary.json` and
+    `trace.json` under the folder's publish lock, rolling back `summary.json` if
+    replacing `trace.json` fails so an existing working trace stays online."""
     study_id = _study_id(identity)
     out = Path(out)
     folder = out / f"{identity['study']}-{study_id[:12]}"
-    folder.mkdir(parents=True, exist_ok=True)
     summary_path = folder / "summary.json"
-    if summary_path.is_file():
-        study_traces.archive_bytes(out, summary_path.read_bytes())
     payload = json.dumps(identity | result, indent=1, default=float).encode("utf-8")
-    summary_sha256 = study_traces.archive_bytes(out, payload)
-    study_traces._write_atomic(summary_path, payload)
-    if trace is not None:
-        study_traces.write_trace(folder, study_id, summary_sha256, trace)
+    with study_traces.publish_lock(folder):
+        old_bytes = summary_path.read_bytes() if summary_path.is_file() else None
+        if old_bytes is not None:
+            study_traces.archive_bytes(out, old_bytes)
+        summary_sha256 = study_traces.archive_bytes(out, payload)
+        staged = (
+            study_traces.stage_trace(folder, study_id, summary_sha256, trace)
+            if trace is not None
+            else None
+        )
+        summary_replaced = False
+        try:
+            study_traces._write_atomic(summary_path, payload)
+            summary_replaced = True
+            if staged is not None:
+                _final_dir, staged_manifest, _manifest = staged
+                os.replace(staged_manifest, folder / study_traces.TRACE_MANIFEST)
+        except BaseException:
+            if summary_replaced:
+                with suppress(OSError):
+                    if old_bytes is not None:
+                        study_traces._write_atomic(summary_path, old_bytes)
+                    else:
+                        summary_path.unlink(missing_ok=True)
+            if staged is not None:
+                final_dir, staged_manifest, _manifest = staged
+                staged_manifest.unlink(missing_ok=True)
+                shutil.rmtree(final_dir, ignore_errors=True)
+            raise
+        for stale in folder.glob(".trace-v*"):
+            if stale.is_dir():
+                with suppress(OSError):
+                    shutil.rmtree(stale)
     return dict(study=identity["study"], folder=str(folder), study_id=study_id)
 
 
@@ -1039,8 +1071,16 @@ def run(name, products, root=research.PANELS, out=STUDIES, inputs_of=None, **opt
     """Run one study on the latest development panels and store its summary. With
     `inputs_of`, a model uses only the inputs those products' panels all hold."""
     panels = [research.latest(p, "development", root) for p in products]
+    # Validate every contributing panel against the development period before reading
+    # inputs or outcomes (except `spreads`, which explicitly calibrates from quotes).
+    if name != "spreads":
+        for p in panels:
+            reviewable(p)
     if inputs_of:
-        options["inputs"] = _inputs([research.latest(p, "development", root) for p in inputs_of])
+        extra = [research.latest(p, "development", root) for p in inputs_of]
+        for p in extra:
+            reviewable(p)
+        options["inputs"] = _inputs(extra)
     identity = _identity(name, panels, options)
     if name in ("bracket", "volatility"):
         summary, trace = STUDY[name](panels, return_trace=True, **options)

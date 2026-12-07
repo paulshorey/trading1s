@@ -51,6 +51,7 @@ export function StudySheet({
   bracketTrace,
   volTrace,
   tradeNote,
+  hiddenByCondition,
   onChange,
   onStepTrade,
   onClose,
@@ -63,6 +64,7 @@ export function StudySheet({
   bracketTrace: BracketTrace | null;
   volTrace: VolatilityTrace | null;
   tradeNote?: string;
+  hiddenByCondition?: boolean;
   onChange(patch: Partial<StudySettings>): void;
   onStepTrade(by: 1 | -1): void;
   onClose(): void;
@@ -82,6 +84,12 @@ export function StudySheet({
         adds a new traced run here.
       </p>
       {loading && <p className="hint">Loading study runs…</p>}
+      {hiddenByCondition && (
+        <p className="hint check-note">
+          Study overlays are hidden while a Find condition is shaded. Clear the
+          condition to restore them, or read outcomes from What followed.
+        </p>
+      )}
       {error && (
         <p className="hint error" role="alert">
           {error}

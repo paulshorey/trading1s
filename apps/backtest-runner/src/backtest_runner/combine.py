@@ -39,7 +39,7 @@ import numpy as np
 from strategy_core import research_stats as stats
 
 from . import panel as research
-from . import periods, studies
+from . import periods, studies, study_traces
 from . import rules as registry
 from .panel_chart import reviewable
 
@@ -440,18 +440,24 @@ def combine(panels, rule_ids=None, catalog=None, **options):
 
 def _publish(identity, result, out):
     """Publish a combine summary atomically through a sibling temporary file so an
-    interrupted retry never truncates a previously published summary."""
+    interrupted retry never truncates a previously published summary, archiving both
+    overwritten and new summary bytes under `<out>/evidence/`."""
     study_id = studies._study_id(identity)
-    folder = Path(out) / f"{identity['study']}-{study_id[:12]}"
+    out = Path(out)
+    folder = out / f"{identity['study']}-{study_id[:12]}"
     folder.mkdir(parents=True, exist_ok=True)
-    payload = json.dumps(identity | result, indent=1, allow_nan=False)
+    summary_path = folder / "summary.json"
+    if summary_path.is_file():
+        study_traces.archive_bytes(out, summary_path.read_bytes())
+    payload = json.dumps(identity | result, indent=1, allow_nan=False).encode("utf-8")
+    study_traces.archive_bytes(out, payload)
     staging = folder / f".partial-{uuid.uuid4().hex[:12]}.json"
     try:
-        with open(staging, "w", encoding="utf-8") as handle:
+        with open(staging, "wb") as handle:
             handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(staging, folder / "summary.json")
+        os.replace(staging, summary_path)
     except BaseException:
         staging.unlink(missing_ok=True)
         raise
