@@ -603,13 +603,13 @@ try {
     const response = await route.fetch();
     const body = await response.json();
     body.revision = `${body.revision}.rebuilt`;
-    await route.fulfill({ response, body: JSON.stringify(body) });
+    await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
   });
   await page.route("**/api/panel/window*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     body.revision = `${body.revision}.rebuilt`;
-    await route.fulfill({ response, body: JSON.stringify(body) });
+    await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
   });
   const reloaded = page.waitForResponse((r) =>
     r.url().includes("/api/panel/timeline"),

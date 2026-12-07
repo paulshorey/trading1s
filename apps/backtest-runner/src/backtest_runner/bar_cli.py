@@ -68,6 +68,10 @@ def panel_charts():
     return PanelCharts(ROOT / "data/research/panel")
 
 
+def studies_dir():
+    return ROOT / "data/research/studies"
+
+
 def panel_route(name, params, method="GET"):
     """Chart data from the research panel. Every range is UTC seconds. Only `outcomes`
     writes: it records the look it serves, so it answers POST alone."""
@@ -101,16 +105,33 @@ def panel_route(name, params, method="GET"):
             revision=revision,
             read=read,
         )
-    if name not in ("timeline", "window", "events", "pivots", "find"):
+    if name not in ("timeline", "window", "events", "pivots", "find", "studies", "trace"):
         raise FileNotFoundError("Unknown panel route")
     product = one("product")
     if name == "timeline":
         return charts.timeline(product)
+    if name == "studies":
+        from .study_traces import list_studies
+
+        return list_studies(charts, product, studies_dir(), maybe("revision"))
     if name == "find":
         return charts.find(
             product, one("where"), maybe("after", int), maybe("before", int), maybe("revision")
         )
     start, end = int(one("start")), int(one("end"))
+    if name == "trace":
+        from .study_traces import DEFAULT_DECISION_LIMIT, load_trace
+
+        return load_trace(
+            charts,
+            product,
+            one("run"),
+            start,
+            end,
+            studies_dir(),
+            maybe("revision"),
+            int(params.get("limit", [str(DEFAULT_DECISION_LIMIT)])[0]),
+        )
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
     if name == "pivots":

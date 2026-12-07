@@ -15,16 +15,22 @@ import {
   buildPanelContent,
   frameName,
   PANEL_DEFAULTS,
+  STUDY_DEFAULTS,
   type PanelSettings,
+  type StudySettings,
 } from "@/panel/content";
 import {
   panels,
+  type BracketTrace,
   type PanelCatalog,
   type PanelPivots,
+  type PanelStudy,
   type PanelTimeline,
   type PanelWindow,
+  type VolatilityTrace,
 } from "@/panel/data";
 import { conditionNames, FindSheet, newReads, type Reads } from "@/panel/Find";
+import { StudySheet } from "@/panel/Study";
 import { unitName } from "@/units";
 import "@/signals/signals.css";
 import "@/panel/panel.css";
@@ -34,6 +40,7 @@ const TOOLBAR = 46;
 const PAD = 0.6;
 /** The most pivots of one frame the server sends for a loaded range; beyond it, a count. */
 const PIVOT_LIMIT = 600;
+const TRACE_LIMIT = 1500;
 const NO_LABELS: string[] = [];
 const RANGES: [string, number | "session" | "all"][] = [
   ["4h", 14400],
@@ -66,6 +73,16 @@ function loadSettings(): PanelSettings {
       : (stored.columns ?? PANEL_DEFAULTS.columns),
     labels: hash.has("c") ? (list(hash.get("o")) ?? []) : (stored.labels ?? []),
     where: hash.has("c") ? (hash.get("w") ?? "") : (stored.where ?? ""),
+    study: {
+      ...STUDY_DEFAULTS,
+      ...stored.study,
+      bracket: hash.has("c")
+        ? (hash.get("br") ?? "")
+        : (stored.study?.bracket ?? ""),
+      volatility: hash.has("c")
+        ? (hash.get("vl") ?? "")
+        : (stored.study?.volatility ?? ""),
+    },
   };
 }
 
@@ -269,6 +286,13 @@ function Workspace({
   const [viewPivots, setViewPivots] = useState<PanelPivots | null>(null);
   const [picker, setPicker] = useState(false);
   const [finder, setFinder] = useState(false);
+  const [studyOpen, setStudyOpen] = useState(false);
+  const [studyList, setStudyList] = useState<PanelStudy[]>([]);
+  const [studiesLoading, setStudiesLoading] = useState(false);
+  const [studiesError, setStudiesError] = useState<string>();
+  const [bracketTrace, setBracketTrace] = useState<BracketTrace | null>(null);
+  const [volTrace, setVolTrace] = useState<VolatilityTrace | null>(null);
+  const [tradeNote, setTradeNote] = useState<string>();
   const [found, setFound] = useState<string>();
   /** The run start the view was last moved to, cleared on any separate navigation. */
   const anchor = useRef<number | null>(null);
@@ -291,6 +315,14 @@ function Workspace({
   const change = useCallback((patch: Partial<PanelSettings>) => {
     setSettings((current) => {
       const next = { ...current, ...patch };
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }, []);
+
+  const changeStudy = useCallback((patch: Partial<StudySettings>) => {
+    setSettings((current) => {
+      const next = { ...current, study: { ...current.study, ...patch } };
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(next));
       return next;
     });
@@ -585,6 +617,112 @@ function Workspace({
     [shownPivots, knownCount],
   );
 
+  // Traced studies built on this product's current panel.
+  useEffect(() => {
+    const controller = new AbortController();
+    setStudiesLoading(true);
+    setStudiesError(undefined);
+    panels
+      .studies(product, timeline.revision, controller.signal)
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setStudyList(next.studies);
+        setStudiesLoading(false);
+      })
+      .catch((e: Error) => {
+        if (controller.signal.aborted) return;
+        setStudiesError(e.message);
+        setStudiesLoading(false);
+      });
+    return () => controller.abort();
+  }, [product, timeline.revision, onStale]);
+
+  const activeBracket = useMemo(
+    () =>
+      studyList.some(
+        (s) => s.study === "bracket" && s.id === settings.study.bracket,
+      )
+        ? settings.study.bracket
+        : "",
+    [studyList, settings.study.bracket],
+  );
+  const activeVol = useMemo(
+    () =>
+      studyList.some(
+        (s) => s.study === "volatility" && s.id === settings.study.volatility,
+      )
+        ? settings.study.volatility
+        : "",
+    [studyList, settings.study.volatility],
+  );
+
+  useEffect(() => {
+    setBracketTrace(null);
+    setTradeNote(undefined);
+    if (
+      !activeBracket ||
+      loadedStart === undefined ||
+      loadedEnd === undefined
+    )
+      return;
+    const controller = new AbortController();
+    panels
+      .trace<BracketTrace>(
+        product,
+        activeBracket,
+        loadedStart,
+        loadedEnd,
+        timeline.revision,
+        TRACE_LIMIT,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setBracketTrace(next);
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setStudiesError(e.message);
+      });
+    return () => controller.abort();
+  }, [product, activeBracket, loadedStart, loadedEnd, timeline.revision, onStale]);
+
+  useEffect(() => {
+    setVolTrace(null);
+    if (!activeVol || loadedStart === undefined || loadedEnd === undefined)
+      return;
+    const controller = new AbortController();
+    panels
+      .trace<VolatilityTrace>(
+        product,
+        activeVol,
+        loadedStart,
+        loadedEnd,
+        timeline.revision,
+        TRACE_LIMIT,
+        controller.signal,
+      )
+      .then((next) => {
+        if (next.revision !== timeline.revision) {
+          if (!stale.current) onStale();
+          stale.current = true;
+          return;
+        }
+        setVolTrace(next);
+      })
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setStudiesError(e.message);
+      });
+    return () => controller.abort();
+  }, [product, activeVol, loadedStart, loadedEnd, timeline.revision, onStale]);
+
   // Keep the address shareable.
   useEffect(() => {
     if (!range) return;
@@ -596,12 +734,23 @@ function Workspace({
     });
     if (settings.labels.length) next.set("o", settings.labels.join(","));
     if (settings.where) next.set("w", settings.where);
+    if (settings.study.bracket) next.set("br", settings.study.bracket);
+    if (settings.study.volatility) next.set("vl", settings.study.volatility);
     history.replaceState(
       null,
       "",
       "#" + next.toString().replaceAll("%2C", ","),
     );
-  }, [range, product, axis, settings.columns, settings.labels, settings.where]);
+  }, [
+    range,
+    product,
+    axis,
+    settings.columns,
+    settings.labels,
+    settings.where,
+    settings.study.bracket,
+    settings.study.volatility,
+  ]);
 
   // The panel's countdowns were computed from one calendar edition. Markers from another
   // could sit where the inputs say no event was, so they are not drawn.
@@ -621,6 +770,8 @@ function Workspace({
         settings: { ...settings, columns, labels, pivots: pivotFrame },
         pivots: knownPivots,
         events: shownEvents,
+        bracketTrace,
+        volTrace,
         inset: TOOLBAR,
         format,
       }),
@@ -636,6 +787,8 @@ function Workspace({
       pivotFrame,
       knownPivots,
       shownEvents,
+      bracketTrace,
+      volTrace,
       format,
     ],
   );
@@ -739,15 +892,48 @@ function Workspace({
     change({ where: next });
   };
 
+  const stepTrade = (by: 1 | -1) => {
+    const eq = bracketTrace?.equity;
+    if (!eq || !eq.entry_t.length) return;
+    const view = current();
+    const midT = axis.toT(
+      Math.max(0, Math.min(axis.total - 1, (view.u0 + view.u1) / 2)),
+    );
+    let idx = -1;
+    if (by > 0) {
+      const k = lowerBound(eq.entry_t, midT + 61);
+      if (k < eq.entry_t.length) idx = k;
+    } else {
+      idx = lowerBound(eq.entry_t, midT - 60) - 1;
+    }
+    if (idx < 0) {
+      setTradeNote(
+        `No ${by > 0 ? "later" : "earlier"} ledger trade in this run`,
+      );
+      return;
+    }
+    const targetT = eq.entry_t[idx];
+    const u = axis.toU(targetT);
+    const span = Math.min(view.u1 - view.u0, 8 * 3600);
+    const half = Math.max(span / 2, 1800);
+    const usd = eq.trade_usd[idx] ?? 0;
+    const sign = usd > 0 ? "+" : usd < 0 ? "−" : "";
+    setTradeNote(
+      `Ledger trade ${idx + 1} of ${eq.trades}: ${format(targetT, "full")} · ${sign}$${Math.abs(Math.round(usd)).toLocaleString()}`,
+    );
+    go({ u0: u - half, u1: u + half }, true);
+  };
+
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keys.current = (event) => {
     const target = event.target as HTMLElement;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     // Escape closes the picker from inside its search box and checkboxes too.
-    if (event.key === "Escape" && (picker || finder)) {
+    if (event.key === "Escape" && (picker || finder || studyOpen)) {
       event.preventDefault();
       setPicker(false);
       setFinder(false);
+      setStudyOpen(false);
       return;
     }
     if (["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName)) return;
@@ -765,11 +951,18 @@ function Workspace({
       a: () => preset("all"),
       i: () => {
         setFinder(false);
+        setStudyOpen(false);
         setPicker((open) => !open);
       },
       w: () => {
         setPicker(false);
+        setStudyOpen(false);
         setFinder((open) => !open);
+      },
+      s: () => {
+        setPicker(false);
+        setFinder(false);
+        setStudyOpen((open) => !open);
       },
       ",": () => jump(-1),
       ".": () => jump(1),
@@ -885,10 +1078,26 @@ function Workspace({
         <span className="spacer" />
         <span className="group">
           <button
+            aria-pressed={studyOpen}
+            title="Show rules, forecasts and ledger from a stored study  S"
+            onClick={() => {
+              setPicker(false);
+              setFinder(false);
+              setStudyOpen(!studyOpen);
+            }}
+          >
+            {activeBracket || activeVol
+              ? "Study ✓"
+              : studyList.length
+                ? `Study · ${studyList.length}`
+                : "Study"}
+          </button>
+          <button
             aria-pressed={finder}
             title="Find where a condition held  W"
             onClick={() => {
               setPicker(false);
+              setStudyOpen(false);
               setFinder(!finder);
             }}
           >
@@ -919,6 +1128,7 @@ function Workspace({
             title="Choose inputs, ladders and outcomes  I"
             onClick={() => {
               setFinder(false);
+              setStudyOpen(false);
               setPicker(!picker);
             }}
           >
@@ -986,6 +1196,21 @@ function Workspace({
           onApply={applyWhere}
           onStale={onStale}
           onClose={() => setFinder(false)}
+        />
+      )}
+      {studyOpen && (
+        <StudySheet
+          product={product}
+          studies={studyList}
+          loading={studiesLoading}
+          error={studiesError}
+          settings={settings.study}
+          bracketTrace={bracketTrace}
+          volTrace={volTrace}
+          tradeNote={tradeNote}
+          onChange={changeStudy}
+          onStepTrade={stepTrade}
+          onClose={() => setStudyOpen(false)}
         />
       )}
     </div>

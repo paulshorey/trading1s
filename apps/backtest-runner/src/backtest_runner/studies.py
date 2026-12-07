@@ -20,7 +20,7 @@ from strategy_core import research_stats as stats
 from strategy_core import research_trades as trades
 
 from . import panel as research
-from . import periods
+from . import periods, study_traces
 from .databento_common import ROOT
 
 STUDIES = ROOT / "data/research/studies"
@@ -296,7 +296,7 @@ def _folds(dates, first_test):
         yield train & (dates < np.unique(dates[train])[-2]), test_year
 
 
-def volatility_model(panels, horizon=60, every=15, first_test=2015):
+def volatility_model(panels, horizon=60, every=15, first_test=2015, return_trace=False):
     """Forecast the log ratio of forward realized volatility to the current scale.
 
     Declared before reading: walk forward by year from `first_test`, training on all
@@ -310,6 +310,10 @@ def volatility_model(panels, horizon=60, every=15, first_test=2015):
     plain = [n for n in names if not n.endswith("_s") and not n.startswith("clock")]
     x, dates, picks = _matrix(panels, every, names)
     y = np.concatenate([np.asarray(p.label(target))[r] for p, r in zip(panels, picks, strict=True)])
+    product = np.concatenate(
+        [np.full(len(r), p.product) for p, r in zip(panels, picks, strict=True)]
+    )
+    where = np.concatenate(list(picks))
     slot = np.concatenate(
         [
             research._clock_slots(np.asarray(p.base("end_ns"))[r] - research.MINUTE) // 15
@@ -319,7 +323,7 @@ def volatility_model(panels, horizon=60, every=15, first_test=2015):
     key = x[:, -1].astype(int) * 100 + slot
     years = dates // 10000
     columns = [names.index(n) for n in plain] + [len(names)]
-    folds = []
+    folds, traced = [], []
     for train, test_year in _folds(dates, first_test):
         test = (years == test_year) & ~np.isnan(y)
         mean = float(np.nanmean(y[train]))
@@ -337,7 +341,9 @@ def volatility_model(panels, horizon=60, every=15, first_test=2015):
                 r2_model_over_clock=stats.r_squared(full, y[test], clock_prediction),
             )
         )
-    return dict(
+        if return_trace:
+            traced.append((product[test], where[test], full, clock_prediction, y[test]))
+    summary = dict(
         declared=volatility_model.__doc__.split("Declared before reading:")[1].strip(),
         target=target,
         sampling=f"every {every} scheduled minutes",
@@ -345,6 +351,38 @@ def volatility_model(panels, horizon=60, every=15, first_test=2015):
         folds=folds,
         mean=_fold_means(folds),
     )
+    if not return_trace:
+        return summary
+    by_product = {}
+    if traced:
+        p_all = np.concatenate([t[0] for t in traced])
+        r_all = np.concatenate([t[1] for t in traced])
+        f_all = np.concatenate([t[2] for t in traced])
+        c_all = np.concatenate([t[3] for t in traced])
+        a_all = np.concatenate([t[4] for t in traced])
+        for p in panels:
+            mine = np.flatnonzero(p_all == p.product)
+            order = mine[np.argsort(r_all[mine], kind="stable")]
+            by_product[p.product] = dict(
+                row=r_all[order].astype(np.int32),
+                forecast=f_all[order].astype(np.float32),
+                clock=c_all[order].astype(np.float32),
+                actual=a_all[order].astype(np.float32),
+            )
+    else:
+        for p in panels:
+            by_product[p.product] = dict(
+                row=np.empty(0, np.int32),
+                forecast=np.empty(0, np.float32),
+                clock=np.empty(0, np.float32),
+                actual=np.empty(0, np.float32),
+            )
+    trace = dict(
+        study="volatility",
+        options=dict(horizon=horizon, every=every, first_test=first_test),
+        products=by_product,
+    )
+    return summary, trace
 
 
 def _fold_means(folds):
@@ -373,6 +411,7 @@ def bracket_model(
     seed=7,
     stops="level",
     inputs=None,
+    return_trace=False,
 ):
     """Does a model pick the trend rule's better trades, after costs?
 
@@ -402,20 +441,43 @@ def bracket_model(
     fast, slow = x[:, names.index("mom_60")], x[:, names.index("mom_240")]
     side = np.where(np.sign(fast) == np.sign(slow), np.sign(fast), 0.0)
     gross, hit, last, gap, dollars = [], [], [], [], []
+    entry_row_parts, entry_px_parts, stop_px_parts, target_px_parts, exit_px_parts = (
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
     start = 0
     for p, r in zip(panels, picks, strict=True):
-        found = _bracket(p, r, side[start : start + len(r)], horizon, entry, stops)
+        side_p = side[start : start + len(r)]
+        found = _bracket(p, r, side_p, horizon, entry, stops)
         gross.append(found[0])
         hit.append(found[1])
         last.append(found[2])
         gap.append(found[3])
-        dollars.append(
-            np.asarray(p.base("sigma"), np.float64)[r] * np.sqrt(horizon) * _multiplier(p.product)
-        )
+        unit_p = np.asarray(p.base("sigma"), np.float64)[r] * np.sqrt(horizon)
+        dollars.append(unit_p * _multiplier(p.product))
+        if return_trace:
+            close_p = np.asarray(p.base("close"), np.float64)
+            open_p = np.asarray(p.base("open"), np.float64)
+            e_row = np.minimum(r + 1, len(close_p) - 1) if entry == "next_open" else r
+            e_px = open_p[e_row] if entry == "next_open" else close_p[r]
+            entry_row_parts.append(e_row)
+            entry_px_parts.append(e_px)
+            stop_px_parts.append(close_p[r] - side_p * research.STOP * unit_p)
+            target_px_parts.append(close_p[r] + side_p * research.TARGET * unit_p)
+            exit_px_parts.append(e_px + side_p * found[0] * unit_p)
         start += len(r)
     gross, hit, last = np.concatenate(gross), np.concatenate(hit), np.concatenate(last)
     gap = np.concatenate(gap)
     dollars = np.concatenate(dollars)  # US dollars of one unit of result, for one contract
+    if return_trace:
+        entry_row_all = np.concatenate(entry_row_parts)
+        entry_px_all = np.concatenate(entry_px_parts)
+        stop_px_all = np.concatenate(stop_px_parts)
+        target_px_all = np.concatenate(target_px_parts)
+        exit_px_all = np.concatenate(exit_px_parts)
     product = np.concatenate(
         [np.full(len(r), p.product) for p, r in zip(panels, picks, strict=True)]
     )
@@ -436,7 +498,7 @@ def bracket_model(
     x = np.column_stack([x, side])
     years = dates // 10000
     usable = (side != 0) & ~np.isnan(gross) & ~np.isnan(cost)
-    folds, kept = [], []
+    folds, kept, traced = [], [], []
     for train, test_year in _folds(dates, first_test):
         train = train & usable
         test = (years == test_year) & usable
@@ -478,6 +540,20 @@ def bracket_model(
                 gap[test],
             )
         )
+        if return_trace:
+            traced.append(
+                (
+                    side[test],
+                    forecast,
+                    chance,
+                    cost[test],
+                    entry_row_all[test],
+                    entry_px_all[test],
+                    stop_px_all[test],
+                    target_px_all[test],
+                    exit_px_all[test],
+                )
+            )
     all_dates = np.concatenate([k[0] for k in kept])
     net = np.concatenate([k[1] for k in kept])
     take = np.concatenate([k[2] for k in kept])
@@ -526,7 +602,7 @@ def bracket_model(
             ledger_n=np.bincount(book, minlength=len(days)).tolist(),
             ledger_usd=np.bincount(book, weights=usd[held & mine], minlength=len(days)).tolist(),
         )
-    return dict(
+    summary = dict(
         declared=bracket_model.__doc__.split("Declared before reading:")[1].strip(),
         horizon=horizon,
         entry=entry,
@@ -550,6 +626,58 @@ def bracket_model(
         ),
         passed=bool(policy["se"] > 0 and policy["mean"] > 2 * policy["se"]),
     )
+    if not return_trace:
+        return summary
+    row_all = np.concatenate([k[6] for k in kept])
+    exit_all = np.concatenate([k[7] for k in kept])
+    hit_all = np.concatenate([k[9] for k in kept])
+    side_all = np.concatenate([t[0] for t in traced])
+    forecast_all = np.concatenate([t[1] for t in traced])
+    chance_all = np.concatenate([t[2] for t in traced])
+    cost_all = np.concatenate([t[3] for t in traced])
+    entry_r_all = np.concatenate([t[4] for t in traced])
+    entry_p_all = np.concatenate([t[5] for t in traced])
+    stop_p_all = np.concatenate([t[6] for t in traced])
+    target_p_all = np.concatenate([t[7] for t in traced])
+    exit_p_all = np.concatenate([t[8] for t in traced])
+    trace_products = {}
+    for p in panels:
+        mine = np.flatnonzero(names_of == p.product)
+        order = mine[np.argsort(row_all[mine], kind="stable")]
+        trace_products[p.product] = dict(
+            row=row_all[order].astype(np.int32),
+            entry_row=entry_r_all[order].astype(np.int32),
+            exit_row=exit_all[order].astype(np.int32),
+            side=side_all[order].astype(np.int8),
+            take=take[order].astype(np.uint8),
+            ledger=held[order].astype(np.uint8),
+            hit=hit_all[order].astype(np.int8),
+            forecast=forecast_all[order].astype(np.float32),
+            chance=chance_all[order].astype(np.float32),
+            cost=cost_all[order].astype(np.float32),
+            gross=gross_all[order].astype(np.float32),
+            net=net[order].astype(np.float32),
+            usd=usd[order].astype(np.float32),
+            entry_price=entry_p_all[order].astype(np.float64),
+            stop_price=stop_p_all[order].astype(np.float64),
+            target_price=target_p_all[order].astype(np.float64),
+            exit_price=exit_p_all[order].astype(np.float64),
+        )
+    trace = dict(
+        study="bracket",
+        options=dict(
+            horizon=horizon,
+            every=every,
+            first_test=first_test,
+            entry=entry,
+            cost_model=cost_model,
+            offset=offset,
+            seed=seed,
+            stops=stops,
+        ),
+        products=trace_products,
+    )
+    return summary, trace
 
 
 def direction_model(
@@ -847,12 +975,63 @@ def stored(name, panels, out=STUDIES, **options):
     return found
 
 
-def _keep(identity, result, out=STUDIES):
-    """Store a summary under its identity."""
+def evidence_by_digest(out, summary_folder, sha256):
+    """Read a published summary matching exact `sha256`, checking its live folder first
+    and then `<out>/evidence/<sha256>.json` if the folder was later rewritten in place."""
+    out = Path(out)
+    live = out / summary_folder / "summary.json"
+    if live.is_file():
+        raw = live.read_bytes()
+        if hashlib.sha256(raw).hexdigest() == sha256:
+            return live, json.loads(raw)
+    archived = out / study_traces.EVIDENCE_DIR / f"{sha256}.json"
+    if archived.is_file():
+        raw = archived.read_bytes()
+        if hashlib.sha256(raw).hexdigest() == sha256:
+            return archived, json.loads(raw)
+    raise FileNotFoundError(
+        f"Published summary {summary_folder} matching digest {sha256} was not found"
+    )
+
+
+def verify_verdict(verdict_path, out=None):
+    """Verify every recorded evidence summary of a published robustness verdict by digest."""
+    path = Path(verdict_path)
+    if path.is_dir():
+        path = path / "summary.json"
+    verdict = json.loads(path.read_bytes())
+    studies_root = Path(out) if out is not None else path.parent.parent
+    evidence = verdict.get("evidence")
+    if not evidence:
+        raise ValueError(f"{path} has no recorded evidence digests")
+    resolved = []
+    for item in evidence:
+        source, summary = evidence_by_digest(studies_root, item["summary"], item["sha256"])
+        resolved.append(dict(item, source=str(source), summary_data=summary))
+    return dict(
+        verdict=str(path),
+        passed=bool(verdict.get("passed", False)),
+        count=len(resolved),
+        resolved=resolved,
+    )
+
+
+def _keep(identity, result, out=STUDIES, trace=None):
+    """Store a summary atomically under its identity, archiving any overwritten bytes and
+    the new bytes by SHA-256 digest so prior verdicts stay verifiable. When `trace` is
+    provided, publish it atomically beside the summary tied to its digest."""
     study_id = _study_id(identity)
-    folder = Path(out) / f"{identity['study']}-{study_id[:12]}"
+    out = Path(out)
+    folder = out / f"{identity['study']}-{study_id[:12]}"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "summary.json").write_text(json.dumps(identity | result, indent=1, default=float))
+    summary_path = folder / "summary.json"
+    if summary_path.is_file():
+        study_traces.archive_bytes(out, summary_path.read_bytes())
+    payload = json.dumps(identity | result, indent=1, default=float).encode("utf-8")
+    summary_sha256 = study_traces.archive_bytes(out, payload)
+    study_traces._write_atomic(summary_path, payload)
+    if trace is not None:
+        study_traces.write_trace(folder, study_id, summary_sha256, trace)
     return dict(study=identity["study"], folder=str(folder), study_id=study_id)
 
 
@@ -863,4 +1042,7 @@ def run(name, products, root=research.PANELS, out=STUDIES, inputs_of=None, **opt
     if inputs_of:
         options["inputs"] = _inputs([research.latest(p, "development", root) for p in inputs_of])
     identity = _identity(name, panels, options)
+    if name in ("bracket", "volatility"):
+        summary, trace = STUDY[name](panels, return_trace=True, **options)
+        return _keep(identity, summary, out, trace=trace)
     return _keep(identity, STUDY[name](panels, **options), out)

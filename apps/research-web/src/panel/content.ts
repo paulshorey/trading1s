@@ -1,5 +1,6 @@
 import type {
   Band,
+  Box,
   Content,
   Layer,
   LegendItem,
@@ -18,15 +19,45 @@ import {
   tickDigits,
   title,
 } from "@/signals/format";
-import { DOWN, EVENT_COLORS, FLAT, SERIOUS, UP, WARN } from "@/signals/panes";
+import {
+  DOWN,
+  EVENT_COLORS,
+  FLAT,
+  lowerBound,
+  SERIOUS,
+  UP,
+  WARN,
+} from "@/signals/panes";
 import type {
+  BracketTrace,
   Display,
   PanelPivot,
   PanelPivots,
   PanelTimeline,
   PanelWindow,
+  VolatilityTrace,
 } from "@/panel/data";
 import { unitName } from "@/units";
+
+export type StudySettings = {
+  bracket: string;
+  volatility: string;
+  decisions: boolean;
+  brackets: boolean;
+  bracketForecast: boolean;
+  equity: boolean;
+  volForecast: boolean;
+};
+
+export const STUDY_DEFAULTS: StudySettings = {
+  bracket: "",
+  volatility: "",
+  decisions: true,
+  brackets: true,
+  bracketForecast: true,
+  equity: true,
+  volForecast: true,
+};
 
 export type PanelSettings = {
   zone: string;
@@ -42,6 +73,7 @@ export type PanelSettings = {
   sessions: boolean;
   /** A condition on the inputs, such as `mom_60 > 0; rsi_15 < 40`, shaded where it held. */
   where: string;
+  study: StudySettings;
 };
 
 export const PANEL_DEFAULTS: PanelSettings = {
@@ -62,6 +94,7 @@ export const PANEL_DEFAULTS: PanelSettings = {
   events: true,
   sessions: true,
   where: "",
+  study: STUDY_DEFAULTS,
 };
 
 const LINE = "#338ced";
@@ -120,10 +153,13 @@ export function buildPanelContent(input: {
   settings: PanelSettings;
   pivots: PanelPivots | null;
   events: EventsData | null;
+  bracketTrace?: BracketTrace | null;
+  volTrace?: VolatilityTrace | null;
   inset: number;
   format(t: number, kind: "full" | "date"): string;
 }): { content: Content; notes: string[] } {
-  const { timeline, data, settings, events, pivots } = input;
+  const { timeline, data, settings, events, pivots, bracketTrace, volTrace } =
+    input;
   const notes: string[] = [];
   if (!data || !data.t.length)
     return {
@@ -165,6 +201,7 @@ export function buildPanelContent(input: {
           down: DOWN,
         },
         ...pivotLayers(pivots, settings.pivots, notes),
+        ...studyDecisionLayers(bracketTrace ?? null, settings.study, notes),
       ],
       legend: (i) => {
         if (i === null) return [];
@@ -272,6 +309,161 @@ export function buildPanelContent(input: {
       outcomes.get(name) ?? "",
       WARN,
     );
+
+  // Study panes: out-of-sample bracket forecast, volatility forecast, and ledger equity.
+  if (
+    bracketTrace &&
+    !bracketTrace.stale &&
+    settings.study.bracketForecast &&
+    bracketTrace.forecast_series &&
+    bracketTrace.forecast_series.t.length
+  ) {
+    const fs = bracketTrace.forecast_series;
+    const h = bracketTrace.options?.horizon ?? 60;
+    panes.push({
+      id: "study:bracket",
+      title: `Bracket forecast · ${h}m (OOS)`,
+      weight: 1.1,
+      layers: [
+        { type: "hlines", items: [{ y: 0, color: GUIDE }] },
+        {
+          type: "line",
+          t: fs.t,
+          y: fs.actual,
+          color: WARN + "cc",
+          width: 1.2,
+          gap: Infinity,
+        },
+        {
+          type: "line",
+          t: fs.t,
+          y: fs.forecast,
+          color: LINE,
+          width: 1.5,
+          gap: Infinity,
+        },
+        {
+          type: "line",
+          t: fs.t,
+          y: fs.cost,
+          color: "#e8eef1aa",
+          width: 1.1,
+          dash: [4, 3],
+          gap: Infinity,
+        },
+      ],
+      legend: (index) => {
+        if (index === null) return [];
+        const k = nearestAt(fs.t, t[index]);
+        if (k < 0) return [];
+        return [
+          { label: "forecast", value: signed(fs.forecast[k]), color: LINE },
+          { label: "cost", value: fixed(fs.cost[k]), color: "#e8eef1" },
+          { label: "realized", value: signed(fs.actual[k]), color: WARN },
+          { label: fs.take[k] ? "traded" : "declined" },
+        ];
+      },
+    });
+  }
+
+  if (
+    volTrace &&
+    !volTrace.stale &&
+    settings.study.volForecast &&
+    volTrace.series &&
+    volTrace.series.t.length
+  ) {
+    const vs = volTrace.series;
+    const h = volTrace.horizon ?? 60;
+    panes.push({
+      id: "study:volatility",
+      title: `Volatility forecast · ${h}m (OOS)`,
+      weight: 1.1,
+      layers: [
+        { type: "hlines", items: [{ y: 0, color: GUIDE }] },
+        {
+          type: "line",
+          t: vs.t,
+          y: vs.actual,
+          color: WARN + "cc",
+          width: 1.2,
+          gap: Infinity,
+        },
+        {
+          type: "line",
+          t: vs.t,
+          y: vs.clock,
+          color: "#93a1aaaa",
+          width: 1.1,
+          dash: [4, 3],
+          gap: Infinity,
+        },
+        {
+          type: "line",
+          t: vs.t,
+          y: vs.forecast,
+          color: LINE,
+          width: 1.5,
+          gap: Infinity,
+        },
+      ],
+      legend: (index) => {
+        if (index === null) return [];
+        const k = nearestAt(vs.t, t[index]);
+        if (k < 0) return [];
+        return [
+          { label: "model", value: signed(vs.forecast[k]), color: LINE },
+          { label: "clock", value: signed(vs.clock[k]), color: "#93a1aa" },
+          { label: "realized", value: signed(vs.actual[k]), color: WARN },
+        ];
+      },
+    });
+  }
+
+  if (
+    bracketTrace &&
+    !bracketTrace.stale &&
+    settings.study.equity &&
+    bracketTrace.equity &&
+    bracketTrace.equity.t.length
+  ) {
+    const eq = bracketTrace.equity;
+    const steps = { t: [] as number[], y: [] as number[] };
+    let prev = 0;
+    for (let i = 0; i < eq.t.length; i++) {
+      const next = eq.cum_usd[i] ?? prev;
+      steps.t.push(eq.t[i], eq.t[i]);
+      steps.y.push(prev, next);
+      prev = next;
+    }
+    const color = eq.net_usd >= 0 ? UP : DOWN;
+    panes.push({
+      id: "study:equity",
+      title: `Ledger equity · 1 pos (${bracketTrace.options?.horizon ?? 60}m)`,
+      weight: 1.0,
+      format: (v) =>
+        (v < 0 ? "−$" : "$") + compact(Math.abs(v)),
+      layers: [
+        { type: "hlines", items: [{ y: 0, color: GUIDE }] },
+        { type: "line", t: steps.t, y: steps.y, color, width: 1.5 },
+      ],
+      legend: (index) => {
+        if (index === null) return [];
+        const k = lowerBound(eq.t, t[index] + 1) - 1;
+        const cum = k < 0 ? 0 : (eq.cum_usd[k] ?? 0);
+        return [
+          { label: "closed", value: String(k + 1) },
+          {
+            label: "cumulative",
+            value:
+              (cum < 0 ? "−$" : "$") +
+              Math.abs(Math.round(cum)).toLocaleString(),
+            color,
+          },
+        ];
+      },
+    });
+  }
 
   const rows = timeline.ladders.flatMap((ladder) =>
     settings.ladders[ladder.id]
@@ -501,4 +693,106 @@ function classText([, , side, , cls]: PanelPivot) {
   if (cls === 2) return "";
   if (cls === 0) return side > 0 ? "EH" : "EL";
   return (cls > 0 ? "H" : "L") + (side > 0 ? "H" : "L");
+}
+
+function nearestAt(seriesT: number[], target: number): number {
+  if (!seriesT.length) return -1;
+  const k = lowerBound(seriesT, target + 1) - 1;
+  return k >= 0 ? k : 0;
+}
+
+/** Rule decisions and policy trades from a bracket study trace: hollow triangles where
+ * the model declined the rule's trade, solid triangles where the policy traded, with
+ * exit crosses, trade paths, and stop/target boxes when few enough trades are visible. */
+function studyDecisionLayers(
+  trace: BracketTrace | null,
+  study: StudySettings,
+  notes: string[],
+): Layer[] {
+  if (!trace || trace.stale || !study.decisions) return [];
+  if (trace.decisions === null) {
+    notes.push(
+      `${(trace.count ?? 0).toLocaleString()} rule decisions in range. Zoom in to draw them on price.`,
+    );
+    return [];
+  }
+  const d = trace.decisions;
+  if (!d || !d.t.length) return [];
+  let takenCount = 0;
+  for (let i = 0; i < d.take.length; i++) if (d.take[i]) takenCount++;
+  const detailed = takenCount <= 160;
+  const boxes: Box[] = [];
+  const paths: Segment[] = [];
+  const marks: Marker[] = [];
+  for (let i = 0; i < d.t.length; i++) {
+    const side = d.side[i];
+    const shape = side > 0 ? "up" : "down";
+    if (!d.take[i]) {
+      const px = d.decision_price[i];
+      if (px != null)
+        marks.push({
+          t: d.t[i],
+          y: px,
+          shape,
+          color: "#93a1aa",
+          size: detailed ? 4.5 : 3,
+          hollow: true,
+        });
+      continue;
+    }
+    const entry = d.entry_price[i];
+    const exit = d.exit_price[i];
+    if (entry == null || exit == null) continue;
+    const won = (d.net[i] ?? 0) > 0;
+    const led = Boolean(d.ledger[i]);
+    if (detailed && study.brackets) {
+      const stop = d.stop_price[i];
+      const target = d.target_price[i];
+      if (target != null)
+        boxes.push({
+          t0: d.entry_t[i],
+          t1: d.exit_t[i],
+          y0: entry,
+          y1: target,
+          color: UP + (led ? "24" : "14"),
+        });
+      if (stop != null)
+        boxes.push({
+          t0: d.entry_t[i],
+          t1: d.exit_t[i],
+          y0: entry,
+          y1: stop,
+          color: DOWN + (led ? "24" : "14"),
+        });
+    }
+    paths.push({
+      t0: d.entry_t[i],
+      y0: entry,
+      t1: d.exit_t[i],
+      y1: exit,
+      color: (won ? UP : DOWN) + (led ? "" : "88"),
+      width: led ? 1.8 : 1.1,
+    });
+    marks.push(
+      {
+        t: d.entry_t[i],
+        y: entry,
+        shape,
+        color: led ? "#e8eef1" : "#7db7f5",
+        size: detailed ? (led ? 5.5 : 4.5) : 3,
+      },
+      {
+        t: d.exit_t[i],
+        y: exit,
+        shape: "cross",
+        color: won ? UP : DOWN,
+        size: detailed ? 4 : 2.5,
+      },
+    );
+  }
+  const layers: Layer[] = [];
+  if (boxes.length) layers.push({ type: "boxes", items: boxes });
+  if (paths.length) layers.push({ type: "segments", items: paths });
+  if (marks.length) layers.push({ type: "markers", items: marks });
+  return layers;
 }
