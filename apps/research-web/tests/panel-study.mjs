@@ -73,7 +73,13 @@ try {
   await page.getByRole("button", { name: /Where/ }).click();
   const findSheet = page.getByRole("complementary", { name: "Find where" });
   await findSheet.getByRole("button", { name: "Clear" }).click();
-  await Promise.all([windowRestored, bracketRestored, volRestored]);
+  const [winResp, brResp, vlResp] = await Promise.all([
+    windowRestored,
+    bracketRestored,
+    volRestored,
+  ]);
+  await Promise.all([winResp.finished(), brResp.finished(), vlResp.finished()]);
+  await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
 
   // 2. Open Study sheet, verify metadata, digest, and ledger trade stepping.
   await page.getByRole("button", { name: /Study/ }).click();
@@ -106,7 +112,9 @@ try {
         r.status() === 200,
     );
     await nextTradeBtn.click();
-    await Promise.all([settledWindow, settledTrace]);
+    const [sw, st] = await Promise.all([settledWindow, settledTrace]);
+    await Promise.all([sw.finished(), st.finished()]);
+    await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
   }
 
   // 3. Applying a Find condition while a study is active must hide study traces again.
@@ -122,7 +130,8 @@ try {
       r.status() === 200,
   );
   await findAgain.getByRole("button", { name: "Shade" }).click();
-  await shadedWindow;
+  await (await shadedWindow).finished();
+  await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
   await page.getByText("study traces hidden while shading").waitFor({
     timeout: 10000,
   });
@@ -142,7 +151,9 @@ try {
       r.status() === 200,
   );
   await findAgain.getByRole("button", { name: "Clear" }).click();
-  await Promise.all([clearedWindow, restoredAfterClear]);
+  const [cw, rc] = await Promise.all([clearedWindow, restoredAfterClear]);
+  await Promise.all([cw.finished(), rc.finished()]);
+  await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
 
   const events = [];
   let injectedMismatch = false;
@@ -178,16 +189,14 @@ try {
     }
     const response = await route.fetch();
     const body = await response.json();
-    if (
+    const isRecovered =
       injectedMismatch &&
       url.includes(`run=${bracketId}`) &&
       !body.stale &&
-      url.includes(`digest=${body.summary_sha256}`)
-    ) {
-      events.push("recovered_trace");
-      resolveRecovered(body);
-    }
+      url.includes(`digest=${body.summary_sha256}`);
+    if (isRecovered) events.push("recovered_trace");
     await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
+    if (isRecovered) resolveRecovered(body);
   });
   // Trigger a fresh trace fetch by switching bracket to None and back to bracketId.
   await page.getByRole("button", { name: /Study/ }).click();
@@ -209,7 +218,12 @@ try {
   if (!recoveredBody?.equity) {
     failures.push("recovered trace missing equity payload");
   }
-  await page.waitForTimeout(100);
+  if ((recoveredBody?.equity?.trades ?? 0) > 0) {
+    await studyAgain
+      .getByRole("button", { name: /Next ledger trade/ })
+      .locator("xpath=self::button[not(@disabled)]")
+      .waitFor({ timeout: 10000 });
+  }
   if (await studyAgain.getByRole("alert").count()) {
     failures.push("Study sheet kept an error alert after successful digest recovery");
   }
