@@ -347,8 +347,9 @@ try {
   await card.getByText(/Look 2 in the log/).waitFor();
   await card.getByText(/2 looks, 1 check\./).waitFor();
 
-  // A 409 conflict retires the read ID, removes the Retry button, and consumes the
-  // check confirmation so neither Retry nor Read 2019–2022 stays active.
+  // A 409 conflict deletes the persisted record (strictly shrinking sessionStorage so
+  // refresh cannot resurrect Retry), removes the Retry button, and consumes the check
+  // confirmation so neither Retry nor Read 2019–2022 stays active.
   await page.route("**/api/panel/outcomes*", async (route) => {
     await route.fulfill({
       status: 409,
@@ -368,6 +369,12 @@ try {
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).waitFor();
   await sheet.getByText(/confirmed 2019–2022 check/).waitFor();
   await page.unroute("**/api/panel/outcomes*");
+  // Reloading after the 409 must not reopen a Retry button.
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
+  await page.keyboard.press("w");
+  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
+    failures.push("reloading after a 409 reopened a Retry button");
   aborting = false;
 
   // A card that arrives after the sheet closed survives switching products AND a full
@@ -414,18 +421,53 @@ try {
   await product.selectOption("ES");
   await page.getByText("Research panel · one minute").waitFor();
   await product.blur();
-  // Refresh BEFORE opening Find: quota stripped the card, so Retry recovers Look 4 under
-  // its original read ID with zero new log entries.
+  // Refresh BEFORE opening Find: quota stripped the card into "uncached". Explicit
+  // View saved recovers Look 4 under its original read ID with zero new log entries,
+  // while starting a fresh read from an uncached record allocates a new ID.
   await page.reload();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
   await sheet.getByText(/could not be cached in this tab/).first().waitFor();
+  const savedIds = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem("trading1s.panel.reads.v1") || "[]").map(
+      (r) => ({ id: r.id, status: r.status, span: r.request.span }),
+    ),
+  );
+  if (!savedIds.some((r) => r.status === "uncached"))
+    failures.push("quota fallback did not mark completed record as uncached");
   await sheet
-    .getByRole("button", { name: "Retry failed 2010–2018 read" })
+    .getByRole("button", { name: "View saved 2010–2018 read" })
     .first()
     .click();
   await card.getByText(/Look 4 in the log/).waitFor({ timeout: 20000 });
   await card.getByText(/4 looks, 1 check\./).waitFor();
+  // Verify a fresh confirmed check from an uncached check record allocates a NEW ID
+  // (intercepted before hitting the server so looks.jsonl stays at 4 entries).
+  const uncachedCheckId = savedIds.find((r) => r.span === "check")?.id;
+  let freshCheckId = "";
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    freshCheckId = new URL(route.request().url()).searchParams.get("read") || "";
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ...savedCardJson,
+        span: "check",
+        years: "2019 to 2022",
+        look: { number: 5, condition_looks: 5, condition_checks: 2 },
+      }),
+    });
+  });
+  await sheet.getByLabel("Products").selectOption("all");
+  await sheet.getByLabel("Entry").selectOption("close");
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await card.getByText(/Look 5 in the log/).waitFor({ timeout: 20000 });
+  if (!freshCheckId || freshCheckId === uncachedCheckId)
+    failures.push(
+      `fresh confirmed check reused uncached check ID: ${uncachedCheckId} -> ${freshCheckId}`,
+    );
+  await page.unroute("**/api/panel/outcomes*");
 
   // Changing the shaded condition hides the previous condition's card, and a late response
   // for the old condition must not appear beside the newly shaded one.
@@ -709,6 +751,29 @@ try {
   )
     failures.push(
       `long clearing date strip/band left edges disagreed: ${JSON.stringify(edges)}`,
+    );
+  // Hover inside the first segment of the 38h45m clearing date (more than 24h before its
+  // close): cursor hit-testing must still resolve the daily bucket and draw its OHLC legend.
+  const firstSegX = await longPage.evaluate((bandX) => {
+    const canvas = document.querySelector("canvas");
+    const rect = canvas.getBoundingClientRect();
+    const ratio = canvas.width / rect.width;
+    return rect.left + bandX / ratio + 25;
+  }, edges.bandX);
+  await longPage.mouse.move(firstSegX, 250);
+  await longPage.waitForTimeout(150);
+  const topHasHighlight = await longPage.evaluate((bandX) => {
+    const canvases = document.querySelectorAll("canvas");
+    const top = canvases[1];
+    if (!top) return false;
+    const ctx = top.getContext("2d");
+    if (!ctx) return false;
+    const img = ctx.getImageData(bandX + 10, 100, 1, 1).data;
+    return img[3] > 0; // non-transparent bucket highlight on the top canvas
+  }, edges.bandX);
+  if (!topHasHighlight)
+    failures.push(
+      "hovering in the first segment of a 38h45m clearing date did not hit-test the daily bucket",
     );
   await longPage.close();
   if (shot) await page.screenshot({ path: shot });

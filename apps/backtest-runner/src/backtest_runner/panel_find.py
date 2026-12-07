@@ -244,30 +244,44 @@ def log_look(path, record):
     """Append one look and return the running counts: all looks, and this condition's
     looks and checks. A condition is the same in any order of its clauses. A record whose
     `read` is already logged is a retry of that look: nothing is appended and its counts
-    are returned again."""
+    are returned again. A truncated line left by an interrupted append is skipped (still
+    counted toward total looks) and the next record starts on a fresh line."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
             handle.seek(0)
-            earlier = [json.loads(line) for line in handle if line.strip()]
+            text = handle.read()
+            earlier, unreadable = [], 0
+            for line in text.splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    earlier.append((json.loads(line), unreadable))
+                except json.JSONDecodeError:
+                    unreadable += 1
             read = record.get("read")
             retried = next(
-                (k for k, r in enumerate(earlier) if read is not None and r.get("read") == read),
+                (
+                    k
+                    for k, (r, _) in enumerate(earlier)
+                    if read is not None and r.get("read") == read
+                ),
                 None,
             )
             if retried is None:
-                handle.write(json.dumps(record, separators=(",", ":")) + "\n")
+                lead = "\n" if text and not text.endswith("\n") else ""
+                handle.write(lead + json.dumps(record, separators=(",", ":")) + "\n")
                 handle.flush()
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     if retried is not None:
-        first = earlier[retried]
+        first, bad_before = earlier[retried]
         if _identity(first) != _identity(record):
             raise Conflict("That read ID belongs to another card: read the outcomes again")
-        return _counts(earlier[:retried], first)
-    return _counts(earlier, record)
+        return _counts([r for r, _ in earlier[:retried]], first, bad_before)
+    return _counts([r for r, _ in earlier], record, unreadable)
 
 
 def _identity(record):
@@ -288,11 +302,11 @@ def _key(condition):
     return conditions.key(conditions.parse(condition))
 
 
-def _counts(earlier, record):
+def _counts(earlier, record, unreadable=0):
     this = _key(record["condition"])
     same = [r for r in earlier if r.get("condition") and _key(r["condition"]) == this]
     return dict(
-        number=len(earlier) + 1,
+        number=len(earlier) + unreadable + 1,
         condition_looks=len(same) + 1,
         condition_checks=sum(r.get("span") == "check" for r in same) + (record["span"] == "check"),
     )

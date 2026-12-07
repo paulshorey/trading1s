@@ -207,12 +207,21 @@ type ReadRecord = {
   id: string;
   request: ReadRequest;
   /** "inflight" is persisted before sending so a reload mid-flight resumes as "failed".
-   * "conflict" (409) retires the read ID and requires an explicitly confirmed new read.
-   * "done" keeps the delivered card so a refresh before opening Find does not lose it. */
-  status: "inflight" | "failed" | "conflict" | "done";
+   * "failed" is an unanswered read whose ID is reused on retry or identical re-request.
+   * "uncached" is a delivered card whose payload hit storage quota: explicit recovery
+   * reuses its ID, while a fresh confirmed read gets a new ID and logs a new look.
+   * "done" keeps the delivered card payload in sessionStorage. */
+  status: "inflight" | "failed" | "uncached" | "done";
   message?: string;
   card?: OutcomeCard;
   updatedAt: number;
+};
+
+type ConflictBanner = {
+  product: string;
+  revision: string;
+  span: "play" | "check";
+  message: string;
 };
 
 const requestKey = (req: ReadRequest) =>
@@ -247,9 +256,9 @@ function loadRecords(): Map<string, ReadRecord> {
           } else if (rec.status === "done" && rec.card === undefined) {
             result.set(rec.key, {
               ...rec,
-              status: "failed",
+              status: "uncached",
               message:
-                "The card could not be cached in this tab: retry to view it without logging a new look.",
+                "The card could not be cached in this tab: recover it to view without logging a new look.",
             });
           } else {
             result.set(rec.key, rec);
@@ -268,7 +277,7 @@ function saveRecords(records: Map<string, ReadRecord>): boolean {
   // Apply the size cap only to finished records; keep unresolved failed/in-flight reads
   // until delivery or terminal conflict so their read IDs are never lost to eviction.
   const finished = [...records.values()]
-    .filter((r) => r.status === "done" || r.status === "conflict")
+    .filter((r) => r.status === "done" || r.status === "uncached")
     .sort((a, b) => a.updatedAt - b.updatedAt);
   while (finished.length > MAX_RECORDS) {
     const drop = finished.shift();
@@ -283,16 +292,17 @@ function saveRecords(records: Map<string, ReadRecord>): boolean {
     return true;
   } catch {
     // If card payloads hit storage quota, drop the payloads and mark those completed
-    // reads recoverable so refreshing can still fetch them under their original read IDs.
+    // reads "uncached" so explicit recovery reuses their IDs while fresh checks still
+    // allocate new IDs and count as new looks.
     try {
       const compact: ReadRecord[] = [...records.values()].map((r) =>
         r.status === "done"
           ? {
               ...r,
-              status: "failed",
+              status: "uncached",
               card: undefined,
               message:
-                "The card could not be cached in this tab: retry to view it without logging a new look.",
+                "The card could not be cached in this tab: recover it to view without logging a new look.",
             }
           : r,
       );
@@ -309,6 +319,9 @@ function saveRecords(records: Map<string, ReadRecord>): boolean {
  * a read's ID nor its delivered card or recovery action. */
 export type Reads = {
   records: Map<string, ReadRecord>;
+  /** Terminal 409 banner held in memory; the conflicted record itself is deleted from
+   * sessionStorage (shrinking storage, so it cannot hit quota or reopen on refresh). */
+  conflicts: Map<string, ConflictBanner>;
   /** True while a read is in flight: one read at a time, so cards cannot cross. */
   pending: boolean;
   listeners: Set<() => void>;
@@ -316,6 +329,7 @@ export type Reads = {
 
 export const newReads = (): Reads => ({
   records: loadRecords(),
+  conflicts: new Map(),
   pending: false,
   listeners: new Set(),
 });
@@ -377,12 +391,12 @@ export function FindSheet({
     )
     .sort((a, b) => b.updatedAt - a.updatedAt)[0];
   const card = latestCard?.card;
-  const failedReads = mine
-    .filter((r) => r.status === "failed")
+  const recoverable = mine
+    .filter((r) => r.status === "failed" || r.status === "uncached")
     .sort((a, b) => b.updatedAt - a.updatedAt);
-  const conflict = mine
-    .filter((r) => r.status === "conflict")
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const savedConflict = reads.conflicts.get(product);
+  const conflict =
+    savedConflict?.revision === timeline.revision ? savedConflict : undefined;
   const [checking, setChecking] = useState(false);
   const known = new Set(timeline.features.map(([name]) => name));
   const families = new Map<string, string[]>();
@@ -404,9 +418,7 @@ export function FindSheet({
     // Consume the check confirmation on submission; recovery uses Retry failed check.
     setChecking(false);
     // Clear any earlier terminal conflict banner for this product once a new read starts.
-    for (const [k, rec] of reads.records)
-      if (rec.status === "conflict" && rec.request.chosen[0] === req.chosen[0])
-        reads.records.delete(k);
+    reads.conflicts.delete(req.chosen[0]);
     // The chart shades the condition the card describes.
     if (req.where !== where) onApply(req.where);
     const key = requestKey(req);
@@ -456,20 +468,32 @@ export function FindSheet({
         saveRecords(reads.records);
       })
       .catch((e: Error) => {
-        // A 409 retires the read ID and the retry button: the user must confirm a new read.
-        // A rebuilt primary panel also triggers a timeline reload so stale records clear.
+        // A 409 deletes the record from storage (strictly shrinking storage so quota
+        // cannot preserve an old inflight entry across refresh) and shows an in-memory
+        // conflict notice requiring explicit confirmation for any new read.
         const isConflict = e instanceof ApiError && e.status === 409;
         const rebuilt = isConflict && e.message.includes("was rebuilt");
-        reads.records.set(key, {
-          key,
-          id,
-          request: req,
-          status: isConflict ? "conflict" : "failed",
-          message: e.message,
-          updatedAt: Date.now(),
-        });
-        saveRecords(reads.records);
-        if (rebuilt) onStale(req.chosen[0], req.revision);
+        if (isConflict) {
+          reads.records.delete(key);
+          saveRecords(reads.records);
+          reads.conflicts.set(req.chosen[0], {
+            product: req.chosen[0],
+            revision: req.revision,
+            span: req.span,
+            message: e.message,
+          });
+          if (rebuilt) onStale(req.chosen[0], req.revision);
+        } else {
+          reads.records.set(key, {
+            key,
+            id,
+            request: req,
+            status: "failed",
+            message: e.message,
+            updatedAt: Date.now(),
+          });
+          saveRecords(reads.records);
+        }
       })
       .finally(() => {
         reads.pending = false;
@@ -635,14 +659,14 @@ export function FindSheet({
           <p className="hint error">{conflict.message}</p>
           <p className="hint">
             Start a new{" "}
-            {conflict.request.span === "check"
+            {conflict.span === "check"
               ? "confirmed 2019–2022 check"
               : "2010–2018 read"}{" "}
             above if you want to log another look.
           </p>
         </div>
       )}
-      {failedReads.map((rec) => (
+      {recoverable.map((rec) => (
         <div className="failed-read" key={rec.key}>
           <p className="hint error">{rec.message}</p>
           <div className="actions">
@@ -658,7 +682,7 @@ export function FindSheet({
             </span>
             <span className="spacer" />
             <button disabled={busy} onClick={() => retryFailed(rec)}>
-              Retry failed{" "}
+              {rec.status === "uncached" ? "View saved " : "Retry failed "}
               {rec.request.span === "check"
                 ? "2019–2022 check"
                 : "2010–2018 read"}

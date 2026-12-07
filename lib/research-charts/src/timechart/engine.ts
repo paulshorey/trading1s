@@ -791,8 +791,13 @@ export class TimeChartEngine {
     const snap = this.content.snap;
     if (cursor && cursor.index !== null && snap) {
       const us = this.positions(snap);
+      const starts = this.content.snapStarts
+        ? this.positions(this.content.snapStarts)
+        : null;
       const x0 = this.x(
-        this.left(us, cursor.index, this.content.snapStep ?? 0),
+        starts
+          ? starts[cursor.index]
+          : this.left(us, cursor.index, this.content.snapStep ?? 0),
       );
       const x1 = this.x(us[cursor.index]);
       ctx.fillStyle = "rgba(190, 210, 220, 0.07)";
@@ -923,8 +928,13 @@ export class TimeChartEngine {
     const snap = this.content.snap;
     if (snap?.length) {
       const us = this.positions(snap);
+      const starts = this.content.snapStarts
+        ? this.positions(this.content.snapStarts)
+        : null;
       const i = Math.min(us.length - 1, lower(us, u));
-      const from = this.left(us, i, this.content.snapStep ?? 0);
+      const from = starts
+        ? starts[i]
+        : this.left(us, i, this.content.snapStep ?? 0);
       if (u > from - 1e-6 && u <= us[i] + 1e-6) index = i;
     }
     const hits: Hit[] = [];

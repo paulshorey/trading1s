@@ -397,7 +397,17 @@ export function buildPanelContent(input: {
     notes.push(
       `Shaded where ${data.condition} held: darker where more minutes held.`,
     );
-  return { content: { panes, vlines, bands, snap: t, snapStep: step }, notes };
+  return {
+    content: {
+      panes,
+      vlines,
+      bands,
+      snap: t,
+      snapStarts: data.match_start,
+      snapStep: step,
+    },
+    notes,
+  };
 }
 
 /** Shade the buckets where a condition held, in three strengths by the share of minutes

@@ -597,3 +597,32 @@ def test_a_retry_after_failure_before_logging_accepts_a_rebuilt_secondary_panel(
     assert card["look"] == dict(number=1, condition_looks=1, condition_checks=1)
     logged = [json.loads(line) for line in looks.read_text().splitlines()]
     assert len(logged) == 1 and logged[0]["revisions"] == {"ES": es_rev, "NQ": nq_rev_after}
+
+
+def test_a_truncated_append_does_not_block_later_looks_or_retries(tmp_path):
+    """If an interrupted write leaves a partial JSON line at the end of looks.jsonl,
+    the prior look stays intact and retrying appends the check on a fresh line once."""
+    outcome_panel(tmp_path / "panel", "ES")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    rev = charts._load("ES").revision
+    first = panel_find.outcomes(
+        charts, ["ES"], "mom_60 > 0", span="play", looks=looks, revision=rev, read="prior-read-1"
+    )
+    assert first["look"]["number"] == 1
+    # Simulate an interrupted append leaving a partial record with no trailing newline.
+    with open(looks, "a") as handle:
+        handle.write('{"at":"2026-12-07T00:00:00+00:00","read":"cut-short')
+    recovered = panel_find.outcomes(
+        charts, ["ES"], "mom_60 > 0", span="check", looks=looks, revision=rev, read="check-after-1"
+    )
+    # Prior look (1) + truncated line (1) + this check (1) = look 3; 1 check for this condition.
+    assert recovered["look"] == dict(number=3, condition_looks=2, condition_checks=1)
+    # Retrying the same read ID returns the same counts without appending again.
+    again = panel_find.outcomes(
+        charts, ["ES"], "mom_60 > 0", span="check", looks=looks, revision=rev, read="check-after-1"
+    )
+    assert again["look"] == recovered["look"]
+    lines = looks.read_text().splitlines()
+    assert len(lines) == 3 and json.loads(lines[0])["read"] == "prior-read-1"
+    assert json.loads(lines[2])["read"] == "check-after-1"
