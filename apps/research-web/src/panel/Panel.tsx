@@ -680,7 +680,8 @@ function Workspace({
   }, [activeBracket]);
   useEffect(() => {
     tradeIndex.current = null;
-  }, [activeBracket, activeBracketDigest]);
+    setTradeNote(undefined);
+  }, [activeBracket, activeBracketDigest, where]);
   useEffect(() => {
     volRetries.current = 0;
     setVolError(undefined);
@@ -692,7 +693,6 @@ function Workspace({
   useEffect(() => {
     setBracketTrace(null);
     setViewBracketTrace(null);
-    setTradeNote(undefined);
     if (
       where ||
       !activeBracket ||
@@ -966,6 +966,7 @@ function Workspace({
   const leaveJump = useCallback(() => {
     anchor.current = null;
     tradeIndex.current = null;
+    setTradeNote(undefined);
     if (pending.current) {
       jumps.current++;
       pending.current = false;
@@ -1059,6 +1060,7 @@ function Workspace({
     jumpAbort.current?.abort();
     anchor.current = null;
     tradeIndex.current = null;
+    setTradeNote(undefined);
     setFound(undefined);
     change({ where: next });
   };

@@ -98,24 +98,28 @@ try {
     }
   }
   const nextTradeBtn = sheet.getByRole("button", { name: /Next ledger trade/ });
-  if (await nextTradeBtn.isEnabled()) {
-    const settledWindow = page.waitForResponse(
-      (r) =>
-        r.url().includes("/api/panel/window") &&
-        r.url().includes("step=60") &&
-        r.status() === 200,
-    );
-    const settledTrace = page.waitForResponse(
-      (r) =>
-        r.url().includes("/api/panel/trace") &&
-        r.url().includes(`run=${bracketId}`) &&
-        r.status() === 200,
-    );
-    await nextTradeBtn.click();
-    const [sw, st] = await Promise.all([settledWindow, settledTrace]);
-    await Promise.all([sw.finished(), st.finished()]);
-    await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
-  }
+  // Wait for the bracket trace to populate React state and enable ledger navigation.
+  await nextTradeBtn
+    .locator("xpath=self::button[not(@disabled)]")
+    .waitFor({ timeout: 10000 });
+  const settledWindow = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/window") &&
+      r.url().includes("step=60") &&
+      r.status() === 200,
+  );
+  const settledTrace = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`run=${bracketId}`) &&
+      r.status() === 200,
+  );
+  await nextTradeBtn.click();
+  const [sw, st] = await Promise.all([settledWindow, settledTrace]);
+  await Promise.all([sw.finished(), st.finished()]);
+  await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
+  // Trade note must survive the cross-window trace refresh after stepping to the trade.
+  await sheet.getByText(/Ledger trade \d+ of \d+:/).waitFor({ timeout: 5000 });
 
   // 3. Applying a Find condition while a study is active must hide study traces again.
   await page.getByRole("button", { name: "Find where" }).click();
@@ -158,7 +162,11 @@ try {
   const events = [];
   let injectedMismatch = false;
   let resolveRecovered;
-  const recovered = new Promise((resolve) => (resolveRecovered = resolve));
+  let rejectRecovered;
+  const recovered = new Promise((resolve, reject) => {
+    resolveRecovered = resolve;
+    rejectRecovered = reject;
+  });
   await page.route("**/api/panel/studies*", async (route) => {
     const response = await route.fetch();
     if (injectedMismatch) events.push("studies_refresh");
@@ -194,9 +202,18 @@ try {
       url.includes(`run=${bracketId}`) &&
       !body.stale &&
       url.includes(`digest=${body.summary_sha256}`);
-    if (isRecovered) events.push("recovered_trace");
+    if (isRecovered) {
+      events.push("recovered_trace");
+      try {
+        await route.fulfill({ response, body: JSON.stringify(body) });
+      } catch (err) {
+        rejectRecovered(err);
+        return;
+      }
+      resolveRecovered(body);
+      return;
+    }
     await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
-    if (isRecovered) resolveRecovered(body);
   });
   // Trigger a fresh trace fetch by switching bracket to None and back to bracketId.
   await page.getByRole("button", { name: /Study/ }).click();
@@ -215,15 +232,15 @@ try {
   ) {
     failures.push(`unexpected digest recovery order: ${events.join(",")}`);
   }
-  if (!recoveredBody?.equity) {
-    failures.push("recovered trace missing equity payload");
+  if (!recoveredBody?.equity || !(recoveredBody.equity.trades > 0)) {
+    failures.push(
+      `recovered trace must report positive ledger trades, got ${JSON.stringify(recoveredBody?.equity)}`,
+    );
   }
-  if ((recoveredBody?.equity?.trades ?? 0) > 0) {
-    await studyAgain
-      .getByRole("button", { name: /Next ledger trade/ })
-      .locator("xpath=self::button[not(@disabled)]")
-      .waitFor({ timeout: 10000 });
-  }
+  await studyAgain
+    .getByRole("button", { name: /Next ledger trade/ })
+    .locator("xpath=self::button[not(@disabled)]")
+    .waitFor({ timeout: 10000 });
   if (await studyAgain.getByRole("alert").count()) {
     failures.push("Study sheet kept an error alert after successful digest recovery");
   }
@@ -540,12 +557,20 @@ try {
   await page.waitForTimeout(300);
 
   // Independent navigation back to All (~50%) must clear tradeIndex so Next lands on Trade 3 (80%),
-  // NOT Trade 2 (which a stale cursor from Trade 1 would have selected).
+  // NOT Trade 2 (which a stale cursor from Trade 1 would have selected), and the trade note
+  // must stay visible after the cross-window trace refresh settles.
   await allBtn.click();
   await page.waitForTimeout(300);
+  const trade3Trace = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`digest=${digestV1}`) &&
+      r.status() === 200,
+  );
   await nextBtn.click();
+  await (await trade3Trace).finished();
+  await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
   await navSheet.getByText(/Ledger trade 3 of 4:/).waitFor({ timeout: 5000 });
-  await page.waitForTimeout(350);
 
   // Now the view sits at Trade 3 (80%) with tradeIndex = 2. Switch the backend to a same-ID
   // rewrite (`digestV2`) whose 4 trades sit at 10%, 20%, 85%, 95%. Clicking Next steps to v1's
