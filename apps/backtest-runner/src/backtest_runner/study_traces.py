@@ -40,6 +40,20 @@ EVIDENCE_DIR = "evidence"
 DEFAULT_DECISION_LIMIT = 1500
 DECISION_LIMIT = 2000
 SERIES_CAP = 2000
+BRACKET_INT_ARRAYS = ("row", "entry_row", "exit_row", "side", "hit")
+BRACKET_BOOL_INT_ARRAYS = ("take", "ledger", "exit_at_open")
+BRACKET_FLOAT_ARRAYS = (
+    "forecast",
+    "chance",
+    "cost",
+    "gross",
+    "net",
+    "usd",
+    "entry_price",
+    "stop_price",
+    "target_price",
+    "exit_price",
+)
 BRACKET_REQUIRED_ARRAYS = (
     "row",
     "entry_row",
@@ -59,6 +73,8 @@ BRACKET_REQUIRED_ARRAYS = (
     "target_price",
     "exit_price",
 )
+VOLATILITY_INT_ARRAYS = ("row",)
+VOLATILITY_FLOAT_ARRAYS = ("forecast", "clock", "actual")
 VOLATILITY_REQUIRED_ARRAYS = ("row", "forecast", "clock", "actual")
 _TRACE_CACHE_MAX = 16
 _TRACE_CACHE: OrderedDict[tuple, dict] = OrderedDict()
@@ -138,6 +154,8 @@ def publish_lock(folder: Path):
     """Serialize summary and trace publications targeting the same study folder."""
     folder = Path(folder)
     _ensure_dir_durable(folder)
+    if folder.parent != folder:
+        _fsync_dir(folder.parent)
     with open(folder / ".publish.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -149,18 +167,17 @@ def publish_lock(folder: Path):
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
-    Returns the lowercase hex SHA-256 digest of `payload`. Even when the target already
-    exists with matching bytes, its parent directory is synced so a retry after an
-    earlier directory-sync failure finishes durability before reporting success.
+    Returns the lowercase hex SHA-256 digest of `payload`. Both `evidence/` and its
+    parent `out` directory are synced on both creation and idempotent retry paths so a
+    prior directory-sync failure cannot leave the archive directory entry undurable.
     """
     out = Path(out)
     digest = hashlib.sha256(payload).hexdigest()
     target = out / EVIDENCE_DIR / f"{digest}.json"
-    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
-        _fsync_dir(target.parent)
-        _fsync_dir(out)
-        return digest
-    _write_atomic(target, payload)
+    if not (target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest):
+        _write_atomic(target, payload)
+    _fsync_dir(target.parent)
+    _fsync_dir(out)
     return digest
 
 
@@ -187,8 +204,8 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
             product_meta[product] = dict(file=out_file.name, rows=rows, sha256=digest)
         _fsync_dir(staging_dir)
         os.replace(staging_dir, final_dir)
-        _fsync_dir(folder)
         renamed = True
+        _fsync_dir(folder)
         manifest = dict(
             trace_version=TRACE_VERSION,
             study=trace["study"],
@@ -334,6 +351,8 @@ def _load_manifest_raw(folder: Path):
         return None
     if not isinstance(manifest.get("options", {}), dict):
         return None
+    if not isinstance(manifest.get("created_at", ""), str):
+        return None
     summary_sha256 = manifest.get("summary_sha256", "")
     if not isinstance(summary_sha256, str):
         return None
@@ -449,11 +468,23 @@ def _panel_matches(summary: dict, panel) -> bool:
     return recorded_peers == current_peers
 
 
+def _mapping(obj, key: str) -> dict:
+    val = obj.get(key) if isinstance(obj, dict) else None
+    if val is None:
+        return {}
+    if not isinstance(val, dict):
+        raise ValueError(f"Expected mapping for {key!r}")
+    return val
+
+
 def _headline(study: str, summary: dict, product: str) -> dict:
     if study == "bracket":
-        prod = summary.get("by_product", {}).get(product, {})
-        led = summary.get("ledger", {}).get(product, {})
-        daily = summary.get("daily", {}).get(product, {})
+        prod = _mapping(_mapping(summary, "by_product"), product)
+        led = _mapping(_mapping(summary, "ledger"), product)
+        daily = _mapping(_mapping(summary, "daily"), product)
+        dates = daily.get("date", [])
+        if not isinstance(dates, list):
+            raise ValueError("Expected list for daily dates")
         return _finite(
             dict(
                 policy_trades=prod.get("policy_trades", 0),
@@ -465,12 +496,14 @@ def _headline(study: str, summary: dict, product: str) -> dict:
                 ledger_usd_per_trade=led.get("usd_per_trade"),
                 ledger_drawdown_usd=led.get("drawdown_usd"),
                 ledger_winners=led.get("winners"),
-                dates=len(daily.get("date", [])),
+                dates=len(dates),
                 passed=bool(summary.get("passed", False)),
             )
         )
-    mean = summary.get("mean", {})
+    mean = _mapping(summary, "mean")
     folds = summary.get("folds", [])
+    if not isinstance(folds, list) or not all(isinstance(f, dict) for f in folds):
+        raise ValueError("Expected list of fold mappings")
     return _finite(
         dict(
             rows=sum(int(f.get("rows", 0)) for f in folds),
@@ -511,6 +544,9 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                 study = manifest["study"]
                 folds = summary.get("folds", [])
                 test_years = [int(f["test_year"]) for f in folds if "test_year" in f]
+                created_at = manifest.get("created_at", "")
+                if not isinstance(created_at, str):
+                    continue
                 items.append(
                     dict(
                         id=entry.name,
@@ -518,7 +554,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                         study_id=manifest["study_id"],
                         summary_sha256=summary_sha256,
                         trace_version=manifest["trace_version"],
-                        created_at=manifest.get("created_at", ""),
+                        created_at=created_at,
                         products=[p[0] for p in summary.get("panels", [])],
                         options=_finite(manifest.get("options", {})),
                         test_years=test_years,
@@ -526,7 +562,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                         headline=_headline(study, summary, product),
                     )
                 )
-            except (OSError, ValueError, KeyError, TypeError, FileNotFoundError):
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, FileNotFoundError):
                 continue
     items.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
     return dict(product=product, panel=panel_id, revision=rev, studies=items)
@@ -609,6 +645,9 @@ def _load_prepared_trace(
     n_decisions = len(arrays["row"]) if np.asarray(arrays["row"]).ndim == 1 else -1
     if n_decisions < 0:
         raise ValueError(f"Trace {run_id!r} has non-1D row array")
+    int_names = BRACKET_INT_ARRAYS if study == "bracket" else VOLATILITY_INT_ARRAYS
+    bool_int_names = BRACKET_BOOL_INT_ARRAYS if study == "bracket" else ()
+    float_names = BRACKET_FLOAT_ARRAYS if study == "bracket" else VOLATILITY_FLOAT_ARRAYS
     for name in checked:
         arr = np.asarray(arrays[name])
         if arr.ndim != 1 or len(arr) != n_decisions:
@@ -616,6 +655,14 @@ def _load_prepared_trace(
                 f"Trace {run_id!r} array {name!r} has invalid shape {arr.shape} "
                 f"(expected ({n_decisions},))"
             )
+        if name in int_names and arr.dtype.kind not in ("i", "u"):
+            raise ValueError(f"Trace {run_id!r} array {name!r} must be integer, got {arr.dtype}")
+        if name in bool_int_names and arr.dtype.kind not in ("i", "u", "b"):
+            raise ValueError(
+                f"Trace {run_id!r} array {name!r} must be integer or bool, got {arr.dtype}"
+            )
+        if name in float_names and arr.dtype.kind not in ("f", "i", "u"):
+            raise ValueError(f"Trace {run_id!r} array {name!r} must be numeric, got {arr.dtype}")
 
     def ts_of(rows: np.ndarray, at_open: bool = False) -> np.ndarray:
         if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= n_rows):

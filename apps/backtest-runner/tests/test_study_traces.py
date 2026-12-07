@@ -280,11 +280,76 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert Path(verified["resolved"][0]["source"]).parent.name == study_traces.EVIDENCE_DIR
     assert verified["resolved"][0]["sha256"] == original_sha
     assert "rewritten_for_trace" not in verified["resolved"][0]["summary_data"]
-    ev_dir = tmp_path / study_traces.EVIDENCE_DIR
     for item in verdict["evidence"]:
         archived_file = ev_dir / f"{item['sha256']}.json"
         assert archived_file.is_file()
         assert hashlib.sha256(archived_file.read_bytes()).hexdigest() == item["sha256"]
+
+    # 5. Direct `_keep` retry after `evidence/` creation sync fails: remove `evidence/`
+    #    on a legacy summary, fail the dir sync when `evidence/` is first created (before
+    #    any digest file is written), then retry `_keep` with distinct bytes and confirm
+    #    the studies root and `evidence/` are both synced and both digests are archived.
+    direct_root = tmp_path / "direct_retry"
+    direct_id = studies._identity("bracket", [six[1]], dict(horizon=60, offset=0, seed=77))
+    direct_v1 = studies._keep(direct_id, dict(folds=[dict(test_year=2015)], rev=1), direct_root)
+    direct_folder = Path(direct_v1["folder"])
+    direct_old_bytes = (direct_folder / "summary.json").read_bytes()
+    direct_old_sha = hashlib.sha256(direct_old_bytes).hexdigest()
+    direct_ev = direct_root / study_traces.EVIDENCE_DIR
+    shutil.rmtree(direct_ev)
+    assert not direct_ev.exists()
+
+    def fail_on_direct_ev_create(path):
+        if Path(path) == direct_ev:
+            raise OSError("direct evidence dir creation sync failed")
+        return real_fsync_dir(path)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(study_traces, "_fsync_dir", fail_on_direct_ev_create)
+        with pytest.raises(OSError, match="direct evidence dir creation sync failed"):
+            studies._keep(direct_id, dict(folds=[dict(test_year=2015)], rev=2), direct_root)
+    # `evidence/` now exists empty while the legacy summary is untouched.
+    assert direct_ev.is_dir() and not list(direct_ev.glob("*.json"))
+    assert (direct_folder / "summary.json").read_bytes() == direct_old_bytes
+
+    direct_synced: list[Path] = []
+    with monkeypatch.context() as rec:
+        rec.setattr(
+            study_traces,
+            "_fsync_dir",
+            lambda p: (direct_synced.append(Path(p)), real_fsync_dir(p))[1],
+        )
+        studies._keep(direct_id, dict(folds=[dict(test_year=2015)], rev=2), direct_root)
+    direct_new_sha = hashlib.sha256((direct_folder / "summary.json").read_bytes()).hexdigest()
+    assert direct_new_sha != direct_old_sha
+    assert direct_ev in direct_synced and direct_root in direct_synced
+    assert (direct_ev / f"{direct_old_sha}.json").read_bytes() == direct_old_bytes
+    assert (direct_ev / f"{direct_new_sha}.json").is_file()
+
+    # 6. Staging dir-sync failure right after `os.replace(staging_dir, final_dir)` must
+    #    clean up `final_dir` (since `trace.json` was not updated yet) and leave zero
+    #    orphan `trace-v1-*` directories on disk.
+    orphan_root = tmp_path / "orphan_stage"
+    orphan_id = studies._identity("bracket", [six[1]], dict(horizon=60, offset=0, seed=78))
+    orphan_folder = orphan_root / f"bracket-{studies._study_id(orphan_id)[:12]}"
+
+    def fail_stage_folder_sync(path):
+        if Path(path) == orphan_folder and list(orphan_folder.glob("trace-v*")):
+            raise OSError("stage folder sync failed")
+        return real_fsync_dir(path)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(study_traces, "_fsync_dir", fail_stage_folder_sync)
+        with pytest.raises(OSError, match="stage folder sync failed"):
+            studies._keep(
+                orphan_id,
+                dict(folds=[dict(test_year=2015)]),
+                orphan_root,
+                trace=fake_trace,
+            )
+    assert not list(orphan_folder.glob("trace-v*"))
+    assert not list(orphan_folder.glob(".trace-v*"))
+    assert not (orphan_folder / study_traces.TRACE_MANIFEST).exists()
 
 
 def test_robustness_check_rejects_aba_rollback_interleaving(tmp_path, monkeypatch):
@@ -834,7 +899,9 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     bad_shape_arrays = {
         name: np.array([in_2015], dtype=np.int32)
         if name in ("row", "entry_row", "exit_row")
-        else np.array([1], dtype=np.float32)
+        else np.array([1], dtype=np.int8)
+        if name in (*study_traces.BRACKET_INT_ARRAYS, *study_traces.BRACKET_BOOL_INT_ARRAYS)
+        else np.array([1.0], dtype=np.float32)
         for name in study_traces.BRACKET_REQUIRED_ARRAYS
     }
     bad_shape_arrays["forecast"] = np.array([[0.2]], dtype=np.float32)
@@ -846,6 +913,75 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     )
     bad_shape_run = Path(bad_shape_kept["folder"]).name
 
+    # 5. A digest-valid volatility trace with non-numeric (string) forecast dtype.
+    bad_dtype_id = studies._identity("volatility", [gc], dict(horizon=15, seed=204))
+    bad_dtype_kept = studies._keep(
+        bad_dtype_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array(["bad"]),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    bad_dtype_run = Path(bad_dtype_kept["folder"]).name
+
+    # 6. A digest-valid volatility trace whose manifest sets `"created_at": null`.
+    null_created_id = studies._identity("volatility", [gc], dict(horizon=15, seed=205))
+    null_created_kept = studies._keep(
+        null_created_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    null_created_folder = Path(null_created_kept["folder"])
+    null_manifest = json.loads(
+        (null_created_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    ) | dict(created_at=None)
+    (null_created_folder / study_traces.TRACE_MANIFEST).write_text(
+        json.dumps(null_manifest), encoding="utf-8"
+    )
+
+    # 7. A digest-valid volatility summary with `"mean": []` (non-mapping nested field).
+    bad_mean_id = studies._identity("volatility", [gc], dict(horizon=15, seed=206))
+    bad_mean_kept = studies._keep(
+        bad_mean_id,
+        dict(folds=[dict(test_year=2015)], mean=[]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    bad_mean_run = Path(bad_mean_kept["folder"]).name
+
     charts = PanelCharts(root)
     listed = study_traces.list_studies(charts, "GC", out)
     assert [s["id"] for s in listed["studies"]] == [healthy_id]
@@ -855,7 +991,13 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     # Each malformed run is rejected cleanly on direct trace load.
     with pytest.raises(FileNotFoundError):
         study_traces.load_trace(charts, "GC", list_folder.name, t0, t1, out)
+    with pytest.raises(FileNotFoundError):
+        study_traces.load_trace(charts, "GC", null_created_folder.name, t0, t1, out)
     with pytest.raises(ValueError, match="missing required arrays"):
         study_traces.load_trace(charts, "GC", incomplete_run, t0, t1, out)
     with pytest.raises(ValueError, match="invalid shape"):
         study_traces.load_trace(charts, "GC", bad_shape_run, t0, t1, out)
+    with pytest.raises(ValueError, match="must be numeric"):
+        study_traces.load_trace(charts, "GC", bad_dtype_run, t0, t1, out)
+    with pytest.raises(ValueError, match="Expected mapping"):
+        study_traces.load_trace(charts, "GC", bad_mean_run, t0, t1, out)
