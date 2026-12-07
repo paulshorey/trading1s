@@ -191,7 +191,7 @@ function Card({ card }: { card: OutcomeCard }) {
 }
 
 const UNANSWERED_KEY = "trading1s.panel.unanswered.v1";
-const ERRORS_KEY = "trading1s.panel.errors.v1";
+const ATTEMPTS_KEY = "trading1s.panel.attempts.v1";
 const MAX_UNANSWERED = 32;
 
 export type ReadRequest = {
@@ -203,7 +203,14 @@ export type ReadRequest = {
   revision: string;
 };
 
-type SavedError = { request: ReadRequest; message: string };
+type Attempt = {
+  id: string;
+  request: ReadRequest;
+  /** "inflight" is persisted before sending so a reload mid-flight resumes as "failed".
+   * "conflict" (409) retires the read ID and requires an explicitly confirmed new read. */
+  status: "inflight" | "failed" | "conflict";
+  message?: string;
+};
 
 function loadUnanswered(): Map<string, string> {
   try {
@@ -241,51 +248,70 @@ function saveUnanswered(unanswered: Map<string, string>) {
   }
 }
 
-function loadErrors(): Map<string, SavedError> {
+function loadAttempts(): Map<string, Attempt> {
   try {
-    const raw = sessionStorage.getItem(ERRORS_KEY);
+    const raw = sessionStorage.getItem(ATTEMPTS_KEY);
     if (!raw) return new Map();
     const parsed: unknown = JSON.parse(raw);
-    if (Array.isArray(parsed))
-      return new Map(
-        parsed.filter(
-          (entry): entry is [string, SavedError] =>
-            Array.isArray(entry) &&
-            entry.length === 2 &&
-            typeof entry[0] === "string" &&
-            typeof entry[1] === "object" &&
-            entry[1] !== null &&
-            typeof (entry[1] as SavedError).message === "string" &&
-            typeof (entry[1] as SavedError).request?.where === "string",
-        ),
-      );
+    if (Array.isArray(parsed)) {
+      const result = new Map<string, Attempt>();
+      for (const entry of parsed) {
+        if (
+          Array.isArray(entry) &&
+          entry.length === 2 &&
+          typeof entry[0] === "string" &&
+          typeof entry[1] === "object" &&
+          entry[1] !== null &&
+          typeof (entry[1] as Attempt).id === "string" &&
+          typeof (entry[1] as Attempt).request?.where === "string"
+        ) {
+          const item = entry[1] as Attempt;
+          // A reload found an in-flight read whose old fetch is gone: offer recovery.
+          result.set(
+            entry[0],
+            item.status === "inflight"
+              ? {
+                  ...item,
+                  status: "failed",
+                  message:
+                    "The previous read was interrupted before its answer arrived.",
+                }
+              : item,
+          );
+        }
+      }
+      return result;
+    }
   } catch {
     // Unreadable or unavailable sessionStorage starts empty.
   }
   return new Map();
 }
 
-function saveErrors(errors: Map<string, SavedError>) {
+function saveAttempts(attempts: Map<string, Attempt>) {
   try {
-    if (errors.size)
-      sessionStorage.setItem(ERRORS_KEY, JSON.stringify([...errors]));
-    else sessionStorage.removeItem(ERRORS_KEY);
+    if (attempts.size)
+      sessionStorage.setItem(ATTEMPTS_KEY, JSON.stringify([...attempts]));
+    else sessionStorage.removeItem(ATTEMPTS_KEY);
   } catch {
     // Ignore storage quota or privacy-mode errors.
   }
 }
 
 /** Outcome reads, kept above the sheet and the product's workspace, so closing the sheet,
- * switching products or refreshing loses neither a read's ID nor its result or error. */
+ * switching products or refreshing loses neither a read's ID nor its result or recovery. */
 export type Reads = {
   /** Read IDs by request, persisted in sessionStorage until the card arrives: a retry
    * after a lost answer or refresh reuses the ID and is not logged twice. */
   unanswered: Map<string, string>;
   /** The last card delivered for each product, bound to its revision and condition. */
-  cards: Map<string, { revision: string; condition: string; card: OutcomeCard }>;
-  /** The last failed read for each product, persisted so reopening or refreshing can retry
-   * the exact request and ID without reconstructing its settings. */
-  errors: Map<string, SavedError>;
+  cards: Map<
+    string,
+    { revision: string; condition: string; card: OutcomeCard }
+  >;
+  /** The latest unfinished or failed attempt for each product, persisted before send so
+   * closing, switching or refreshing mid-flight can recover the exact request and ID. */
+  attempts: Map<string, Attempt>;
   /** True while a read is in flight: one read at a time, so cards cannot cross. */
   pending: boolean;
   listeners: Set<() => void>;
@@ -294,7 +320,7 @@ export type Reads = {
 export const newReads = (): Reads => ({
   unanswered: loadUnanswered(),
   cards: new Map(),
-  errors: loadErrors(),
+  attempts: loadAttempts(),
   pending: false,
   listeners: new Set(),
 });
@@ -345,9 +371,12 @@ export function FindSheet({
     applied !== ""
       ? savedCard.card
       : undefined;
-  const savedError = reads.errors.get(product);
+  const savedAttempt = reads.attempts.get(product);
   const failed =
-    savedError?.request.revision === timeline.revision ? savedError : undefined;
+    savedAttempt?.request.revision === timeline.revision &&
+    savedAttempt.status !== "inflight"
+      ? savedAttempt
+      : undefined;
   const [checking, setChecking] = useState(false);
   const known = new Set(timeline.features.map(([name]) => name));
   const families = new Map<string, string[]>();
@@ -366,9 +395,6 @@ export function FindSheet({
   const execute = (req: ReadRequest) => {
     if (reads.pending) return;
     reads.pending = true;
-    reads.errors.delete(req.chosen[0]);
-    saveErrors(reads.errors);
-    changed(reads);
     // The chart shades the condition the card describes.
     if (req.where !== where) onApply(req.where);
     const key = JSON.stringify([
@@ -378,14 +404,17 @@ export function FindSheet({
       req.entry,
       req.revision,
     ]);
-    // A read keeps its ID until its card arrives, so a retry after a lost answer, even
-    // from a reopened sheet or refreshed tab, is the look the server may already have logged.
-    const { unanswered } = reads;
+    // Persist the request, ID and in-flight status before sending so a refresh mid-flight
+    // recovers the exact request and ID without logging a second look.
+    const { unanswered, attempts } = reads;
     const id =
       unanswered.get(key) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     unanswered.set(key, id);
     saveUnanswered(unanswered);
+    attempts.set(req.chosen[0], { id, request: req, status: "inflight" });
+    saveAttempts(attempts);
+    changed(reads);
     panels
       .outcomes(req.chosen, req.where, req.span, req.entry, req.revision, id)
       .then((next) => {
@@ -393,28 +422,32 @@ export function FindSheet({
           unanswered.delete(key);
           saveUnanswered(unanswered);
         }
+        if (attempts.get(req.chosen[0])?.id === id) {
+          attempts.delete(req.chosen[0]);
+          saveAttempts(attempts);
+        }
         reads.cards.set(req.chosen[0], {
           revision: req.revision,
           condition: writeClauses(readClauses(req.where)),
           card: next,
         });
-        reads.errors.delete(req.chosen[0]);
-        saveErrors(reads.errors);
         setChecking(false);
       })
       .catch((e: Error) => {
-        // Only a conflict, an ID already logged for another card, needs a new read. Any
-        // other failure may have followed a logged look, so the ID is kept.
-        if (
-          e instanceof ApiError &&
-          e.status === 409 &&
-          unanswered.get(key) === id
-        ) {
+        // A 409 retires the read ID and the retry button: the user must confirm a new read.
+        // Any other failure may have followed a logged look, so the ID and retry stay.
+        const conflict = e instanceof ApiError && e.status === 409;
+        if (conflict && unanswered.get(key) === id) {
           unanswered.delete(key);
           saveUnanswered(unanswered);
         }
-        reads.errors.set(req.chosen[0], { request: req, message: e.message });
-        saveErrors(reads.errors);
+        attempts.set(req.chosen[0], {
+          id,
+          request: req,
+          status: conflict ? "conflict" : "failed",
+          message: e.message,
+        });
+        saveAttempts(attempts);
       })
       .finally(() => {
         reads.pending = false;
@@ -433,7 +466,7 @@ export function FindSheet({
     });
 
   const retryFailed = () => {
-    if (!failed) return;
+    if (!failed || failed.status !== "failed") return;
     const req = failed.request;
     setScope(req.scope);
     setEntry(req.entry);
@@ -579,25 +612,35 @@ export function FindSheet({
       {failed && (
         <div className="failed-read">
           <p className="hint error">{failed.message}</p>
-          <div className="actions">
-            <span className="hint">
-              {failed.request.where} ·{" "}
-              {failed.request.scope === "all"
-                ? `All ${products.length} products`
-                : failed.request.chosen[0]}{" "}
-              ·{" "}
-              {failed.request.entry === "close"
-                ? "Enter at the close"
-                : "Enter at next open"}
-            </span>
-            <span className="spacer" />
-            <button disabled={busy} onClick={retryFailed}>
-              Retry failed{" "}
+          {failed.status === "failed" ? (
+            <div className="actions">
+              <span className="hint">
+                {failed.request.where} ·{" "}
+                {failed.request.scope === "all"
+                  ? `All ${products.length} products`
+                  : failed.request.chosen[0]}{" "}
+                ·{" "}
+                {failed.request.entry === "close"
+                  ? "Enter at the close"
+                  : "Enter at next open"}
+              </span>
+              <span className="spacer" />
+              <button disabled={busy} onClick={retryFailed}>
+                Retry failed{" "}
+                {failed.request.span === "check"
+                  ? "2019–2022 check"
+                  : "2010–2018 read"}
+              </button>
+            </div>
+          ) : (
+            <p className="hint">
+              Start a new{" "}
               {failed.request.span === "check"
-                ? "2019–2022 check"
-                : "2010–2018 read"}
-            </button>
-          </div>
+                ? "confirmed 2019–2022 check"
+                : "2010–2018 read"}{" "}
+              above if you want to log another look.
+            </p>
+          )}
         </div>
       )}
       {card && <Card key={card.look.number} card={card} />}

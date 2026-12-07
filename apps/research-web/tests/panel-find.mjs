@@ -24,7 +24,10 @@ try {
     failures.push(`page error: ${error.message}`),
   );
   page.on("console", (message) => {
-    if (aborting && /net::ERR_FAILED|status of 500/.test(message.text()))
+    if (
+      aborting &&
+      /net::ERR_FAILED|status of (409|500)/.test(message.text())
+    )
       return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
@@ -213,19 +216,25 @@ try {
     failures.push("the card lacks forward volatility");
   await card.getByText(/Look 1 in the log/).waitFor();
 
-  // A check with non-default settings (All products, Enter at the close) whose answer is
-  // lost survives a full page refresh via sessionStorage; reopening Find shows an explicit
-  // Retry failed check action that replays the exact saved request and ID without logging
-  // a second check; a 500 that arrives after closing and reopening Find still shows its error.
+  // A check with non-default settings (All products, Enter at the close) reloaded WHILE IN
+  // FLIGHT (after the server logs it, before any error fires) must still show its explicit
+  // Retry failed check action after reload, replay All products + close entry + the same ID,
+  // survive a 500 arriving across sheet close/reopen, and return Look 2 with 1 check.
   aborting = true;
   let attempt = 0;
   let releaseFail;
   const failGate = new Promise((resolve) => (releaseFail = resolve));
+  let serverLogged;
+  const loggedGate = new Promise((resolve) => (serverLogged = resolve));
+  let releaseInflight;
+  const inflightGate = new Promise((resolve) => (releaseInflight = resolve));
   await page.route("**/api/panel/outcomes*", async (route) => {
     attempt += 1;
     if (attempt === 1) {
-      await route.fetch(); // logged, then the answer is lost
-      await route.abort();
+      await route.fetch(); // logged on server, held in flight until reload cancels it
+      serverLogged();
+      await inflightGate;
+      await route.abort().catch(() => undefined);
     } else if (attempt === 2) {
       await failGate;
       await route.fulfill({
@@ -240,12 +249,13 @@ try {
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
-  await sheet.locator(".error").waitFor({ timeout: 20000 });
-  // Reload the tab after the lost response: sessionStorage must keep both the read ID and
-  // the failed request so Retry replays All products + close entry instead of the defaults.
+  await loggedGate;
+  // Reload while the request is still in flight (no catch ran on the old page).
   await page.reload();
+  releaseInflight();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
+  await sheet.getByText(/interrupted before its answer arrived/).waitFor();
   await sheet
     .getByRole("button", { name: "Retry failed 2019–2022 check" })
     .click();
@@ -259,6 +269,29 @@ try {
     .click();
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
   await card.getByText(/in ES NQ\. Entry at the close\./).waitFor();
+  await page.unroute("**/api/panel/outcomes*");
+
+  // A 409 conflict retires the read ID and removes the Retry button so a second check
+  // cannot be logged without explicit confirmation.
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: "That read ID belongs to another card: read the outcomes again",
+      }),
+    });
+  });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.getByText(/belongs to another card/).waitFor({ timeout: 20000 });
+  if (
+    await sheet
+      .getByRole("button", { name: /Retry failed/ })
+      .count()
+  )
+    failures.push("a 409 conflict left the Retry button active");
+  await sheet.getByText(/confirmed 2019–2022 check/).waitFor();
   await page.unroute("**/api/panel/outcomes*");
   aborting = false;
   await card.getByText(/Look 2 in the log/).waitFor();
@@ -384,6 +417,44 @@ try {
     failures.push("a late response from the old revision populated a rebuilt panel");
   await page.unroute("**/api/panel/outcomes*");
   await page.unroute("**/api/panel/window*");
+  await page.unroute("**/api/panel/timeline*");
+
+  // A late stretch response for ES returning a changed revision after switching to NQ
+  // must not reload NQ's workspace or close its open sheet.
+  await page.keyboard.press("Escape");
+  let releaseOldJump;
+  const oldJumpGate = new Promise((resolve) => (releaseOldJump = resolve));
+  await page.route("**/api/panel/find*", async (route) => {
+    await oldJumpGate;
+    await route
+      .fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          revision: "stale-es-revision",
+          at: null,
+          until: null,
+        }),
+      })
+      .catch(() => undefined);
+  });
+  await page.getByRole("button", { name: "Next stretch" }).click();
+  await page.waitForTimeout(100);
+  await product.selectOption("NQ");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur();
+  await page.keyboard.press("w");
+  await sheet.waitFor();
+  let nqReloaded = false;
+  await page.route("**/api/panel/timeline*", async (route) => {
+    nqReloaded = true;
+    await route.continue();
+  });
+  releaseOldJump();
+  await page.waitForTimeout(300);
+  if (nqReloaded || !(await sheet.isVisible()))
+    failures.push("a late ES stretch response reloaded the NQ workspace");
+  await page.unroute("**/api/panel/find*");
   await page.unroute("**/api/panel/timeline*");
   if (shot) await page.screenshot({ path: shot });
 } catch (error) {

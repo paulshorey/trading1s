@@ -477,3 +477,39 @@ def test_a_one_tick_move_across_a_tick_size_halving_is_not_counted_as_flat(tmp_p
         assert match["rows"] == 1
         assert match["flat"] == 0.0
         assert match["up"] == 1.0
+
+
+def test_a_play_read_never_indexes_a_label_that_reaches_the_check_years(tmp_path):
+    """A guarded label accessor proves play reads exclude crossing rows before touching
+    any horizon label (fwd, lvol or next_open)."""
+    outcome_panel(tmp_path / "panel", "ES")
+    charts = PanelCharts(tmp_path / "panel")
+    held = charts._load("ES")
+    dates = np.asarray(held.panel.base("date"))
+    last = len(dates) - 1
+    real_label = held.panel.label
+
+    class Guarded:
+        def __init__(self, array, horizon):
+            self.array = array
+            self.horizon = horizon
+
+        def __getitem__(self, idx):
+            rows = np.asarray(idx, dtype=np.int64)
+            end = dates[np.minimum(rows + self.horizon, last)]
+            assert (end < panel_find.SPLIT).all(), (
+                f"play read touched check-crossing label at horizon {self.horizon}"
+            )
+            return self.array[idx]
+
+    def guarded_label(name):
+        arr = real_label(name)
+        if name == "next_open":
+            return Guarded(arr, 1)
+        return Guarded(arr, int(name.split("_")[-1]))
+
+    held.panel.label = guarded_label
+    card = panel_find.outcomes(
+        charts, ["ES"], "mom_60 > 0", span="play", entry="next_open", looks=tmp_path / "looks.jsonl"
+    )
+    assert card["horizons"]["240"]["match"]["rows"] < card["horizons"]["5"]["match"]["rows"]

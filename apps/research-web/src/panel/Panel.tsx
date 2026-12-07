@@ -276,6 +276,15 @@ function Workspace({
    * an answer to an older one is dropped. */
   const jumps = useRef(0);
   const pending = useRef(false);
+  const jumpAbort = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => {
+      jumps.current++;
+      pending.current = false;
+      jumpAbort.current?.abort();
+    },
+    [],
+  );
   const [weights, setWeights] = useState<Record<string, number>>();
   const loaded = useRef<{ key: string; u0: number; u1: number } | null>(null);
 
@@ -677,6 +686,9 @@ function Workspace({
     }
     const ticket = ++jumps.current;
     pending.current = true;
+    jumpAbort.current?.abort();
+    const controller = new AbortController();
+    jumpAbort.current = controller;
     const view = current();
     const mid = (view.u0 + view.u1) / 2;
     const from =
@@ -688,6 +700,7 @@ function Workspace({
         where,
         by > 0 ? { after: from } : { before: from },
         timeline.revision,
+        controller.signal,
       )
       .then((next) => {
         if (ticket !== jumps.current) return;
@@ -720,6 +733,7 @@ function Workspace({
   const applyWhere = (next: string) => {
     jumps.current++;
     pending.current = false;
+    jumpAbort.current?.abort();
     anchor.current = null;
     setFound(undefined);
     change({ where: next });

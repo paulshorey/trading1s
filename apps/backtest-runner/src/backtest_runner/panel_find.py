@@ -47,7 +47,7 @@ def _rows(panel):
 def _read(charts, held, clauses, span, entry):
     """One loaded product's decision rows in the span, with the condition and the
     outcomes."""
-    from .studies import _entry_shift, cost_ticks
+    from .studies import cost_ticks
 
     panel = held.panel
     missing = [n for n in conditions.names(clauses) if n not in held.features]
@@ -72,29 +72,40 @@ def _read(charts, held, clauses, span, entry):
     last = len(dates) - 1
     tick_grid = panel.base("tick")
     decision_tick = tick_grid[rows].astype(np.float64)
-    entry_tick = (
-        tick_grid[np.minimum(rows + 1, last)].astype(np.float64)
-        if entry == "next_open"
-        else decision_tick
-    )
+    entry_rows = np.minimum(rows + 1, last)
+    entry_tick = tick_grid[entry_rows].astype(np.float64) if entry == "next_open" else decision_tick
     for h in research.HORIZONS:
-        move = panel.label(f"fwd_{h}")[rows].astype(np.float64)
-        move = move - _entry_shift(panel, rows, h, entry)
-        # Prices sit on the tick grid, so a move rebuilt from two rounded labels is a
-        # whole number of ticks plus a residue. Across a tick-size change (such as 6E's
-        # halving), count on the finer grid of the decision, entry and endpoint rows so a
-        # one-new-tick move is not rounded to flat.
-        end_tick = tick_grid[np.minimum(rows + h, last)].astype(np.float64)
-        finer = np.minimum(np.minimum(decision_tick, entry_tick), end_tick)
-        ticks = np.round(move * vol * np.sqrt(h) * (decision_tick / finer))
+        end_rows = np.minimum(rows + h, last)
         if span == "play":
-            # Purged at the split: no playground outcome ends in a check year.
-            move = np.where(dates[np.minimum(rows + h, last)] >= SPLIT, np.nan, move)
+            # Purged before reading any outcome label: no play read indexes a row whose
+            # entry or horizon reaches a check year.
+            keep = dates[end_rows] < SPLIT
+            if entry == "next_open":
+                keep &= dates[entry_rows] < SPLIT
+        else:
+            keep = np.ones(len(rows), dtype=bool)
+        kept = rows[keep]
+        move = np.full(len(rows), np.nan)
+        ticks = np.full(len(rows), np.nan)
+        volatility = np.full(len(rows), np.nan)
+        if len(kept):
+            m = panel.label(f"fwd_{h}")[kept].astype(np.float64)
+            if entry == "next_open":
+                m = m - panel.label("next_open")[kept].astype(np.float64) / np.sqrt(h)
+            # Prices sit on the tick grid, so a move rebuilt from two rounded labels is a
+            # whole number of ticks plus a residue. Across a tick-size change (such as
+            # 6E's halving), count on the finer grid of the decision, entry and endpoint
+            # rows so a one-new-tick move is not rounded to flat.
+            end_tick = tick_grid[end_rows[keep]].astype(np.float64)
+            finer = np.minimum(np.minimum(decision_tick[keep], entry_tick[keep]), end_tick)
+            move[keep] = m
+            ticks[keep] = np.round(m * vol[keep] * np.sqrt(h) * (decision_tick[keep] / finer))
+            volatility[keep] = panel.label(f"lvol_{h}")[kept].astype(np.float64)
         found["horizons"][h] = dict(
             move=move,
             ticks=ticks,
             cost=cost / (vol * np.sqrt(h)),
-            volatility=panel.label(f"lvol_{h}")[rows].astype(np.float64),
+            volatility=volatility,
         )
     return found, [], held
 
