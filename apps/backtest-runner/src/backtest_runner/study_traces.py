@@ -453,11 +453,16 @@ def load_trace(
         # `next_open` exits (`hit == 0` and `exit_row == entry_row`) and gap-stop fills
         # (`exit_at_open == 1`) happen at the exit bar's opening boundary.
         entry_t = ts_of(entry_rows, at_open=is_next_open)
-        exit_open = (
-            arrays["exit_at_open"].astype(bool)
-            if "exit_at_open" in arrays
-            else np.zeros(len(rows), dtype=bool)
-        )
+        if "exit_at_open" in arrays:
+            exit_open = arrays["exit_at_open"].astype(bool)
+        elif manifest.get("options", {}).get("stops") == "gap":
+            # Earlier v1 traces without `exit_at_open` still record `side`, `stop_price`,
+            # `exit_price`, and `hit`: a gap stop fills strictly beyond `stop_price`.
+            exit_open = (arrays["hit"] < 0) & (
+                arrays["side"] * (arrays["stop_price"] - arrays["exit_price"]) > 1e-9
+            )
+        else:
+            exit_open = np.zeros(len(rows), dtype=bool)
         if is_next_open:
             exit_open = exit_open | ((arrays["hit"] == 0) & (exit_rows == entry_rows))
         exit_t = np.where(exit_open, ts_of(exit_rows, at_open=True), ts_of(exit_rows))

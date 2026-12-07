@@ -300,6 +300,7 @@ function Workspace({
   );
   const [volTrace, setVolTrace] = useState<VolatilityTrace | null>(null);
   const [tradeNote, setTradeNote] = useState<string>();
+  const tradeIndex = useRef<number | null>(null);
   const bracketRetries = useRef(0);
   const volRetries = useRef(0);
   const [found, setFound] = useState<string>();
@@ -671,6 +672,7 @@ function Workspace({
   const activeVolDigest = activeVolStudy?.summary_sha256 ?? "";
   useEffect(() => {
     bracketRetries.current = 0;
+    tradeIndex.current = null;
     setBracketError(undefined);
   }, [activeBracket]);
   useEffect(() => {
@@ -720,8 +722,12 @@ function Workspace({
           }
           return;
         }
-        bracketRetries.current = 0;
-        setBracketError(undefined);
+        // Only reset bracket retries once the full decision payload arrived (not when
+        // `decisions === null` still requires the visible-range fallback request).
+        if (next.decisions !== null) {
+          bracketRetries.current = 0;
+          setBracketError(undefined);
+        }
         setBracketTrace(next);
       })
       .catch((e: Error) => {
@@ -789,14 +795,15 @@ function Workspace({
         setBracketError(undefined);
         setViewBracketTrace(next);
       })
-      .catch(() => undefined);
+      .catch((e: Error) => {
+        if (!controller.signal.aborted) setBracketError(e.message);
+      });
     return () => controller.abort();
   }, [
     where,
     product,
     activeBracket,
     activeBracketDigest,
-    studyListEpoch,
     traceViewStart,
     traceViewEnd,
     timeline.revision,
@@ -1050,23 +1057,32 @@ function Workspace({
   const stepTrade = (by: 1 | -1) => {
     const eq = shownBracketTrace?.equity;
     if (!eq || !eq.entry_t.length) return;
-    const view = current();
-    const midT = axis.toT(
-      Math.max(0, Math.min(axis.total - 1, (view.u0 + view.u1) / 2)),
-    );
-    let idx = -1;
-    if (by > 0) {
-      const k = lowerBound(eq.entry_t, midT + 61);
-      if (k < eq.entry_t.length) idx = k;
+    let idx: number;
+    if (
+      tradeIndex.current !== null &&
+      tradeIndex.current >= 0 &&
+      tradeIndex.current < eq.entry_t.length
+    ) {
+      idx = tradeIndex.current + by;
     } else {
-      idx = lowerBound(eq.entry_t, midT - 60) - 1;
+      const view = current();
+      const midT = axis.toT(
+        Math.max(0, Math.min(axis.total - 1, (view.u0 + view.u1) / 2)),
+      );
+      if (by > 0) {
+        idx = lowerBound(eq.entry_t, midT + 1);
+      } else {
+        idx = lowerBound(eq.entry_t, midT) - 1;
+      }
     }
-    if (idx < 0) {
+    if (idx < 0 || idx >= eq.entry_t.length) {
       setTradeNote(
         `No ${by > 0 ? "later" : "earlier"} ledger trade in this run`,
       );
       return;
     }
+    tradeIndex.current = idx;
+    const view = current();
     const targetT = eq.entry_t[idx];
     const u = axis.toU(targetT);
     const span = Math.min(view.u1 - view.u0, 8 * 3600);

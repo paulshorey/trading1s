@@ -531,6 +531,28 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
     # Later-bar gap stop: exit_t is the stop bar's opening boundary (`end_ns - 60s`).
     assert d["exit_t"][3] == int((ends_ns[consec + 9] - panel.MINUTE) // panel.NS)
 
+    # Earlier v1 trace without `exit_at_open` recovers the same gap-stop open boundary
+    # from `side`, `stop_price`, `exit_price`, and `hit`.
+    legacy_products = {
+        "GC": {k: v for k, v in fake_trace["products"]["GC"].items() if k != "exit_at_open"}
+    }
+    legacy_id = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", seed=99))
+    legacy_kept = studies._keep(
+        legacy_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=fake_trace | dict(products=legacy_products),
+    )
+    legacy_resp = study_traces.load_trace(
+        charts,
+        "GC",
+        Path(legacy_kept["folder"]).name,
+        int(ends_ns[0] // panel.NS),
+        int(ends_ns[-1] // panel.NS),
+        out,
+    )
+    assert legacy_resp["decisions"]["exit_t"][3] == d["exit_t"][3]
+
 
 def test_combine_publish_archives_legacy_overwritten_and_new_summaries(dev_panels, tmp_path):
     from backtest_runner import combine

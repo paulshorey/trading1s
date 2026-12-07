@@ -178,13 +178,31 @@ try {
   await page.unroute("**/api/panel/trace*");
   await page.unroute("**/api/panel/studies*");
 
-  // 5. Repeated bracket digest mismatches with a healthy sibling volatility run must
-  //    stop retrying and display the bracket error alert (never cleared by volatility).
+  // 5. Padded success (`decisions: null`) followed by repeated visible-range digest
+  //    mismatches with a healthy sibling volatility run must stop retrying (bounded count)
+  //    and display the bracket error alert without being cleared by volatility.
+  let paddedSpan = 0;
+  let visibleMismatches = 0;
   await page.route("**/api/panel/trace*", async (route) => {
-    const url = route.request().url();
-    if (url.includes(`run=${bracketId}`)) {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("run") === bracketId) {
+      const span =
+        Number(url.searchParams.get("end")) -
+        Number(url.searchParams.get("start"));
+      if (!paddedSpan) paddedSpan = span;
       const response = await route.fetch();
       const body = await response.json();
+      if (span >= paddedSpan) {
+        await route
+          .fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ ...body, decisions: null }),
+          })
+          .catch(() => {});
+        return;
+      }
+      visibleMismatches++;
       await route
         .fulfill({
           status: 200,
@@ -209,6 +227,9 @@ try {
     .getByRole("alert")
     .filter({ hasText: "Bracket run changed repeatedly" })
     .waitFor({ timeout: 10000 });
+  if (visibleMismatches !== 3) {
+    failures.push(`expected 3 visible-range mismatch attempts (initial + 2 retries), got ${visibleMismatches}`);
+  }
   await page.unroute("**/api/panel/trace*");
 } finally {
   await browser.close();
