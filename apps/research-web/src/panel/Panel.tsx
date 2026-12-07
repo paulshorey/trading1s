@@ -984,6 +984,7 @@ function Workspace({
           where={settings.where}
           reads={reads}
           onApply={applyWhere}
+          onStale={onStale}
           onClose={() => setFinder(false)}
         />
       )}

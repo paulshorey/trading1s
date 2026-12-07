@@ -136,7 +136,7 @@ def outcomes(
     # Each product is loaded once, so the revision checked is the one the card reads.
     loaded = {product: charts._load(product) for product in products}
     if revision is not None and loaded[products[0]].revision != revision:
-        raise ValueError(f"The {products[0]} panel was rebuilt: reload the page")
+        raise Conflict(f"The {products[0]} panel was rebuilt: reload the page")
     revisions = {}
     for product, held in loaded.items():
         found, missing, held = _read(charts, held, clauses, span, entry)

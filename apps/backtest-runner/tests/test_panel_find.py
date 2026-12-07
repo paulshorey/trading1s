@@ -314,6 +314,12 @@ def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
         with pytest.raises(urllib.error.HTTPError) as conflict:
             urllib.request.urlopen(clash)
         assert conflict.value.code == 409
+        rebuilt = urllib.request.Request(
+            url + "&revision=old-revision&read=page-read-9", method="POST", headers=header
+        )
+        with pytest.raises(urllib.error.HTTPError) as stale:
+            urllib.request.urlopen(rebuilt)
+        assert stale.value.code == 409
     finally:
         server.shutdown()
         server.server_close()

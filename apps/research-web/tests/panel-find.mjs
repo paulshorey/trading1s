@@ -217,11 +217,11 @@ try {
   await card.getByText(/Look 1 in the log/).waitFor();
 
   // A check with non-default settings (All products, Enter at the close) reloaded WHILE IN
-  // FLIGHT (after the server logs it, before any error fires) must still show its explicit
-  // Retry failed check action after reload, replay All products + close entry + the same ID,
-  // survive a 500 arriving across sheet close/reopen, and return Look 2 with 1 check.
+  // FLIGHT (after the server logs it, before any error fires) keeps its recovery action
+  // even after completing another play read on ES; retrying replays All products + close
+  // entry + the original ID, survives a 500 across close/reopen, and recovers Look 2.
   aborting = true;
-  let attempt = 0;
+  let checkAttempt = 0;
   let releaseFail;
   const failGate = new Promise((resolve) => (releaseFail = resolve));
   let serverLogged;
@@ -229,13 +229,18 @@ try {
   let releaseInflight;
   const inflightGate = new Promise((resolve) => (releaseInflight = resolve));
   await page.route("**/api/panel/outcomes*", async (route) => {
-    attempt += 1;
-    if (attempt === 1) {
-      await route.fetch(); // logged on server, held in flight until reload cancels it
+    const isCheck = new URL(route.request().url()).searchParams.get("span") === "check";
+    if (!isCheck) {
+      await route.continue();
+      return;
+    }
+    checkAttempt += 1;
+    if (checkAttempt === 1) {
+      await route.fetch(); // logged on server (Look 2), held in flight until reload
       serverLogged();
       await inflightGate;
       await route.abort().catch(() => undefined);
-    } else if (attempt === 2) {
+    } else if (checkAttempt === 2) {
       await failGate;
       await route.fulfill({
         status: 500,
@@ -250,17 +255,16 @@ try {
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await loggedGate;
-  // Reload while the request is still in flight (no catch ran on the old page).
-  // Evict the unanswered lookup map to verify Retry failed check sends failed.id directly
-  // rather than generating a fresh ID after map eviction.
-  await page.evaluate(() =>
-    sessionStorage.removeItem("trading1s.panel.unanswered.v1"),
-  );
   await page.reload();
   releaseInflight();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
   await sheet.getByText(/interrupted before its answer arrived/).waitFor();
+  // Complete a separate play read on ES (Look 3): the failed check's recovery must stay.
+  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
+  await card.getByText(/Look 3 in the log/).waitFor({ timeout: 20000 });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("w");
   await sheet
     .getByRole("button", { name: "Retry failed 2019–2022 check" })
     .click();
@@ -275,6 +279,9 @@ try {
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
   await card.getByText(/in ES NQ\. Entry at the close\./).waitFor();
   await page.unroute("**/api/panel/outcomes*");
+  // Retrying the logged check returns its original look number and counts at Look 2.
+  await card.getByText(/Look 2 in the log/).waitFor();
+  await card.getByText(/2 looks, 1 check\./).waitFor();
 
   // A 409 conflict retires the read ID, removes the Retry button, and consumes the
   // check confirmation so neither Retry nor Read 2019–2022 stays active.
@@ -290,26 +297,17 @@ try {
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await sheet.getByText(/belongs to another card/).waitFor({ timeout: 20000 });
-  if (
-    await sheet
-      .getByRole("button", { name: /Retry failed/ })
-      .count()
-  )
+  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
     failures.push("a 409 conflict left the Retry button active");
-  if (
-    await sheet
-      .getByRole("button", { name: "Read 2019–2022" })
-      .count()
-  )
+  if (await sheet.getByRole("button", { name: "Read 2019–2022" }).count())
     failures.push("a 409 conflict left the Read 2019–2022 confirmation active");
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).waitFor();
   await sheet.getByText(/confirmed 2019–2022 check/).waitFor();
   await page.unroute("**/api/panel/outcomes*");
   aborting = false;
-  await card.getByText(/Look 2 in the log/).waitFor();
-  await card.getByText(/2 looks, 1 check\./).waitFor();
 
-  // A card that arrives after the sheet closed is shown when it reopens.
+  // A card that arrives after the sheet closed survives switching products AND a full
+  // page refresh before the user reopens Find.
   let releaseCard;
   const cardGate = new Promise((resolve) => (releaseCard = resolve));
   let savedCardJson;
@@ -340,10 +338,13 @@ try {
   await page.unroute("**/api/panel/outcomes*");
   await product.selectOption("ES");
   await page.getByText("Research panel · one minute").waitFor();
-  await product.blur(); // keys typed into a focused select would pick a product
+  await product.blur();
+  // Refresh BEFORE opening Find: the background-delivered card must still appear.
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
-  await card.getByText(/Look 3 in the log/).waitFor();
-  await card.getByText(/3 looks, 1 check\./).waitFor();
+  await card.getByText(/Look 4 in the log/).waitFor();
+  await card.getByText(/4 looks, 1 check\./).waitFor();
 
   // Changing the shaded condition hides the previous condition's card, and a late response
   // for the old condition must not appear beside the newly shaded one.
@@ -377,24 +378,24 @@ try {
   await sheet.getByRole("button", { name: "Shade" }).click();
   await card.getByText(/Look 98 in the log/).waitFor();
 
-  // A rebuilt panel must neither show a cached card from the old revision nor accept a
-  // late response started on the old revision after the timeline reloads.
-  let releaseStale;
-  const staleGate = new Promise((resolve) => (releaseStale = resolve));
+  // A failed check followed by a primary-product rebuild returns 409, reloads the
+  // timeline to the new revision, hides the old revision's card and clears the retry button.
+  aborting = true;
+  let staleAttempt = 0;
   await page.route("**/api/panel/outcomes*", async (route) => {
-    await staleGate;
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ...savedCardJson,
-        look: { number: 99, condition_looks: 99, condition_checks: 1 },
-      }),
-    });
+    staleAttempt += 1;
+    if (staleAttempt === 1) {
+      await route.abort();
+    } else {
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "The ES panel was rebuilt: reload the page",
+        }),
+      });
+    }
   });
-  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
-  await page.keyboard.press("Escape");
-  let bumped = false;
   await page.route("**/api/panel/timeline*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -404,32 +405,31 @@ try {
   await page.route("**/api/panel/window*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
-    if (!bumped) {
-      bumped = true;
-      body.revision = `${body.revision}.rebuilt`;
-      body.t = [];
-      body.columns = {};
-      body.labels = {};
-      body.ladders = {};
-    } else body.revision = `${body.revision}.rebuilt`;
+    body.revision = `${body.revision}.rebuilt`;
     await route.fulfill({ response, body: JSON.stringify(body) });
   });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .waitFor({ timeout: 20000 });
   const reloaded = page.waitForResponse((r) =>
     r.url().includes("/api/panel/timeline"),
   );
-  await page.keyboard.press("f");
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .click();
   await reloaded;
   await page.getByText("Research panel · one minute").waitFor();
   await page.keyboard.press("w");
   if (await card.count())
     failures.push("a rebuilt panel displayed the previous revision's card");
-  releaseStale();
-  await page.waitForTimeout(300);
-  if (await card.count())
-    failures.push("a late response from the old revision populated a rebuilt panel");
+  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
+    failures.push("a primary-panel rebuild left the Retry button active");
   await page.unroute("**/api/panel/outcomes*");
   await page.unroute("**/api/panel/window*");
   await page.unroute("**/api/panel/timeline*");
+  aborting = false;
 
   // A late stretch response for ES returning a changed revision after switching to NQ
   // must not reload NQ's workspace or close its open sheet.
