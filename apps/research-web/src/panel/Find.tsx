@@ -257,15 +257,14 @@ function loadRecords(): Map<string, ReadRecord> {
 }
 
 function saveRecords(records: Map<string, ReadRecord>) {
-  // Keep unfinished/failed reads ahead of older completed or conflicted ones.
-  while (records.size > MAX_RECORDS) {
-    const drop =
-      [...records.values()]
-        .filter((r) => r.status === "done" || r.status === "conflict")
-        .sort((a, b) => a.updatedAt - b.updatedAt)[0] ??
-      [...records.values()].sort((a, b) => a.updatedAt - b.updatedAt)[0];
-    if (!drop) break;
-    records.delete(drop.key);
+  // Apply the size cap only to finished records; keep unresolved failed/in-flight reads
+  // until delivery or terminal conflict so their read IDs are never lost to eviction.
+  const finished = [...records.values()]
+    .filter((r) => r.status === "done" || r.status === "conflict")
+    .sort((a, b) => a.updatedAt - b.updatedAt);
+  while (finished.length > MAX_RECORDS) {
+    const drop = finished.shift();
+    if (drop) records.delete(drop.key);
   }
   const write = (list: ReadRecord[]) => {
     if (list.length) sessionStorage.setItem(READS_KEY, JSON.stringify(list));
@@ -331,8 +330,8 @@ export function FindSheet({
   where: string;
   reads: Reads;
   onApply(where: string): void;
-  /** The server reported this product's panel was rebuilt. */
-  onStale(): void;
+  /** The server reported the named product's panel revision was rebuilt. */
+  onStale(product: string, revision: string): void;
   onClose(): void;
 }) {
   const [clauses, setClauses] = useState<Clause[]>(() => {
@@ -398,7 +397,9 @@ export function FindSheet({
       (existing && existing.status === "failed" ? existing.id : undefined) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     // Persist the request, ID and in-flight status before sending so a reload mid-flight
-    // recovers the exact request and ID without logging a second look.
+    // recovers the exact request and ID without logging a second look. The drawn product's
+    // revision is pinned before logging; once logged, the server pins every requested
+    // product's revision and the computed card digest.
     reads.records.set(key, {
       key,
       id,
@@ -435,7 +436,7 @@ export function FindSheet({
           updatedAt: Date.now(),
         });
         saveRecords(reads.records);
-        if (rebuilt) onStale();
+        if (rebuilt) onStale(req.chosen[0], req.revision);
       })
       .finally(() => {
         reads.pending = false;

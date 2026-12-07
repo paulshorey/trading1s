@@ -251,7 +251,7 @@ function Workspace({
   /** Outcome reads and cards, kept above the workspace. */
   reads: Reads;
   /** The server answered from a newer panel than this timeline describes. */
-  onStale(): void;
+  onStale(product?: string, revision?: string): void;
 }) {
   const hash = useMemo(readHash, []);
   const stale = useRef(false);
@@ -1002,8 +1002,21 @@ function PanelExplorer() {
   const [visit, setVisit] = useState(0);
   // Outcome reads outlive a product's workspace, so a late card is not lost.
   const reads = useRef(newReads()).current;
+  const active = useRef<{ product: string; revision: string } | null>(null);
+  active.current = timeline
+    ? { product: timeline.product, revision: timeline.revision }
+    : null;
   // The stale chart goes at once: the wait and any failure are shown in its place.
-  const reload = useCallback(() => {
+  // When a product and revision are named, ignore stale reports from a workspace the user
+  // has already left.
+  const reload = useCallback((forProduct?: string, forRevision?: string) => {
+    if (
+      forProduct &&
+      active.current &&
+      (active.current.product !== forProduct ||
+        (forRevision && active.current.revision !== forRevision))
+    )
+      return;
     setTimeline(undefined);
     setError(undefined);
     setRebuilt((n) => n + 1);
@@ -1067,7 +1080,7 @@ function PanelExplorer() {
           ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
           : "Loading the research panel…")}
       {error && catalog && product && (
-        <button onClick={reload}>Try again</button>
+        <button onClick={() => reload()}>Try again</button>
       )}
       <a href="/">Data catalog</a>
     </div>

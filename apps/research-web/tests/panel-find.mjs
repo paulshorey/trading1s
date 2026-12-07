@@ -378,9 +378,91 @@ try {
   await sheet.getByRole("button", { name: "Shade" }).click();
   await card.getByText(/Look 98 in the log/).waitFor();
 
-  // A failed check followed by a primary-product rebuild returns 409, reloads the
-  // timeline to the new revision, hides the old revision's card and clears the retry button.
+  // A failed ES retry returning a rebuild 409 AFTER switching to NQ must not reload NQ's
+  // workspace or discard an open Find draft on NQ.
   aborting = true;
+  let releaseCrossStale;
+  const crossStaleGate = new Promise(
+    (resolve) => (releaseCrossStale = resolve),
+  );
+  let crossAttempt = 0;
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    crossAttempt += 1;
+    if (crossAttempt === 1) {
+      await route.abort();
+    } else {
+      await crossStaleGate;
+      await route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({
+          error: "The ES panel was rebuilt: reload the page",
+        }),
+      });
+    }
+  });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .waitFor({ timeout: 20000 });
+  // Seed 26 completed records alongside the failed check so eviction runs without dropping it.
+  await page.evaluate(() => {
+    const key = "trading1s.panel.reads.v1";
+    const list = JSON.parse(sessionStorage.getItem(key) || "[]");
+    for (let i = 0; i < 26; i++)
+      list.push({
+        key: `synthetic-done-${i}`,
+        id: `synthetic-${i}`,
+        request: {
+          chosen: ["ES"],
+          scope: "one",
+          where: `mom_60 > ${i}`,
+          span: "play",
+          entry: "next_open",
+          revision: "old",
+        },
+        status: "done",
+        updatedAt: i + 1,
+      });
+    sessionStorage.setItem(key, JSON.stringify(list));
+  });
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
+  await page.keyboard.press("w");
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .click();
+  await page.keyboard.press("Escape");
+  await product.selectOption("NQ");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur();
+  await page.keyboard.press("w");
+  await sheet.getByLabel("Value of clause 1").fill("42");
+  let crossReloaded = false;
+  await page.route("**/api/panel/timeline*", async (route) => {
+    crossReloaded = true;
+    await route.continue();
+  });
+  releaseCrossStale();
+  await page.waitForTimeout(300);
+  if (
+    crossReloaded ||
+    (await sheet.getByLabel("Value of clause 1").inputValue()) !== "42"
+  )
+    failures.push(
+      "a late ES rebuild 409 reloaded NQ's workspace or discarded its Find draft",
+    );
+  await page.unroute("**/api/panel/outcomes*");
+  await page.unroute("**/api/panel/timeline*");
+  await page.keyboard.press("Escape");
+  await product.selectOption("ES");
+  await page.getByText("Research panel · one minute").waitFor();
+  await product.blur();
+  await page.keyboard.press("w");
+
+  // A failed check followed by a primary-product rebuild while still on ES returns 409,
+  // reloads the timeline to the new revision, hides the old card and clears Retry.
   let staleAttempt = 0;
   await page.route("**/api/panel/outcomes*", async (route) => {
     staleAttempt += 1;
@@ -396,6 +478,11 @@ try {
       });
     }
   });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .waitFor({ timeout: 20000 });
   await page.route("**/api/panel/timeline*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
@@ -408,11 +495,6 @@ try {
     body.revision = `${body.revision}.rebuilt`;
     await route.fulfill({ response, body: JSON.stringify(body) });
   });
-  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
-  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
-  await sheet
-    .getByRole("button", { name: "Retry failed 2019–2022 check" })
-    .waitFor({ timeout: 20000 });
   const reloaded = page.waitForResponse((r) =>
     r.url().includes("/api/panel/timeline"),
   );

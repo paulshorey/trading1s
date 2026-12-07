@@ -256,6 +256,7 @@ class PanelCharts:
         self.loaded = {}
         self.lock = threading.Lock()
         self.masks = OrderedDict()
+        self.runs_cache = OrderedDict()
 
     def catalog(self):
         """Products with a development panel that has rows, and the latest panel of each."""
@@ -374,22 +375,35 @@ class PanelCharts:
         if (after is None) == (before is None):
             raise ValueError("Give a time to search after or before")
         match, defined, clauses = self.condition(held, where)
-        first, last = conditions.runs(match)
-        ends = np.asarray(held.end_ns) // SECOND
-        starts, stops = ends[first], ends[last]
+        key = (held.revision, tuple(clauses))
+        with self.lock:
+            cached = self.runs_cache.get(key)
+            if cached is not None:
+                self.runs_cache.move_to_end(key)
+        if cached is None:
+            first, last = conditions.runs(match)
+            starts = np.asarray(held.end_ns[first]) // SECOND
+            cached = (first, last, starts, int(match.sum()), int(defined.sum()))
+            with self.lock:
+                self.runs_cache[key] = cached
+                while len(self.runs_cache) > MASKS:
+                    self.runs_cache.popitem(last=False)
+        first, last, starts, minutes, defined_count = cached
         if after is not None:
             k = int(np.searchsorted(starts, after, side="right"))
         else:
             k = int(np.searchsorted(starts, before, side="left")) - 1
         if 0 <= k < len(starts):
             result.update(
-                at=int(starts[k]), until=int(stops[k]), length=int(last[k] - first[k] + 1)
+                at=int(starts[k]),
+                until=int(held.end_ns[last[k]]) // SECOND,
+                length=int(last[k] - first[k] + 1),
             )
         result.update(
             condition=conditions.text(clauses),
             runs=len(starts),
-            minutes=int(match.sum()),
-            defined=int(defined.sum()),
+            minutes=minutes,
+            defined=defined_count,
         )
         return result
 
