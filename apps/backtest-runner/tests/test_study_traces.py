@@ -386,6 +386,42 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert fresh_out.resolve() in fresh_synced
     assert (fresh_out / study_traces.EVIDENCE_DIR).resolve() in fresh_synced
 
+    # 7b. EACCES on a writable intermediate ancestor must propagate (not succeed silently),
+    #     while EACCES on a non-writable system ancestor is skipped while continuing upward.
+    import errno as _errno
+
+    def eacces_on_fresh_parent(path):
+        if Path(path) == fresh_parent.resolve():
+            raise PermissionError(_errno.EACCES, "denied", str(path))
+        return real_fsync_dir(path)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_parent)
+        with pytest.raises(PermissionError):
+            study_traces._fsync_ancestors(fresh_out)
+
+    skipped_walk: list[Path] = []
+    real_access = os.access
+
+    def non_writable_parent(path, mode):
+        if Path(path) == fresh_parent.resolve() and mode == os.W_OK:
+            return False
+        return real_access(path, mode)
+
+    def eacces_and_record(path):
+        p = Path(path)
+        if p == fresh_parent.resolve():
+            raise PermissionError(_errno.EACCES, "denied", str(p))
+        skipped_walk.append(p)
+        return real_fsync_dir(p)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(os, "access", non_writable_parent)
+        cut.setattr(study_traces, "_fsync_dir", eacces_and_record)
+        study_traces._fsync_ancestors(fresh_out)
+    assert fresh_out.resolve() in skipped_walk
+    assert fresh_root.resolve() in skipped_walk
+
     # 8. `robustness.run` refuses to publish a verdict if a legacy unarchived evidence
     #    summary mutates between `check()` and publication, leaves no verdict on disk,
     #    and succeeds cleanly on retry with all 64 digests archived under `evidence/`.
@@ -1147,6 +1183,38 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     )
     mismatch_rows_run = mismatch_rows_folder.name
 
+    # 12. Digest-valid volatility and bracket traces with `"horizon": 1e309` in manifest
+    #     options must be rejected by the shared manifest reader for BOTH study types.
+    bad_horizon_runs = []
+    for st_name, st_products, st_seed in (
+        (
+            "volatility",
+            {
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+            211,
+        ),
+        ("bracket", {"GC": good_bracket_arrays}, 212),
+    ):
+        bh_id = studies._identity(st_name, [gc], dict(horizon=15, seed=st_seed))
+        bh_kept = studies._keep(
+            bh_id,
+            dict(folds=[dict(test_year=2015)]),
+            out,
+            trace=dict(study=st_name, options=dict(horizon=15), products=st_products),
+        )
+        bh_folder = Path(bh_kept["folder"])
+        raw_bh = (bh_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+        (bh_folder / study_traces.TRACE_MANIFEST).write_text(
+            raw_bh.replace('"horizon": 15', '"horizon": 1e309'), encoding="utf-8"
+        )
+        bad_horizon_runs.append(bh_folder.name)
+
     charts = PanelCharts(root)
     listed = study_traces.list_studies(charts, "GC", out)
     assert [s["id"] for s in listed["studies"]] == [healthy_id]
@@ -1160,6 +1228,9 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         study_traces.load_trace(charts, "GC", null_created_folder.name, t0, t1, out)
     with pytest.raises(FileNotFoundError):
         study_traces.load_trace(charts, "GC", bad_panels_run, t0, t1, out)
+    for bh_run in bad_horizon_runs:
+        with pytest.raises(FileNotFoundError):
+            study_traces.load_trace(charts, "GC", bh_run, t0, t1, out)
     with pytest.raises(ValueError, match="missing required arrays"):
         study_traces.load_trace(charts, "GC", incomplete_run, t0, t1, out)
     with pytest.raises(ValueError, match="invalid shape"):
@@ -1174,3 +1245,23 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         study_traces.load_trace(charts, "GC", inf_rows_run, t0, t1, out)
     with pytest.raises(ValueError, match="does not match array length"):
         study_traces.load_trace(charts, "GC", mismatch_rows_run, t0, t1, out)
+
+    # 13. Warm cache first on the healthy sibling, then mutate ONLY `products.GC.rows`
+    #     in `trace.json` (leaving `.npz` and summary unchanged) -> cache hit must NOT
+    #     bypass row-count validation on either `list_studies` or `load_trace`.
+    healthy_folder = Path(healthy_kept["folder"])
+    healthy_manifest_path = healthy_folder / study_traces.TRACE_MANIFEST
+    healthy_manifest_orig = healthy_manifest_path.read_text(encoding="utf-8")
+    tampered_manifest = json.loads(healthy_manifest_orig)
+    tampered_manifest["products"]["GC"]["rows"] = 999999
+    healthy_manifest_path.write_text(json.dumps(tampered_manifest), encoding="utf-8")
+    assert study_traces.list_studies(charts, "GC", out)["studies"] == []
+    with pytest.raises(ValueError, match="does not match array length"):
+        study_traces.load_trace(charts, "GC", healthy_id, t0, t1, out)
+    healthy_manifest_path.write_text(
+        healthy_manifest_orig.replace(f'"rows": {served["total"]}', '"rows": 1e309'),
+        encoding="utf-8",
+    )
+    assert study_traces.list_studies(charts, "GC", out)["studies"] == []
+    with pytest.raises(ValueError, match="Expected integer for 'rows'"):
+        study_traces.load_trace(charts, "GC", healthy_id, t0, t1, out)

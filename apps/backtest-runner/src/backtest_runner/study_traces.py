@@ -116,15 +116,28 @@ def _fsync_dir(path: Path) -> None:
 
 
 def _fsync_ancestors(path: Path) -> None:
-    """Flush `path` and every writable ancestor directory up to the filesystem root so any
-    newly created directory chain is durable even on retry after an earlier sync error."""
-    cur = Path(path).resolve()
+    """Flush `path` and every ancestor directory up to the filesystem root so any
+    newly created directory chain is durable even on retry after an earlier sync error.
+
+    Permission/read-only errors propagate for `path` itself and any writable ancestor
+    (where this process can create entries); non-writable system ancestors that refuse
+    fsync are skipped while continuing upward.
+    """
+    start = Path(path).resolve()
+    cur = start
     while True:
         try:
             _fsync_dir(cur)
         except OSError as exc:
-            if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
-                break
+            if (
+                cur != start
+                and not os.access(cur, os.W_OK)
+                and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+            ):
+                if cur.parent == cur:
+                    break
+                cur = cur.parent
+                continue
             raise
         if cur.parent == cur:
             break
@@ -360,8 +373,13 @@ def _load_manifest_raw(folder: Path):
         return None
     if not isinstance(manifest.get("products"), dict):
         return None
-    if not isinstance(manifest.get("options", {}), dict):
+    options = manifest.get("options", {})
+    if not isinstance(options, dict):
         return None
+    if "horizon" in options:
+        horizon = options["horizon"]
+        if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
+            return None
     if not isinstance(manifest.get("created_at", ""), str):
         return None
     summary_sha256 = manifest.get("summary_sha256", "")
@@ -639,8 +657,11 @@ def _load_prepared_trace(
     """Verify, validate, and cache one immutable trace generation's arrays, timestamps,
     and (for bracket runs) full test-span one-position ledger equity."""
     meta = manifest.get("products", {}).get(product)
-    if not meta:
+    if not isinstance(meta, dict):
         raise FileNotFoundError(f"Product {product} is not in trace {folder.name}")
+    meta_rows = _strict_int(meta.get("rows"), "rows")
+    if meta_rows < 0:
+        raise ValueError(f"Trace {run_id!r} has negative manifest row count {meta_rows}")
     npz_path = folder / manifest["generation"] / meta["file"]
     if not npz_path.is_file():
         raise FileNotFoundError(f"Trace file missing for {product} in {folder.name}")
@@ -660,6 +681,11 @@ def _load_prepared_trace(
     with _TRACE_CACHE_LOCK:
         cached = _TRACE_CACHE.get(cache_key)
         if cached is not None:
+            if cached["total"] != meta_rows:
+                raise ValueError(
+                    f"Trace {run_id!r} manifest row count {meta_rows} does not match "
+                    f"array length {cached['total']}"
+                )
             _TRACE_CACHE.move_to_end(cache_key)
             return cached
 
@@ -678,7 +704,6 @@ def _load_prepared_trace(
     n_decisions = len(arrays["row"]) if np.asarray(arrays["row"]).ndim == 1 else -1
     if n_decisions < 0:
         raise ValueError(f"Trace {run_id!r} has non-1D row array")
-    meta_rows = _strict_int(meta.get("rows"), "rows")
     if meta_rows != n_decisions:
         raise ValueError(
             f"Trace {run_id!r} manifest row count {meta_rows} does not match array length "
