@@ -81,7 +81,13 @@ try {
   }
   const nextTradeBtn = sheet.getByRole("button", { name: /Next ledger trade/ });
   if (await nextTradeBtn.isEnabled()) {
+    const settledWindow = page.waitForResponse(
+      (r) => r.url().includes("/api/panel/window") && r.status() === 200,
+    );
     await nextTradeBtn.click();
+    await settledWindow;
+    // Wait briefly for the post-animation trace fetch to finish before step 3.
+    await page.waitForTimeout(250);
   }
 
   // 3. Applying a Find condition while a study is active must hide study traces again.
