@@ -1,8 +1,21 @@
+/** The server answered with an error. A failure without an answer is another error. */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+  ) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(`/api/${path}`, options);
   const body = await response.json();
   if (!response.ok)
-    throw new Error(body.error || `Request failed (${response.status})`);
+    throw new ApiError(
+      body.error || `Request failed (${response.status})`,
+      response.status,
+    );
   return body;
 }
 

@@ -7,6 +7,10 @@ from contextlib import suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
+class Conflict(ValueError):
+    """A request that clashes with one already recorded: answered with 409."""
+
+
 class JsonHandler(BaseHTTPRequestHandler):
     failure_message = "Research API failed; check the server log"
 
@@ -32,6 +36,8 @@ class JsonHandler(BaseHTTPRequestHandler):
             self.reply(200, self.route())
         except FileNotFoundError:
             self.reply(404, {"error": "Resource not found"})
+        except Conflict as error:
+            self.reply(409, {"error": str(error)})
         except (ValueError, TypeError, KeyError) as error:
             self.reply(400, {"error": str(error)})
         except Exception:

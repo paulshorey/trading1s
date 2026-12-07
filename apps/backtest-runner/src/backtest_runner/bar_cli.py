@@ -58,6 +58,9 @@ def signals_route(name, params):
     return chart.window(product, one("symbol"), start, end, int(one("step")))
 
 
+WRITE_HEADER = "X-Research-Client"
+
+
 @cache
 def panel_charts():
     from .panel_chart import PanelCharts
@@ -65,8 +68,9 @@ def panel_charts():
     return PanelCharts(ROOT / "data/research/panel")
 
 
-def panel_route(name, params):
-    """Read-only chart data from the research panel. Every range is UTC seconds."""
+def panel_route(name, params, method="GET"):
+    """Chart data from the research panel. Every range is UTC seconds. Only `outcomes`
+    writes: it records the look it serves, so it answers POST alone."""
 
     def one(key):
         return params[key][0]
@@ -74,14 +78,38 @@ def panel_route(name, params):
     def names(key):
         return [name for name in params.get(key, [""])[0].split(",") if name]
 
+    def maybe(key, kind=str):
+        return kind(params[key][0]) if key in params else None
+
     charts = panel_charts()
+    if (method == "POST") != (name == "outcomes"):
+        raise FileNotFoundError("Unknown panel route")
     if name == "catalog":
         return charts.catalog()
-    if name not in ("timeline", "window", "events", "pivots"):
+    if name == "outcomes":
+        from .panel_find import outcomes
+
+        revision, read = maybe("revision"), maybe("read")
+        if not revision or not read:
+            raise ValueError("Send revision and read to record a look")
+        return outcomes(
+            charts,
+            names("products"),
+            one("where"),
+            params.get("span", ["play"])[0],
+            params.get("entry", ["next_open"])[0],
+            revision=revision,
+            read=read,
+        )
+    if name not in ("timeline", "window", "events", "pivots", "find"):
         raise FileNotFoundError("Unknown panel route")
     product = one("product")
     if name == "timeline":
         return charts.timeline(product)
+    if name == "find":
+        return charts.find(
+            product, one("where"), maybe("after", int), maybe("before", int), maybe("revision")
+        )
     start, end = int(one("start")), int(one("end"))
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
@@ -102,6 +130,7 @@ def panel_route(name, params):
         names("columns"),
         names("labels"),
         params.get("revision", [None])[0],
+        maybe("where"),
     )
 
 
@@ -117,9 +146,15 @@ class BarHandler(JsonHandler):
             return signals_route(
                 path.removeprefix("/api/signals/"), parse_qs(url.query, max_num_fields=8)
             )
-        if self.command == "GET" and path.startswith("/api/panel/"):
+        if path.startswith("/api/panel/"):
+            # A custom header needs a CORS preflight, which this server never grants, so
+            # another site's page cannot record looks through a visitor's browser.
+            if self.command == "POST" and self.headers.get(WRITE_HEADER) != "research-web":
+                raise ValueError(f"Send {WRITE_HEADER}: research-web to record a look")
             return panel_route(
-                path.removeprefix("/api/panel/"), parse_qs(url.query, max_num_fields=8)
+                path.removeprefix("/api/panel/"),
+                parse_qs(url.query, max_num_fields=10),
+                self.command,
             )
         if self.command == "GET" and path == "/api/inventory":
             from .inventory import inventory

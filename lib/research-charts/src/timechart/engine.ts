@@ -33,6 +33,10 @@ export type EngineOptions = {
   minSpan?: number;
   formatTime(t: number, kind: "time" | "seconds" | "date" | "full"): string;
   onView?(view: View, settled: boolean): void;
+  /** A user gesture committed an animated move of the view. Called before the animation,
+   * which reports `onView` only when it ends, so a caller can drop work that would move
+   * the view in the meantime. */
+  onNavigate?(): void;
   onCursor?(cursor: Cursor | null): void;
   onClick?(cursor: Cursor): void;
   onDoubleClick?(cursor: Cursor): void;
@@ -592,6 +596,7 @@ export class TimeChartEngine {
       }
       case "strips": {
         const us = this.positions(layer.t);
+        const lefts = layer.starts ? this.positions(layer.starts) : null;
         const [lo, hi] = this.visible(us);
         const rowHeight = rect.height / layer.rows.length;
         layer.rows.forEach((row, r) => {
@@ -611,7 +616,9 @@ export class TimeChartEngine {
           };
           for (let i = lo; i < hi; i++) {
             const next = row.color(i);
-            const from = this.x(this.left(us, i, layer.step));
+            const from = this.x(
+              lefts ? lefts[i] : this.left(us, i, layer.step),
+            );
             if (next !== color || from > end + 0.5) {
               flush();
               color = next;
@@ -784,8 +791,13 @@ export class TimeChartEngine {
     const snap = this.content.snap;
     if (cursor && cursor.index !== null && snap) {
       const us = this.positions(snap);
+      const starts = this.content.snapStarts
+        ? this.positions(this.content.snapStarts)
+        : null;
       const x0 = this.x(
-        this.left(us, cursor.index, this.content.snapStep ?? 0),
+        starts
+          ? starts[cursor.index]
+          : this.left(us, cursor.index, this.content.snapStep ?? 0),
       );
       const x1 = this.x(us[cursor.index]);
       ctx.fillStyle = "rgba(190, 210, 220, 0.07)";
@@ -916,8 +928,13 @@ export class TimeChartEngine {
     const snap = this.content.snap;
     if (snap?.length) {
       const us = this.positions(snap);
+      const starts = this.content.snapStarts
+        ? this.positions(this.content.snapStarts)
+        : null;
       const i = Math.min(us.length - 1, lower(us, u));
-      const from = this.left(us, i, this.content.snapStep ?? 0);
+      const from = starts
+        ? starts[i]
+        : this.left(us, i, this.content.snapStep ?? 0);
       if (u > from - 1e-6 && u <= us[i] + 1e-6) index = i;
     }
     const hits: Hit[] = [];
@@ -1120,6 +1137,7 @@ export class TimeChartEngine {
     else if (drag.kind === "select" && drag.moved) {
       const a = this.uAt(Math.min(drag.x, p.x));
       const b = this.uAt(Math.max(drag.x, p.x));
+      this.options.onNavigate?.();
       this.setView({ u0: a, u1: b }, true);
     } else if (!drag.moved && event.type === "pointerup") {
       this.pointer = p;
