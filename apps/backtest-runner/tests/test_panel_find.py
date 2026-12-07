@@ -547,3 +547,53 @@ def test_a_play_read_never_indexes_a_label_that_reaches_the_check_years(tmp_path
         charts, ["ES"], "mom_60 > 0", span="play", entry="next_open", looks=tmp_path / "looks.jsonl"
     )
     assert card["horizons"]["240"]["match"]["rows"] < card["horizons"]["5"]["match"]["rows"]
+
+
+def test_a_retry_after_failure_before_logging_accepts_a_rebuilt_secondary_panel(
+    tmp_path, monkeypatch
+):
+    """Before any look is logged, only the drawn primary panel's revision is pinned.
+    If logging fails, rebuilding a secondary panel and retrying the same ID succeeds once
+    and records the new secondary revision."""
+    import os
+
+    outcome_panel(tmp_path / "panel", "ES")
+    outcome_panel(tmp_path / "panel", "NQ")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    es_rev = charts._load("ES").revision
+    nq_rev_before = charts._load("NQ").revision
+
+    def fail_log(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(panel_find, "log_look", fail_log)
+        with pytest.raises(OSError, match="disk full"):
+            panel_find.outcomes(
+                charts,
+                ["ES", "NQ"],
+                "mom_60 > 0",
+                span="check",
+                looks=looks,
+                revision=es_rev,
+                read="prelog-retry-1",
+            )
+    assert not looks.exists()
+    manifest = tmp_path / "panel" / "NQ-development-testNQ" / "manifest.json"
+    stamp = manifest.stat().st_mtime_ns + 10**9
+    os.utime(manifest, ns=(stamp, stamp))
+    nq_rev_after = charts._load("NQ").revision
+    assert nq_rev_after != nq_rev_before
+    card = panel_find.outcomes(
+        charts,
+        ["ES", "NQ"],
+        "mom_60 > 0",
+        span="check",
+        looks=looks,
+        revision=es_rev,
+        read="prelog-retry-1",
+    )
+    assert card["look"] == dict(number=1, condition_looks=1, condition_checks=1)
+    logged = [json.loads(line) for line in looks.read_text().splitlines()]
+    assert len(logged) == 1 and logged[0]["revisions"] == {"ES": es_rev, "NQ": nq_rev_after}

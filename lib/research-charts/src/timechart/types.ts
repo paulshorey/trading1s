@@ -82,6 +82,8 @@ export type Layer =
   | {
       type: "strips";
       t: number[];
+      /** Optional exact bucket start timestamps; overrides `step` for left edges. */
+      starts?: number[];
       step: number;
       rows: { label: string; color(index: number): string | null }[];
     }

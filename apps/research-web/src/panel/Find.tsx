@@ -264,7 +264,7 @@ function loadRecords(): Map<string, ReadRecord> {
   return new Map();
 }
 
-function saveRecords(records: Map<string, ReadRecord>) {
+function saveRecords(records: Map<string, ReadRecord>): boolean {
   // Apply the size cap only to finished records; keep unresolved failed/in-flight reads
   // until delivery or terminal conflict so their read IDs are never lost to eviction.
   const finished = [...records.values()]
@@ -280,6 +280,7 @@ function saveRecords(records: Map<string, ReadRecord>) {
   };
   try {
     write([...records.values()]);
+    return true;
   } catch {
     // If card payloads hit storage quota, drop the payloads and mark those completed
     // reads recoverable so refreshing can still fetch them under their original read IDs.
@@ -296,8 +297,9 @@ function saveRecords(records: Map<string, ReadRecord>) {
           : r,
       );
       write(compact);
+      return true;
     } catch {
-      // Ignore storage quota or privacy-mode errors.
+      return false;
     }
   }
 }
@@ -416,7 +418,8 @@ export function FindSheet({
     // Persist the request, ID and in-flight status before sending so a reload mid-flight
     // recovers the exact request and ID without logging a second look. The drawn product's
     // revision is pinned before logging; once logged, the server pins every requested
-    // product's revision and the computed card digest.
+    // product's revision and the computed card digest. If tab storage cannot persist the
+    // read ID at all, refuse before sending the POST so no unrecoverable look is logged.
     reads.records.set(key, {
       key,
       id,
@@ -424,7 +427,20 @@ export function FindSheet({
       status: "inflight",
       updatedAt: Date.now(),
     });
-    saveRecords(reads.records);
+    if (!saveRecords(reads.records)) {
+      reads.records.set(key, {
+        key,
+        id,
+        request: req,
+        status: "failed",
+        message:
+          "Could not save read recovery state in sessionStorage; free tab storage and retry.",
+        updatedAt: Date.now(),
+      });
+      reads.pending = false;
+      changed(reads);
+      return;
+    }
     changed(reads);
     panels
       .outcomes(req.chosen, req.where, req.span, req.entry, req.revision, id)

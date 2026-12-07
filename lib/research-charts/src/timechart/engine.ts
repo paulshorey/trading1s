@@ -596,6 +596,7 @@ export class TimeChartEngine {
       }
       case "strips": {
         const us = this.positions(layer.t);
+        const lefts = layer.starts ? this.positions(layer.starts) : null;
         const [lo, hi] = this.visible(us);
         const rowHeight = rect.height / layer.rows.length;
         layer.rows.forEach((row, r) => {
@@ -615,7 +616,9 @@ export class TimeChartEngine {
           };
           for (let i = lo; i < hi; i++) {
             const next = row.color(i);
-            const from = this.x(this.left(us, i, layer.step));
+            const from = this.x(
+              lefts ? lefts[i] : this.left(us, i, layer.step),
+            );
             if (next !== color || from > end + 0.5) {
               flush();
               color = next;

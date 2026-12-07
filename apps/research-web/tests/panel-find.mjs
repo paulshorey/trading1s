@@ -231,6 +231,34 @@ try {
   const loggedGate = new Promise((resolve) => (serverLogged = resolve));
   let releaseInflight;
   const inflightGate = new Promise((resolve) => (releaseInflight = resolve));
+  await sheet.getByLabel("Products").selectOption("all");
+  await sheet.getByLabel("Entry").selectOption("close");
+  // If both full and compact sessionStorage writes fail before submission, no POST is
+  // sent so an unrecoverable check is never logged.
+  let blockedPosts = 0;
+  await page.evaluate(() => {
+    window.__origSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (k === "trading1s.panel.reads.v1")
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      return window.__origSetItem.call(this, k, v);
+    };
+  });
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    blockedPosts += 1;
+    await route.continue();
+  });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByText(/development comparison/).waitFor();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.getByText(/Could not save read recovery state/).waitFor();
+  if (blockedPosts !== 0)
+    failures.push(`sent ${blockedPosts} POST(s) after sessionStorage write failed`);
+  await page.unroute("**/api/panel/outcomes*");
+  await page.evaluate(() => {
+    Storage.prototype.setItem = window.__origSetItem;
+  });
+  // Now wire the lost-response/500 route and retry: logs Look 2 once.
   await page.route("**/api/panel/outcomes*", async (route) => {
     const reqUrl = new URL(route.request().url());
     const isCheck = reqUrl.searchParams.get("span") === "check";
@@ -257,11 +285,9 @@ try {
       await route.continue();
     }
   });
-  await sheet.getByLabel("Products").selectOption("all");
-  await sheet.getByLabel("Entry").selectOption("close");
-  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
-  await sheet.getByText(/development comparison/).waitFor();
-  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .click();
   await loggedGate;
   // Seed 25 newer unresolved failed records so the real check is the oldest of 26
   // unresolved reads; reload, then trigger a save via a play read and verify the real
@@ -581,6 +607,110 @@ try {
     failures.push("a late ES stretch response reloaded the NQ workspace");
   await page.unroute("**/api/panel/find*");
   await page.unroute("**/api/panel/timeline*");
+
+  // Long clearing date (e.g. GC Thanksgiving 2021-11-26, 38h45m across two segments): in
+  // daily buckets, the condition strip and chart shading must share the exact same left edge.
+  const longPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  longPage.on("pageerror", (error) =>
+    failures.push(`long-day page error: ${error.message}`),
+  );
+  const d1Start = 1637708400; // 2021-11-23 23:00 UTC (23h session)
+  const d1End = d1Start + 23 * 3600;
+  const d2s1Start = d1End + 3600; // 19h segment
+  const d2s1End = d2s1Start + 19 * 3600;
+  const d2s2Start = d2s1End + 5 * 3600; // 19h45m segment -> 38h45m total
+  const d2s2End = d2s2Start + 19 * 3600 + 45 * 60;
+  await longPage.route("**/api/panel/timeline*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.sessions = [
+      { day: "2021-11-24", segments: [[d1Start, d1End]] },
+      {
+        day: "2021-11-26",
+        segments: [
+          [d2s1Start, d2s1End],
+          [d2s2Start, d2s2End],
+        ],
+      },
+    ];
+    body.ladders = [];
+    body.rolls = [];
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  });
+  await longPage.route("**/api/panel/window*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.start = d1Start;
+    body.end = d2s2End;
+    body.step = 86400;
+    body.t = [d1End, d2s2End];
+    body.quality = [0, 0];
+    body.o = [1800, 1805];
+    body.h = [1810, 1815];
+    body.l = [1795, 1800];
+    body.c = [1805, 1812];
+    body.v = [1000, 2000];
+    body.columns = {};
+    body.labels = {};
+    body.ladders = {};
+    body.match = [0, 1];
+    body.match_start = [d1Start, d2s1Start];
+    body.condition = "mom_60 < 0";
+    await route.fulfill({ response, body: JSON.stringify(body) });
+  });
+  await longPage.goto(`${base}/panel/#p=ES&c=&w=mom_60+%3C+0`);
+  await longPage.getByText(/Shaded where mom_60 < 0 held/).waitFor();
+  await longPage.getByLabel("Bucket resolution").selectOption("86400");
+  await longPage.keyboard.press("a");
+  await longPage.waitForTimeout(500);
+  const edges = await longPage.evaluate(() => {
+    const canvas = document.querySelector("canvas");
+    if (!canvas) return null;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const { width, height } = canvas;
+    const img = ctx.getImageData(0, 0, width, height).data;
+    const findBlue = (y) => {
+      // Skip the leftmost 120 px where the strip label "condition" sits.
+      for (let x = 120; x < width - 70; x++) {
+        const idx = (y * width + x) * 4;
+        const r = img[idx],
+          g = img[idx + 1],
+          b = img[idx + 2];
+        if (b - r > 18 && b > 50 && g > 30) return x;
+      }
+      return -1;
+    };
+    const bandX = findBlue(Math.floor(height * 0.25));
+    // Scan bottom 20% of canvas for the solid #38bdf8 condition strip row.
+    let stripX = -1;
+    for (let y = Math.floor(height * 0.8); y < height - 5; y++) {
+      for (let x = 120; x < width - 70; x++) {
+        const idx = (y * width + x) * 4;
+        const r = img[idx],
+          g = img[idx + 1],
+          b = img[idx + 2];
+        if (r < 90 && g > 150 && b > 210) {
+          stripX = x;
+          break;
+        }
+      }
+      if (stripX >= 0) break;
+    }
+    return { bandX, stripX };
+  });
+  if (
+    !edges ||
+    edges.bandX < 0 ||
+    edges.stripX < 0 ||
+    Math.abs(edges.bandX - edges.stripX) > 3
+  )
+    failures.push(
+      `long clearing date strip/band left edges disagreed: ${JSON.stringify(edges)}`,
+    );
+  await longPage.close();
   if (shot) await page.screenshot({ path: shot });
 } catch (error) {
   failures.push(String(error));

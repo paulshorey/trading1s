@@ -327,7 +327,15 @@ export function buildPanelContent(input: {
       id: "signals",
       title: "Signals",
       height: signals.length * 12 + 2,
-      layers: [{ type: "strips", t, step, rows: signals }],
+      layers: [
+        {
+          type: "strips",
+          t,
+          starts: data.match_start,
+          step,
+          rows: signals,
+        },
+      ],
     });
   if (rows.length)
     panes.push({
