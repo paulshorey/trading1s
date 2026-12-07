@@ -7,10 +7,12 @@ the inputs. The buckets are a display of the panel and never feed a model.
 """
 
 import threading
+from collections import OrderedDict
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import numpy as np
+from strategy_core import conditions
 from strategy_core.market import SECOND
 
 from . import panel as research
@@ -106,6 +108,7 @@ FAMILIES = (
 SIGNS = ("pivot_trend_", "rsi_pivot_trend_", "pivot_agree_", "pivot_leg_")
 SHARES = ("range_pos_", "weekday", "activity_")
 PIVOT_LIMIT = 600  # pivots of one frame in a window beyond this are counted, not sent
+MASKS = 8  # evaluated conditions kept per server
 
 
 def display(name, unit):
@@ -252,6 +255,8 @@ class PanelCharts:
         self.root = Path(root)
         self.loaded = {}
         self.lock = threading.Lock()
+        self.masks = OrderedDict()
+        self.runs_cache = OrderedDict()
 
     def catalog(self):
         """Products with a development panel that has rows, and the latest panel of each."""
@@ -336,7 +341,73 @@ class PanelCharts:
     def _has(held, columns):
         return all(name in held.features for name in columns)
 
-    def window(self, product, start, end, step, columns=(), labels=(), revision=None):
+    def condition(self, held, where):
+        """Where a condition over this panel's inputs holds and where it is defined, on
+        every row, with its clauses. Outcomes are not inputs and cannot be named."""
+        clauses = conditions.parse(where)
+        for name in conditions.names(clauses):
+            if name in held.labels:
+                raise ValueError(f"{name} is an outcome, known only afterwards, not an input")
+            if name not in held.features:
+                raise ValueError(f"The {held.panel.product} panel has no input {name}")
+        key = (held.revision, tuple(clauses))
+        with self.lock:
+            if key in self.masks:
+                self.masks.move_to_end(key)
+                return self.masks[key]
+        match, defined = conditions.evaluate(clauses, held.panel.feature)
+        found = match, defined, clauses
+        with self.lock:
+            self.masks[key] = found
+            while len(self.masks) > MASKS:
+                self.masks.popitem(last=False)
+        return found
+
+    def find(self, product, where, after=None, before=None, revision=None):
+        """The minute ending each run of the condition that starts first after `after`,
+        or last before `before`, in UTC seconds, and how often it holds overall. A run is
+        consecutive scheduled minutes, so it continues across a scheduled closure, and its
+        `length` counts scheduled minutes. Searching reads inputs only."""
+        held = self._load(product)
+        result = dict(revision=held.revision, at=None, until=None)
+        if revision is not None and revision != held.revision:
+            return result
+        if (after is None) == (before is None):
+            raise ValueError("Give a time to search after or before")
+        match, defined, clauses = self.condition(held, where)
+        key = (held.revision, tuple(clauses))
+        with self.lock:
+            cached = self.runs_cache.get(key)
+            if cached is not None:
+                self.runs_cache.move_to_end(key)
+        if cached is None:
+            first, last = conditions.runs(match)
+            starts = np.asarray(held.end_ns[first]) // SECOND
+            cached = (first, last, starts, int(match.sum()), int(defined.sum()))
+            with self.lock:
+                self.runs_cache[key] = cached
+                while len(self.runs_cache) > MASKS:
+                    self.runs_cache.popitem(last=False)
+        first, last, starts, minutes, defined_count = cached
+        if after is not None:
+            k = int(np.searchsorted(starts, after, side="right"))
+        else:
+            k = int(np.searchsorted(starts, before, side="left")) - 1
+        if 0 <= k < len(starts):
+            result.update(
+                at=int(starts[k]),
+                until=int(held.end_ns[last[k]]) // SECOND,
+                length=int(last[k] - first[k] + 1),
+            )
+        result.update(
+            condition=conditions.text(clauses),
+            runs=len(starts),
+            minutes=minutes,
+            defined=defined_count,
+        )
+        return result
+
+    def window(self, product, start, end, step, columns=(), labels=(), revision=None, where=None):
         """Buckets whose last minute ends in (start, end], after both are widened to the
         bucket grid. Below a day, a bucket never joins two segments. A day bucket is one
         whole clearing date with every segment it holds, and the range widens to the
@@ -344,7 +415,10 @@ class PanelCharts:
         back. Candles use printed minutes only, so a bucket without a print has no candle.
         The revision names the panel the buckets were read from. A caller that names
         the revision it expects gets no buckets from any other, before its columns are
-        looked up: a rebuilt panel may no longer hold them."""
+        looked up: a rebuilt panel may no longer hold them. With a condition, `match` is
+        the share of each bucket's minutes where it is defined that it holds, and
+        `match_start` the start of each bucket's first minute. A condition refuses
+        labels: outcomes where it held are a look, which only the outcome card logs."""
         if step not in LEVELS:
             raise ValueError(f"Choose a resolution from {list(LEVELS)} seconds")
         _range(start, end)
@@ -356,6 +430,11 @@ class PanelCharts:
         if revision is not None and revision != held.revision:
             return result | empty
         columns, labels = list(dict.fromkeys(columns)), list(dict.fromkeys(labels))
+        if where and labels:
+            # Outcomes where a condition held are a look, logged only by the outcome card.
+            raise ValueError(
+                "Outcomes are not drawn beside a condition: read them from What followed"
+            )
         if len(columns) + len(labels) > COLUMN_LIMIT:
             raise ValueError(f"Choose at most {COLUMN_LIMIT} columns")
         for name, known in [(n, held.features) for n in columns] + [
@@ -373,6 +452,7 @@ class PanelCharts:
             lo = int(np.searchsorted(held.end_ns, start * SECOND, side="right"))
             hi = int(np.searchsorted(held.end_ns, end * SECOND, side="right"))
             result.update(start=start, end=end)
+        found = self.condition(held, where) if where else None
         if lo >= hi:
             return result | empty
         dates = panel.base("date")
@@ -431,6 +511,18 @@ class PanelCharts:
                 for key, _, rungs in LADDERS
             },
         )
+        if found is not None:
+            match, defined = found[0][lo:hi], found[1][lo:hi]
+            counted = np.add.reduceat(defined.astype(np.int64), starts)
+            held_in = np.add.reduceat(match.astype(np.int64), starts)
+            share = np.where(counted > 0, held_in / np.maximum(counted, 1), np.nan)
+            # Six places keep one matching minute of a whole clearing date above zero, and
+            # the start of each bucket's first minute bounds its shading exactly.
+            result.update(
+                match=numbers(share, 6),
+                match_start=(ends[starts] - MINUTE).tolist(),
+                condition=conditions.text(found[2]),
+            )
         return result
 
     def pivots(self, product, start, end, frame, limit, revision=None):

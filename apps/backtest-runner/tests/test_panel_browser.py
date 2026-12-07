@@ -1,0 +1,93 @@
+"""The panel page in a browser: find where a condition held, step to it, read outcomes.
+
+Serves a small fake panel in-process, starts the page's Vite server against it and drives
+Chromium through `apps/research-web/tests/panel-find.mjs`. Skips when Node, the page's
+dependencies or a Playwright browser are missing."""
+
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import threading
+import time
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from backtest_runner import bar_cli
+from backtest_runner.panel_chart import PanelCharts
+from test_panel_find import outcome_panel
+
+WEB = Path(__file__).resolve().parents[2] / "research-web"
+SCRIPT = WEB / "tests" / "panel-find.mjs"
+
+
+def _free_port():
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+def _wait(port, process, seconds=60):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"The page server exited with {process.returncode}")
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                return
+        time.sleep(0.2)
+    raise TimeoutError("The page server did not start")
+
+
+@pytest.mark.slow
+def test_find_where_in_the_browser(tmp_path, monkeypatch):
+    node, pnpm = shutil.which("node"), shutil.which("pnpm")
+    if not node or not pnpm or not (WEB / "node_modules" / "playwright-core").exists():
+        pytest.skip("Node, pnpm or the research-web dependencies are not installed")
+    outcome_panel(tmp_path / "panel")
+    outcome_panel(tmp_path / "panel", "NQ")  # to switch products while a card is pending
+    charts = PanelCharts(tmp_path / "panel")
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    port = _free_port()
+    env = os.environ | {"RESEARCH_WEB_PORT": str(port), "RESEARCH_API_PORT": str(api.server_port)}
+    page = subprocess.Popen(
+        [pnpm, "exec", "vite", "--host", "127.0.0.1"],
+        cwd=WEB,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        _wait(port, page)
+        shot = os.environ.get("PANEL_BROWSER_SCREENSHOT", "")
+        run = subprocess.run(
+            [node, str(SCRIPT), f"http://127.0.0.1:{port}", *([shot] if shot else [])],
+            cwd=WEB,
+            capture_output=True,
+            text=True,
+            timeout=180,
+        )
+    finally:
+        os.killpg(page.pid, signal.SIGTERM)
+        page.wait(timeout=20)
+        api.shutdown()
+        api.server_close()
+    if run.returncode == 77:
+        pytest.skip(run.stderr.strip())
+    assert run.returncode == 0, run.stdout + run.stderr
+    logged = [json.loads(line) for line in (tmp_path / "looks.jsonl").read_text().splitlines()]
+    # The lost check, retried from a reopened sheet through a server error, is one entry;
+    # the card that arrived after the sheet closed and the product changed is the third.
+    assert [(r["condition"], r["span"]) for r in logged] == [
+        ("mom_60 < 0", "play"),
+        ("mom_60 < 0", "check"),
+        ("mom_60 < 0", "play"),
+        ("mom_60 < 0", "play"),
+        ("mom_60 < 0", "check"),
+    ]

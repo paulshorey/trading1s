@@ -82,6 +82,8 @@ export type Layer =
   | {
       type: "strips";
       t: number[];
+      /** Optional exact bucket start timestamps; overrides `step` for left edges. */
+      starts?: number[];
       step: number;
       rows: { label: string; color(index: number): string | null }[];
     }
@@ -135,6 +137,8 @@ export type Content = {
   bands?: Band[];
   /** Bucket end times the cursor snaps to. */
   snap?: number[];
+  /** Optional exact bucket start timestamps for cursor hit-testing and highlighting. */
+  snapStarts?: number[];
   snapStep?: number;
 };
 
