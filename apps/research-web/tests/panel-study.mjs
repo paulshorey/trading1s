@@ -401,6 +401,133 @@ try {
     );
   }
   await page.unroute("**/api/panel/studies*");
+
+  // 8. Ledger trade cursor: consecutive Prev/Next presses step by index, independent
+  //    navigation (`All`) clears the cursor so Next advances from the new view midpoint,
+  //    and a same-ID summary digest change also clears the cursor instead of reusing the
+  //    old publication's index.
+  const timelineResp = await page.request.get(`${base}/api/panel/timeline?product=GC`);
+  const tl = await timelineResp.json();
+  const segs = (tl.sessions ?? []).flatMap((s) => s.segments);
+  const atFrac = (f) => {
+    const seg = segs[Math.min(segs.length - 1, Math.floor(segs.length * f))];
+    return Math.round((seg[0] + seg[1]) / 2);
+  };
+  const digestV1 = "1".repeat(64);
+  const digestV2 = "2".repeat(64);
+  let activeDigest = digestV1;
+  let ledgerEntries = [atFrac(0.1), atFrac(0.2), atFrac(0.8), atFrac(0.9)];
+  await page.route("**/api/panel/studies*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const studies = (body.studies ?? []).map((s) =>
+      s.id === bracketId ? { ...s, summary_sha256: activeDigest } : s,
+    );
+    await route
+      .fulfill({ response, body: JSON.stringify({ ...body, studies }) })
+      .catch(() => {});
+  });
+  await page.route("**/api/panel/trace*", async (route) => {
+    const url = new URL(route.request().url());
+    const response = await route.fetch();
+    const body = await response.json();
+    if (url.searchParams.get("run") === bracketId) {
+      if (url.searchParams.get("digest") !== activeDigest) {
+        await route
+          .fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+              product: body.product,
+              run: bracketId,
+              revision: body.revision,
+              stale: true,
+              digest_changed: true,
+              summary_sha256: activeDigest,
+            }),
+          })
+          .catch(() => {});
+        return;
+      }
+      const eq = {
+        t: ledgerEntries.map((t) => t + 60),
+        entry_t: ledgerEntries,
+        trade_usd: [100, 100, 100, 100],
+        cum_usd: [100, 200, 300, 400],
+        trades: 4,
+        net_usd: 400,
+        drawdown_usd: 0,
+      };
+      await route
+        .fulfill({
+          response,
+          body: JSON.stringify({
+            ...body,
+            stale: false,
+            digest_changed: false,
+            summary_sha256: activeDigest,
+            equity: eq,
+          }),
+        })
+        .catch(() => {});
+      return;
+    }
+    await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
+  });
+
+  const v1Trace = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`digest=${digestV1}`) &&
+      r.status() === 200,
+  );
+  await page.goto(`${base}/panel/#p=GC&c=mom_60&br=${bracketId}`);
+  await v1Trace;
+  // Reset view to All (midpoint ~50%).
+  const allBtn = page.getByRole("button", { name: "All", exact: true });
+  await allBtn.click();
+  await page.waitForTimeout(300);
+  await page.getByRole("button", { name: /Study/ }).click();
+  const navSheet = page.getByRole("complementary", { name: "Rules and models" });
+  const prevBtn = navSheet.getByRole("button", { name: /Prev ledger trade/ });
+  const nextBtn = navSheet.getByRole("button", { name: /Next ledger trade/ });
+
+  // From midpoint (~50%), Prev lands on Trade 2 (20%), then consecutive Prev -> Trade 1 (10%).
+  await prevBtn.click();
+  await navSheet.getByText(/Ledger trade 2 of 4:/).waitFor({ timeout: 5000 });
+  await prevBtn.click();
+  await navSheet.getByText(/Ledger trade 1 of 4:/).waitFor({ timeout: 5000 });
+  await page.waitForTimeout(300);
+
+  // Independent navigation back to All (~50%) must clear tradeIndex so Next lands on Trade 3 (80%),
+  // NOT Trade 2 (which a stale cursor from Trade 1 would have selected).
+  await allBtn.click();
+  await page.waitForTimeout(300);
+  await nextBtn.click();
+  await navSheet.getByText(/Ledger trade 3 of 4:/).waitFor({ timeout: 5000 });
+  await page.waitForTimeout(350);
+
+  // Now the view sits at Trade 3 (80%) with tradeIndex = 2. Switch the backend to a same-ID
+  // rewrite (`digestV2`) whose 4 trades sit at 10%, 20%, 85%, 95%. Clicking Next steps to v1's
+  // Trade 4 (90%, setting tradeIndex = 3), whose window trace fetch observes `digest_changed`
+  // and refreshes to `digestV2` while the view stays at 90%. Because the digest change resets
+  // `tradeIndex`, clicking Next again finds v2's Trade 4 (95%) instead of hitting end-of-ledger
+  // (`No later ledger trade`) from stale index 3.
+  activeDigest = digestV2;
+  ledgerEntries = [atFrac(0.1), atFrac(0.2), atFrac(0.85), atFrac(0.95)];
+  const v2Trace = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`digest=${digestV2}`) &&
+      r.status() === 200,
+  );
+  await nextBtn.click();
+  await v2Trace;
+  await page.waitForTimeout(350);
+  await nextBtn.click();
+  await navSheet.getByText(/Ledger trade 4 of 4:/).waitFor({ timeout: 5000 });
+  await page.unroute("**/api/panel/trace*");
+  await page.unroute("**/api/panel/studies*");
 } finally {
   await browser.close();
 }

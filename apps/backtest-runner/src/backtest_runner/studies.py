@@ -1059,6 +1059,7 @@ def _keep(identity, result, out=STUDIES, trace=None):
             )
             try:
                 os.replace(staged_manifest, folder / study_traces.TRACE_MANIFEST)
+                study_traces._fsync_dir(folder)
             except BaseException:
                 staged_manifest.unlink(missing_ok=True)
                 shutil.rmtree(final_dir, ignore_errors=True)

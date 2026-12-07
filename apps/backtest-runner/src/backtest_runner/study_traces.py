@@ -69,6 +69,15 @@ def _finite_list(values, decimals=None):
     return [float(v) if math.isfinite(v) else None for v in arr]
 
 
+def _fsync_dir(path: Path) -> None:
+    """Flush directory entry updates (such as atomic renames) to durable storage."""
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _write_atomic(path: Path, payload: bytes) -> None:
     """Write `payload` to `path` via a sibling temporary file, fsync, and atomic replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -79,6 +88,7 @@ def _write_atomic(path: Path, payload: bytes) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(staging, path)
+        _fsync_dir(path.parent)
     except BaseException:
         staging.unlink(missing_ok=True)
         raise
@@ -126,10 +136,14 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
         for product, arrays in sorted(trace["products"].items()):
             out_file = staging_dir / f"{product}.npz"
             np.savez_compressed(out_file, **arrays)
-            digest = hashlib.sha256(out_file.read_bytes()).hexdigest()
+            with open(out_file, "r+b") as npz_handle:
+                os.fsync(npz_handle.fileno())
+                digest = hashlib.sha256(npz_handle.read()).hexdigest()
             rows = len(arrays["row"]) if "row" in arrays else 0
             product_meta[product] = dict(file=out_file.name, rows=rows, sha256=digest)
+        _fsync_dir(staging_dir)
         os.replace(staging_dir, final_dir)
+        _fsync_dir(folder)
         renamed = True
         manifest = dict(
             trace_version=TRACE_VERSION,
@@ -162,6 +176,7 @@ def write_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict) -
         final_dir, staged_manifest, manifest = stage_trace(folder, study_id, summary_sha256, trace)
         try:
             os.replace(staged_manifest, folder / TRACE_MANIFEST)
+            _fsync_dir(folder)
         except BaseException:
             staged_manifest.unlink(missing_ok=True)
             shutil.rmtree(final_dir, ignore_errors=True)
@@ -408,8 +423,11 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
             meta = manifest.get("products", {}).get(product)
             if not meta:
                 continue
-            npz_path = entry / manifest["generation"] / meta["file"]
-            if not npz_path.is_file():
+            try:
+                _load_prepared_trace(
+                    entry, manifest, summary, summary_sha256, product, panel, rev, entry.name
+                )
+            except (OSError, ValueError, KeyError, FileNotFoundError):
                 continue
             study = manifest["study"]
             folds = summary.get("folds", [])

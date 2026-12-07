@@ -74,12 +74,17 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     shutil.rmtree(tmp_path / study_traces.EVIDENCE_DIR)
     assert not (tmp_path / study_traces.EVIDENCE_DIR).exists()
 
-    # 1b. Run the idempotent copy-only archival pass on the legacy store: all 64 runs
-    #     plus the verdict are archived under `evidence/` without altering the verdict,
-    #     and a second pass is a complete no-op.
-    pass1 = studies.archive_evidence(tmp_path)
-    assert pass1 == dict(archived=65, existing=0, total=65)
+    # 1b. Run the idempotent copy-only archival pass (via the CLI entry point and Python
+    #     helper) on the legacy store: all 64 runs plus the verdict are archived under
+    #     `evidence/` without altering the verdict, and a second pass is a complete no-op.
+    import sys
+
+    with monkeypatch.context() as cli_ctx:
+        cli_ctx.setattr(sys, "argv", ["research", "archive-evidence", "--out", str(tmp_path)])
+        bar_cli.main()
     assert verdict_path.read_bytes() == verdict_bytes
+    ev_after_cli = tmp_path / study_traces.EVIDENCE_DIR
+    assert len(list(ev_after_cli.glob("*.json"))) == 65
     pass2 = studies.archive_evidence(tmp_path)
     assert pass2 == dict(archived=0, existing=65, total=65)
 
@@ -124,12 +129,12 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
 
     def interrupt_trace_manifest(src, dst):
         if Path(dst).name == study_traces.TRACE_MANIFEST:
-            raise OSError("power lost before trace.json publish")
+            raise OSError("writer interrupted before trace.json publish")
         return real_replace(src, dst)
 
     with monkeypatch.context() as cut:
         cut.setattr(os, "replace", interrupt_trace_manifest)
-        with pytest.raises(OSError, match="power lost"):
+        with pytest.raises(OSError, match="writer interrupted"):
             studies._keep(identity, rewritten_result, tmp_path, trace=fake_trace)
 
     # No partial trace is visible after the interruption, summary.json rolled back to its
@@ -155,7 +160,7 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     second_result = rewritten_result | dict(second_attempt=True)
     with monkeypatch.context() as cut:
         cut.setattr(os, "replace", interrupt_trace_manifest)
-        with pytest.raises(OSError, match="power lost"):
+        with pytest.raises(OSError, match="writer interrupted"):
             studies._keep(identity, second_result, tmp_path, trace=fake_trace)
     still_online = study_traces.load_manifest(target_folder)
     assert still_online is not None and still_online[2] == new_sha
@@ -476,6 +481,8 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
     npz_path.write_bytes(npz_path.read_bytes() + b"corrupt")
     with pytest.raises(ValueError, match="digest mismatch"):
         study_traces.load_trace(charts, "GC", v_folder.name, t0, t1, out, rev)
+    listed_after_corrupt = bar_cli.panel_route("studies", {"product": ["GC"], "revision": [rev]})
+    assert v_folder.name not in {s["id"] for s in listed_after_corrupt["studies"]}
 
     # Pointing trace.json at a REAL valid archived summary digest from a DIFFERENT run
     # (different study_id / options) must also be rejected cleanly.
@@ -652,11 +659,15 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
         out,
         trace=fake_trace | dict(products=bad_bracket_products),
     )
+    bad_b_run = Path(bad_b_kept["folder"]).name
+    assert bad_b_run not in {
+        s["id"] for s in study_traces.list_studies(charts, "GC", out)["studies"]
+    }
     with pytest.raises(ValueError, match="outside declared out-of-sample test years"):
         study_traces.load_trace(
             charts,
             "GC",
-            Path(bad_b_kept["folder"]).name,
+            bad_b_run,
             int(ends_ns[0] // panel.NS),
             int(ends_ns[-1] // panel.NS),
             out,
@@ -676,11 +687,15 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
         },
     )
     bad_v_kept = studies._keep(bad_v_id, dict(folds=[dict(test_year=2015)]), out, trace=bad_v_trace)
+    bad_v_run = Path(bad_v_kept["folder"]).name
+    assert bad_v_run not in {
+        s["id"] for s in study_traces.list_studies(charts, "GC", out)["studies"]
+    }
     with pytest.raises(ValueError, match="outside declared out-of-sample test years"):
         study_traces.load_trace(
             charts,
             "GC",
-            Path(bad_v_kept["folder"]).name,
+            bad_v_run,
             int(ends_ns[0] // panel.NS),
             int(ends_ns[-1] // panel.NS),
             out,

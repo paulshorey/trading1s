@@ -672,9 +672,11 @@ function Workspace({
   const activeVolDigest = activeVolStudy?.summary_sha256 ?? "";
   useEffect(() => {
     bracketRetries.current = 0;
-    tradeIndex.current = null;
     setBracketError(undefined);
   }, [activeBracket]);
+  useEffect(() => {
+    tradeIndex.current = null;
+  }, [activeBracket, activeBracketDigest]);
   useEffect(() => {
     volRetries.current = 0;
     setVolError(undefined);
@@ -956,9 +958,10 @@ function Workspace({
   );
 
   // A newer navigation command cancels a pending jump at once, before its animation
-  // reports a move of the view, and clears the stretch cursor.
+  // reports a move of the view, and clears both the stretch cursor and ledger trade cursor.
   const leaveJump = useCallback(() => {
     anchor.current = null;
+    tradeIndex.current = null;
     if (pending.current) {
       jumps.current++;
       pending.current = false;
@@ -999,6 +1002,7 @@ function Workspace({
       setFinder(true);
       return;
     }
+    tradeIndex.current = null;
     const ticket = ++jumps.current;
     pending.current = true;
     jumpAbort.current?.abort();
@@ -1050,6 +1054,7 @@ function Workspace({
     pending.current = false;
     jumpAbort.current?.abort();
     anchor.current = null;
+    tradeIndex.current = null;
     setFound(undefined);
     change({ where: next });
   };
@@ -1081,6 +1086,7 @@ function Workspace({
       );
       return;
     }
+    leaveJump();
     tradeIndex.current = idx;
     const view = current();
     const targetT = eq.entry_t[idx];
@@ -1092,7 +1098,7 @@ function Workspace({
     setTradeNote(
       `Ledger trade ${idx + 1} of ${eq.trades}: ${format(targetT, "full")} · ${sign}$${Math.abs(Math.round(usd)).toLocaleString()}`,
     );
-    go({ u0: u - half, u1: u + half }, true);
+    chart.current?.setView({ u0: u - half, u1: u + half }, true);
   };
 
   const keys = useRef<(event: KeyboardEvent) => void>(() => undefined);

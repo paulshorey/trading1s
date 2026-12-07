@@ -359,6 +359,11 @@ def main() -> None:
     )
     study.add_argument("--panels", type=Path, help="Folder holding the built panels")
     study.add_argument("--out", type=Path)
+    archive_ev = sub.add_parser(
+        "archive-evidence",
+        help="Idempotently copy published study summaries into the SHA-256 evidence archive",
+    )
+    archive_ev.add_argument("--out", type=Path, help="Studies directory")
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -373,6 +378,11 @@ def main() -> None:
             return
         if args.command == "serve":
             serve_json(args.port, BarHandler)
+            return
+        if args.command == "archive-evidence":
+            from . import studies
+
+            print(json.dumps(studies.archive_evidence(args.out or studies.STUDIES), indent=2))
             return
         if args.command == "study":
             from . import panel as research
