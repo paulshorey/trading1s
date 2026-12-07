@@ -41,6 +41,7 @@ from strategy_core import research_stats as stats
 from . import panel as research
 from . import periods, studies
 from . import rules as registry
+from .panel_chart import reviewable
 
 DECLARED = dict(
     horizon=60,
@@ -119,34 +120,20 @@ def _decisions(panels, chosen, options):
     h = options["horizon"]
     first, last = options["first_test"], options["last_test"]
     declared_years = list(range(first, last + 1))
-    dev_end_int = (
-        periods.DEVELOPMENT[1].year * 10000
-        + periods.DEVELOPMENT[1].month * 100
-        + periods.DEVELOPMENT[1].day
-    )
     parts, excluded = [], {}
     for panel in panels:
-        if panel.manifest.get("period", "development") != "development":
-            raise ValueError(
-                f"The {panel.product} panel is {panel.manifest['period']}; "
-                "combine runs only on development panels"
-            )
+        # Enforce the development period (manifest, dates, end_ns cutoff and rolls)
+        # before reading any outcome column.
+        reviewable(panel)
         start = date.fromisoformat(panel.manifest["start"])
         end = date.fromisoformat(panel.manifest["end"])
-        # Enforce the development period before reading any outcome column.
-        periods.research_dates("development", start, end)
-        all_dates = np.asarray(panel.base("date"))
-        if len(all_dates) and int(all_dates.max()) > dev_end_int:
-            raise ValueError(
-                f"The {panel.product} panel holds dates past {periods.DEVELOPMENT[1]}; "
-                "combine runs only on development panels"
-            )
         # A bounded build would answer for fewer dates than the search declares.
         if start > date(first, 1, 1) or end < date(last, 12, 31):
             raise ValueError(
                 f"The {panel.product} panel ({start} to {end}) does not cover the test years"
                 f" {first} to {last}"
             )
+        all_dates = np.asarray(panel.base("date"))
         rows = studies._rows(panel, options["every"])
         years = all_dates[rows] // 10000
         present = set(np.unique(years).tolist())
@@ -273,6 +260,15 @@ def _options(options):
         raise ValueError("Give at least 100 noise-band draws")
     if not 0.5 <= options["quantile"] < 1:
         raise ValueError("Give a band quantile from 0.5 to below 1")
+    if options["cost_model"] != "base":
+        raise ValueError(
+            "Combine studies use the base cost model; spread costs are reserved for"
+            " candidate checks"
+        )
+    if options["entry"] not in ("close", "next_open"):
+        raise ValueError("Choose entry at the close or at the next_open")
+    if options["stops"] not in ("level", "gap"):
+        raise ValueError("Choose stops filled at their level or at the gap")
     if options["first_test"] > options["last_test"]:
         raise ValueError("The first test year comes after the last")
     dev_start, dev_end = periods.DEVELOPMENT
@@ -394,7 +390,9 @@ def combine(panels, rule_ids=None, catalog=None, **options):
     detailed = [detail(k) for k in shown]
     leads = [d["name"] for d in detailed if d["screen"] and d["clears_band"]]
     return dict(
-        declared=__doc__.split("Declared before reading:")[1].split("\n\n")[0].strip(),
+        declared="\n\n".join(
+            __doc__.split("Declared before reading:")[1].split("\n\n")[:2]
+        ).strip(),
         rules=[r["id"] for r in chosen],
         combinations=len(search),
         eligible={

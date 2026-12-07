@@ -1,5 +1,6 @@
 """The rule registry and the `combine` study on small synthetic panels."""
 
+import fcntl
 import json
 import os
 import shutil
@@ -9,6 +10,7 @@ import numpy as np
 import pytest
 from backtest_runner import combine, panel, studies
 from backtest_runner import rules as registry
+from backtest_runner.panel_chart import CUTOFF_NS
 from test_studies import stored
 
 
@@ -32,10 +34,13 @@ def panels(tmp_path_factory):
     ]
     updated = []
     for p in built:
-        dates = np.asarray(p.base("date"))
+        dates = np.load(p.folder / "base/date.npy").copy()
+        # Keep the synthetic 2010 dates on or after the 2010-06-07 development start.
+        dates[dates < 20100607] += 600
+        np.save(p.folder / "base/date.npy", dates)
         last_y = int(dates.max()) // 10000
         manifest = p.manifest | dict(
-            period="development", start="2010-06-07", end=f"{last_y}-12-31"
+            period="development", start="2010-06-07", end=f"{last_y}-12-31", rolls=[]
         )
         (p.folder / "manifest.json").write_text(json.dumps(manifest))
         updated.append(panel.Panel(p.folder))
@@ -157,6 +162,8 @@ def test_a_planted_rule_clears_the_noise_band_and_noise_does_not(panels):
     assert set(found["eligible"]) == {"GC", "CL"} and all(found["eligible"]["GC"].values())
     top = found["detail"][0]
     assert set(top["by_product"]) == {"GC", "CL"} and top["screen"] and top["clears_band"]
+    assert "t statistic" in found["declared"]
+    assert "two date-resampled standard errors" in found["declared"]
     json.dumps(found, allow_nan=False, default=float)
 
 
@@ -442,10 +449,22 @@ def test_overlapping_runs_publish_in_ledger_order_and_never_move_counts_backward
     thread_a = threading.Thread(target=worker, args=("a",))
     thread_a.start()
     assert a_publishing.wait(timeout=10)
+    # Deterministic lock proof: while A is inside _publish, the ledger lock is held.
+    with open(tmp_path / "combinations.jsonl", "a+") as probe, pytest.raises(BlockingIOError):
+        fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    b_at_ledger = threading.Event()
+    orig_count_run = combine.count_run
+
+    def tracked_count_run(*args, **kwargs):
+        b_at_ledger.set()
+        return orig_count_run(*args, **kwargs)
+
+    monkeypatch.setattr(combine, "count_run", tracked_count_run)
     thread_b = threading.Thread(target=worker, args=("b",))
     thread_b.start()
-    # B must wait on the ledger lock while A finishes publishing.
-    thread_b.join(timeout=0.15)
+    assert b_at_ledger.wait(timeout=10)
+    # B has reached the ledger and must remain blocked until A releases the lock.
+    thread_b.join(timeout=0.1)
     assert thread_b.is_alive()
     release_a.set()
     thread_a.join(timeout=15)
@@ -460,10 +479,17 @@ def test_overlapping_runs_publish_in_ledger_order_and_never_move_counts_backward
     assert summary["count"]["attempted"] == 6
 
 
-def test_python_combine_refuses_confirmation_panels_before_reading_outcomes(
-    panels, tmp_path, monkeypatch
-):
-    _, built = panels
+def test_python_combine_refuses_confirmation_panels_and_spread_costs(panels, tmp_path, monkeypatch):
+    root, built = panels
+    yrs = years_of(built)
+    # Confirmation-calibrated spread costs must be refused by plan, combine and run.
+    with pytest.raises(ValueError, match="base cost model"):
+        combine.plan(cost_model="spread")
+    with pytest.raises(ValueError, match="base cost model"):
+        combine.combine(built, catalog=planted_catalog(), draws=100, cost_model="spread", **yrs)
+    with pytest.raises(ValueError, match="base cost model"):
+        combine.run(["GC", "CL"], root, tmp_path / "studies", cost_model="spread", **yrs)
+
     conf_dir = tmp_path / "GC-confirmation"
     shutil.copytree(built[0].folder, conf_dir)
     manifest = json.loads((conf_dir / "manifest.json").read_text()) | dict(
@@ -472,6 +498,13 @@ def test_python_combine_refuses_confirmation_panels_before_reading_outcomes(
     (conf_dir / "manifest.json").write_text(json.dumps(manifest))
     dates = np.load(conf_dir / "base/date.npy").copy()
     np.save(conf_dir / "base/date.npy", dates + 130000)
+
+    # Also test a disguised development panel with one interior row crossing the UTC cutoff.
+    cutoff_dir = tmp_path / "GC-cutoff"
+    shutil.copytree(built[0].folder, cutoff_dir)
+    ends = np.load(cutoff_dir / "base/end_ns.npy").copy()
+    ends[len(ends) // 2] = CUTOFF_NS
+    np.save(cutoff_dir / "base/end_ns.npy", ends)
 
     def fail_if_read(*args, **kwargs):
         raise AssertionError("bracket outcomes were read on confirmation data")
@@ -486,10 +519,17 @@ def test_python_combine_refuses_confirmation_panels_before_reading_outcomes(
             last_test=2025,
         )
     # Even with development test years, a confirmation-period panel is refused.
-    yrs = years_of(built)
     with pytest.raises(ValueError, match="development"):
         combine.combine(
             [panel.Panel(conf_dir)],
+            catalog=planted_catalog(),
+            draws=100,
+            **yrs,
+        )
+    # A panel whose stored minute timestamp crosses the 2023 UTC cutoff is also refused.
+    with pytest.raises(ValueError, match="development"):
+        combine.combine(
+            [panel.Panel(cutoff_dir)],
             catalog=planted_catalog(),
             draws=100,
             **yrs,
