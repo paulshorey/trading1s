@@ -392,9 +392,11 @@ export function FindSheet({
   const edit = (i: number, patch: Partial<Clause>) =>
     setClauses(clauses.map((c, j) => (i === j ? { ...c, ...patch } : c)));
 
-  const execute = (req: ReadRequest) => {
+  const execute = (req: ReadRequest, reuseId?: string) => {
     if (reads.pending) return;
     reads.pending = true;
+    // Consume the check confirmation on submission; recovery uses Retry failed check.
+    setChecking(false);
     // The chart shades the condition the card describes.
     if (req.where !== where) onApply(req.where);
     const key = JSON.stringify([
@@ -408,6 +410,7 @@ export function FindSheet({
     // recovers the exact request and ID without logging a second look.
     const { unanswered, attempts } = reads;
     const id =
+      reuseId ??
       unanswered.get(key) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     unanswered.set(key, id);
@@ -431,7 +434,6 @@ export function FindSheet({
           condition: writeClauses(readClauses(req.where)),
           card: next,
         });
-        setChecking(false);
       })
       .catch((e: Error) => {
         // A 409 retires the read ID and the retry button: the user must confirm a new read.
@@ -472,7 +474,7 @@ export function FindSheet({
     setEntry(req.entry);
     const parsed = readClauses(req.where);
     if (parsed.length) setClauses(parsed);
-    execute(req);
+    execute(req, failed.id);
   };
 
   return (

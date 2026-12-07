@@ -117,9 +117,10 @@ def outcomes(
 
     `revision`, when given, is the panel revision the caller drew for the first product;
     a card from a rebuilt panel is refused before anything is logged. `read`, when given,
-    names the reader's request: a retry with the same name, after an answer was lost, is
-    the same look and is not logged again. It must repeat the condition, span, entry,
-    requested products and their panel revisions; otherwise it is refused."""
+    names the reader's request: a retry with an already-logged read ID, after an answer
+    was lost, is the same look and is not logged again. Once logged, a retry must repeat
+    the condition, span, entry, requested products, every requested panel's revision and
+    the computed card digest; otherwise it is refused with 409."""
     if read is not None and not READ.fullmatch(read):
         raise ValueError("A read ID is 8 to 64 letters, digits or hyphens")
     if span not in SPANS:

@@ -251,6 +251,11 @@ try {
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await loggedGate;
   // Reload while the request is still in flight (no catch ran on the old page).
+  // Evict the unanswered lookup map to verify Retry failed check sends failed.id directly
+  // rather than generating a fresh ID after map eviction.
+  await page.evaluate(() =>
+    sessionStorage.removeItem("trading1s.panel.unanswered.v1"),
+  );
   await page.reload();
   releaseInflight();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
@@ -271,8 +276,8 @@ try {
   await card.getByText(/in ES NQ\. Entry at the close\./).waitFor();
   await page.unroute("**/api/panel/outcomes*");
 
-  // A 409 conflict retires the read ID and removes the Retry button so a second check
-  // cannot be logged without explicit confirmation.
+  // A 409 conflict retires the read ID, removes the Retry button, and consumes the
+  // check confirmation so neither Retry nor Read 2019–2022 stays active.
   await page.route("**/api/panel/outcomes*", async (route) => {
     await route.fulfill({
       status: 409,
@@ -291,6 +296,13 @@ try {
       .count()
   )
     failures.push("a 409 conflict left the Retry button active");
+  if (
+    await sheet
+      .getByRole("button", { name: "Read 2019–2022" })
+      .count()
+  )
+    failures.push("a 409 conflict left the Read 2019–2022 confirmation active");
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).waitFor();
   await sheet.getByText(/confirmed 2019–2022 check/).waitFor();
   await page.unroute("**/api/panel/outcomes*");
   aborting = false;
