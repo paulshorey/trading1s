@@ -39,8 +39,8 @@ import numpy as np
 from strategy_core import research_stats as stats
 
 from . import panel as research
+from . import periods, studies
 from . import rules as registry
-from . import studies
 
 DECLARED = dict(
     horizon=60,
@@ -119,10 +119,28 @@ def _decisions(panels, chosen, options):
     h = options["horizon"]
     first, last = options["first_test"], options["last_test"]
     declared_years = list(range(first, last + 1))
+    dev_end_int = (
+        periods.DEVELOPMENT[1].year * 10000
+        + periods.DEVELOPMENT[1].month * 100
+        + periods.DEVELOPMENT[1].day
+    )
     parts, excluded = [], {}
     for panel in panels:
+        if panel.manifest.get("period", "development") != "development":
+            raise ValueError(
+                f"The {panel.product} panel is {panel.manifest['period']}; "
+                "combine runs only on development panels"
+            )
         start = date.fromisoformat(panel.manifest["start"])
         end = date.fromisoformat(panel.manifest["end"])
+        # Enforce the development period before reading any outcome column.
+        periods.research_dates("development", start, end)
+        all_dates = np.asarray(panel.base("date"))
+        if len(all_dates) and int(all_dates.max()) > dev_end_int:
+            raise ValueError(
+                f"The {panel.product} panel holds dates past {periods.DEVELOPMENT[1]}; "
+                "combine runs only on development panels"
+            )
         # A bounded build would answer for fewer dates than the search declares.
         if start > date(first, 1, 1) or end < date(last, 12, 31):
             raise ValueError(
@@ -130,7 +148,7 @@ def _decisions(panels, chosen, options):
                 f" {first} to {last}"
             )
         rows = studies._rows(panel, options["every"])
-        years = np.asarray(panel.base("date"))[rows] // 10000
+        years = all_dates[rows] // 10000
         present = set(np.unique(years).tolist())
         missing_years = [y for y in declared_years if y not in present]
         if missing_years:
@@ -193,14 +211,32 @@ def _scores(drawn, flipped, count, flip):
     s2 = (drawn**2).sum(axis=1)[:, None] + (flipped**2 - drawn**2) @ flip
     sn = (drawn * count).sum(axis=1)[:, None] + (gap * count) @ flip
     n2 = (count**2).sum(axis=1)[:, None]
+    # Bound potential cancellation from both the drawn/flipped rewrite and s2 - mean^2*n2.
+    mag2 = (drawn**2 + flipped**2).sum(axis=1)[:, None]
+    eligible = (trades > 0) & (active_dates >= 2)
     with np.errstate(invalid="ignore", divide="ignore"):
         mean = s / trades
         spread = s2 - 2 * mean * sn + mean**2 * n2
-        # Dates with identical per-trade mean have zero true cluster variance; a tiny
-        # positive remainder from subtracting nearly equal sums is floating-point noise.
-        floor = np.maximum((1e-9 * np.abs(s)) ** 2, 1e-12 * (s2 + mean**2 * n2))
-        valid = (trades > 0) & (active_dates >= 2) & (spread > floor)
-        return np.where(valid, s / np.sqrt(spread), np.nan)
+        safe_floor = np.maximum((1e-9 * np.abs(s)) ** 2, 1e-10 * (mag2 + mean**2 * n2))
+        fast_ok = eligible & (spread > safe_floor)
+        out = np.where(fast_ok, s / np.sqrt(spread), np.nan)
+    # Any eligible entry whose expanded variance could be affected by floating-point
+    # cancellation is recomputed directly from centered per-date residuals.
+    suspect = eligible & ~fast_ok
+    if suspect.any():
+        ks, js = np.nonzero(suspect)
+        for k, j in zip(ks.tolist(), js.tolist(), strict=True):
+            y = np.where(flip[:, j] > 0.5, flipped[k], drawn[k])
+            c = count[k]
+            exact_s = float(y.sum())
+            exact_mean = exact_s / float(c.sum())
+            resid = y - exact_mean * c
+            exact_spread = float((resid * resid).sum())
+            exact_scale = float((y * y).sum() + (exact_mean**2) * (c * c).sum())
+            exact_floor = max((1e-9 * abs(exact_s)) ** 2, 1e-18 * exact_scale)
+            if exact_spread > exact_floor:
+                out[k, j] = exact_s / float(np.sqrt(exact_spread))
+    return out
 
 
 def chosen_rules(rule_ids=None, catalog=None):
@@ -239,6 +275,12 @@ def _options(options):
         raise ValueError("Give a band quantile from 0.5 to below 1")
     if options["first_test"] > options["last_test"]:
         raise ValueError("The first test year comes after the last")
+    dev_start, dev_end = periods.DEVELOPMENT
+    if options["first_test"] < dev_start.year or options["last_test"] > dev_end.year:
+        raise ValueError(
+            f"Combine test years must stay inside the development period "
+            f"({dev_start.year} to {dev_end.year})"
+        )
     return options
 
 
@@ -405,8 +447,14 @@ def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **op
     result = combine(panels, rule_ids=rule_ids, **options)
     attempted = [row["name"] for row in result["table"]]
     scored = [row["name"] for row in result["table"] if row["t"] is not None]
-    # Counted before it is published: a run that stops between the two is an attempt on
-    # record without a summary, never a summary without its attempt.
+    # Counted and published under one exclusive ledger lock: a run that stops during
+    # publication is an attempt on record without corrupting any earlier summary, and
+    # overlapping runs publish in ledger order so counts never move backward.
+    kept = {}
+
+    def publish_with(count):
+        kept.update(_publish(identity, result | dict(count=count), out))
+
     count = count_run(
         Path(out).parent / "combinations.jsonl",
         dict(
@@ -416,16 +464,17 @@ def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **op
             names=attempted,
             scored=scored,
         ),
+        publish=publish_with,
     )
-    kept = _publish(identity, result | dict(count=count), out)
     return kept | dict(count=count, leads=result["leads"])
 
 
-def count_run(path, record):
+def count_run(path, record, publish=None):
     """Append one run's combinations and return the running counts: runs, combinations
-    attempted in all runs, combinations with a finite score, distinct combinations ever
-    tried, and lines that could not be read. A line cut short by an interrupted append
-    still counts as a run, whose combinations are unknown."""
+    attempted in all runs, combinations with a finite score (None if an older ledger line
+    omitted `scored`), distinct combinations ever tried, and lines that could not be
+    read. When `publish` is given, it runs while the ledger lock is still held so
+    overlapping runs publish summaries in ledger order."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as handle:
@@ -445,13 +494,18 @@ def count_run(path, record):
             lead = "\n" if text and not text.endswith("\n") else ""
             handle.write(lead + json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
             handle.flush()
+            os.fsync(handle.fileno())
+            every = [*earlier, record]
+            all_have_scored = all("scored" in r for r in every)
+            count = dict(
+                runs=len(every) + unreadable,
+                attempted=sum(len(r["names"]) for r in every),
+                scored=sum(len(r["scored"]) for r in every) if all_have_scored else None,
+                distinct=len({name for r in every for name in r["names"]}),
+                unreadable=unreadable,
+            )
+            if publish is not None:
+                publish(count)
+            return count
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
-    every = [*earlier, record]
-    return dict(
-        runs=len(every) + unreadable,
-        attempted=sum(len(r["names"]) for r in every),
-        scored=sum(len(r.get("scored", r["names"])) for r in every),
-        distinct=len({name for r in every for name in r["names"]}),
-        unreadable=unreadable,
-    )

@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import threading
 
 import numpy as np
 import pytest
@@ -32,8 +33,10 @@ def panels(tmp_path_factory):
     updated = []
     for p in built:
         dates = np.asarray(p.base("date"))
-        first_y, last_y = int(dates.min()) // 10000, int(dates.max()) // 10000
-        manifest = p.manifest | dict(start=f"{first_y}-01-01", end=f"{last_y}-12-31")
+        last_y = int(dates.max()) // 10000
+        manifest = p.manifest | dict(
+            period="development", start="2010-06-07", end=f"{last_y}-12-31"
+        )
         (p.folder / "manifest.json").write_text(json.dumps(manifest))
         updated.append(panel.Panel(p.folder))
     return root, updated
@@ -244,12 +247,24 @@ def test_a_partial_panel_or_a_search_without_trades_is_refused(panels, tmp_path,
 def test_constant_return_or_single_date_combination_gets_no_score_and_never_sets_band(
     panels, monkeypatch
 ):
-    # Direct _scores check: one active date or constant per-trade mean across many dates.
-    counts = np.array([[5.0, 0, 0, 0], [1.0, 3.0, 2.0, 4.0]])
-    drawn = np.array([[0.5, 0, 0, 0], [0.1, 0.3, 0.2, 0.4]])
-    flipped = drawn.copy()
-    scores = combine._scores(drawn, flipped, counts, np.zeros((4, 1)))[:, 0]
-    assert np.isnan(scores).all()
+    # Direct _scores check: one active date, constant per-trade mean, and the asymmetric
+    # flipped zero-variance cancellation case (drawn=[-1,-1], flipped=[1e-4,1e-4], flip=[1,1])
+    # alongside a genuine scoring combination in the same draw.
+    counts = np.array(
+        [[5.0, 0, 0, 0], [1.0, 3.0, 2.0, 4.0], [1.0, 1.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0]]
+    )
+    drawn = np.array(
+        [[0.5, 0, 0, 0], [0.1, 0.3, 0.2, 0.4], [-1.0, -1.0, 0.0, 0.0], [0.2, -0.1, 0.3, 0.0]]
+    )
+    flipped = np.array(
+        [[0.5, 0, 0, 0], [0.1, 0.3, 0.2, 0.4], [1e-4, 1e-4, 0.0, 0.0], [-0.2, 0.1, -0.3, 0.0]]
+    )
+    scores = combine._scores(
+        drawn, flipped, counts, np.array([[0.0, 1.0], [0.0, 1.0], [0.0, 0.0], [0.0, 0.0]])
+    )
+    assert np.isnan(scores[:3, 0]).all()
+    assert np.isnan(scores[:3, 1]).all()
+    assert np.isfinite(scores[3, 0]) and np.isfinite(scores[3, 1])
 
     # In a full combine run, a constant-return rule alongside an ordinary one must get
     # t=None, cannot become a lead, and cannot inflate the noise-band threshold.
@@ -384,6 +399,114 @@ def test_sparse_combination_with_empty_product_or_year_emits_strict_json(panels,
     expected_years = [str(y) for y in range(yrs["first_test"], yrs["last_test"] + 1)]
     assert list(planted["by_year"]) == expected_years
     assert list(decoded["eligible"]["GC"]) == expected_years
+
+
+def test_overlapping_runs_publish_in_ledger_order_and_never_move_counts_backward(
+    panels, tmp_path, monkeypatch
+):
+    root, built = panels
+    yrs = years_of(built)
+    out = tmp_path / "studies"
+    monkeypatch.setattr(registry, "RULES", planted_catalog())
+    options = dict(horizon=15, draws=100, **yrs)
+
+    a_publishing = threading.Event()
+    release_a = threading.Event()
+    orig_publish = combine._publish
+    first_call = True
+    gate_lock = threading.Lock()
+
+    def slow_first_publish(identity, result, target):
+        nonlocal first_call
+        pause = False
+        with gate_lock:
+            if first_call:
+                first_call = False
+                pause = True
+        if pause:
+            a_publishing.set()
+            assert release_a.wait(timeout=10)
+        return orig_publish(identity, result, target)
+
+    monkeypatch.setattr(combine, "_publish", slow_first_publish)
+    results, errors = {}, []
+
+    def worker(label):
+        try:
+            results[label] = combine.run(
+                ["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options
+            )
+        except BaseException as exc:
+            errors.append(exc)
+
+    thread_a = threading.Thread(target=worker, args=("a",))
+    thread_a.start()
+    assert a_publishing.wait(timeout=10)
+    thread_b = threading.Thread(target=worker, args=("b",))
+    thread_b.start()
+    # B must wait on the ledger lock while A finishes publishing.
+    thread_b.join(timeout=0.15)
+    assert thread_b.is_alive()
+    release_a.set()
+    thread_a.join(timeout=15)
+    thread_b.join(timeout=15)
+    assert not errors
+    assert results["a"]["count"]["runs"] == 1
+    assert results["b"]["count"]["runs"] == 2
+    summary = json.loads(
+        (tmp_path / "studies" / results["b"]["folder"].split("/")[-1] / "summary.json").read_text()
+    )
+    assert summary["count"]["runs"] == 2
+    assert summary["count"]["attempted"] == 6
+
+
+def test_python_combine_refuses_confirmation_panels_before_reading_outcomes(
+    panels, tmp_path, monkeypatch
+):
+    _, built = panels
+    conf_dir = tmp_path / "GC-confirmation"
+    shutil.copytree(built[0].folder, conf_dir)
+    manifest = json.loads((conf_dir / "manifest.json").read_text()) | dict(
+        period="confirmation", start="2023-01-01", end="2025-12-31"
+    )
+    (conf_dir / "manifest.json").write_text(json.dumps(manifest))
+    dates = np.load(conf_dir / "base/date.npy").copy()
+    np.save(conf_dir / "base/date.npy", dates + 130000)
+
+    def fail_if_read(*args, **kwargs):
+        raise AssertionError("bracket outcomes were read on confirmation data")
+
+    monkeypatch.setattr(studies, "_bracket", fail_if_read)
+    with pytest.raises(ValueError, match="development"):
+        combine.combine(
+            [panel.Panel(conf_dir)],
+            catalog=planted_catalog(),
+            draws=100,
+            first_test=2024,
+            last_test=2025,
+        )
+    # Even with development test years, a confirmation-period panel is refused.
+    yrs = years_of(built)
+    with pytest.raises(ValueError, match="development"):
+        combine.combine(
+            [panel.Panel(conf_dir)],
+            catalog=planted_catalog(),
+            draws=100,
+            **yrs,
+        )
+
+
+def test_legacy_ledger_entries_without_scored_do_not_inflate_finite_score_count(tmp_path):
+    ledger = tmp_path / "combinations.jsonl"
+    ledger.write_text(
+        json.dumps(dict(at="2026-12-01T00:00:00+00:00", study_id="old", names=["a", "b", "c"]))
+        + "\n"
+    )
+    count = combine.count_run(
+        ledger,
+        dict(at="2026-12-07T00:00:00+00:00", study_id="new", names=["a", "d"], scored=["a"]),
+    )
+    assert count == dict(runs=2, attempted=5, scored=None, distinct=4, unreadable=0)
 
 
 def test_combine_flags_never_start_another_study(monkeypatch):
