@@ -74,7 +74,13 @@ try {
   const sheet = page.getByRole("complementary", { name: "Rules and models" });
   await sheet.waitFor({ state: "visible", timeout: 15000 });
   const sheetText = await sheet.innerText();
-  for (const expected of [bracketId, volId, "Policy trades:", "Model R²:"]) {
+  for (const expected of [
+    bracketId,
+    volId,
+    "Policy trades:",
+    "Model R²:",
+    "scorable outcomes",
+  ]) {
     if (!sheetText.includes(expected)) {
       failures.push(`missing ${JSON.stringify(expected)} in Study sheet`);
     }
@@ -237,6 +243,164 @@ try {
     failures.push(`expected 3 visible-range mismatch attempts (initial + 2 retries), got ${visibleMismatches}`);
   }
   await page.unroute("**/api/panel/trace*");
+
+  // 6. Chart-layer assertion for next_open gaps: both accepted and declined decision
+  //    triangles must sit at `(d.t, decision_price)` with fill encoding `take`, while
+  //    trade paths, stop/target boxes, and entry diamonds anchor at `(entry_t, entry_price)`.
+  const layerCheck = await page.evaluate(async () => {
+    const { studyDecisionLayers, STUDY_DEFAULTS } = await import(
+      "/src/panel/content.ts"
+    );
+    const trace = {
+      product: "GC",
+      panel: "p",
+      revision: "r",
+      run: "bracket-test",
+      study: "bracket",
+      study_id: "id",
+      summary_sha256: "a".repeat(64),
+      trace_version: 1,
+      options: { horizon: 60, entry: "next_open", stops: "gap", cost_model: "base" },
+      headline: {},
+      count: 3,
+      total: 3,
+      decisions: {
+        // 0: declined at (1000, 100.0)
+        // 1: consecutive-bar accepted next_open with coincident timestamp (t === entry_t === 2000)
+        //    and a price gap (decision_price 101.0 -> entry_price 101.5)
+        // 2: post-closure accepted next_open with both time and price shift
+        //    (t 3000, decision_price 102.0 -> entry_t 6600, entry_price 103.25)
+        t: [1000, 2000, 3000],
+        entry_t: [1000, 2000, 6600],
+        exit_t: [1060, 2600, 7200],
+        side: [1, 1, -1],
+        take: [0, 1, 1],
+        ledger: [0, 1, 0],
+        hit: [0, 1, -1],
+        forecast: [-0.1, 0.3, 0.25],
+        chance: [0.3, 0.6, 0.55],
+        cost: [0.05, 0.05, 0.05],
+        gross: [0.0, 0.5, -0.3],
+        net: [-0.05, 0.45, -0.35],
+        usd: [-10, 200, -150],
+        decision_price: [100.0, 101.0, 102.0],
+        entry_price: [100.0, 101.5, 103.25],
+        stop_price: [99.0, 100.5, 104.25],
+        target_price: [102.0, 103.5, 101.25],
+        exit_price: [100.0, 103.5, 104.25],
+      },
+      forecast_series: {
+        t: [],
+        forecast: [],
+        cost: [],
+        actual: [],
+        take: [],
+        count: 0,
+        stride: 1,
+      },
+      equity: {
+        t: [],
+        entry_t: [],
+        trade_usd: [],
+        cum_usd: [],
+        trades: 0,
+        net_usd: 0,
+        drawdown_usd: 0,
+      },
+    };
+    const notes = [];
+    const layers = studyDecisionLayers(trace, { ...STUDY_DEFAULTS }, notes, [
+      900, 8000,
+    ]);
+    const boxes = layers.find((l) => l.type === "boxes")?.items ?? [];
+    const segments = layers.find((l) => l.type === "segments")?.items ?? [];
+    const markers = layers.find((l) => l.type === "markers")?.items ?? [];
+    return { boxes, segments, markers };
+  });
+  const triangles = layerCheck.markers.filter(
+    (m) => m.shape === "up" || m.shape === "down",
+  );
+  const diamonds = layerCheck.markers.filter((m) => m.shape === "diamond");
+  if (triangles.length !== 3) {
+    failures.push(`expected 3 decision triangles, got ${triangles.length}`);
+  } else {
+    const [dec0, dec1, dec2] = triangles;
+    if (!(dec0.t === 1000 && dec0.y === 100.0 && dec0.hollow === true)) {
+      failures.push(`declined triangle misplaced: ${JSON.stringify(dec0)}`);
+    }
+    if (!(dec1.t === 2000 && dec1.y === 101.0 && !dec1.hollow)) {
+      failures.push(
+        `consecutive-bar accepted triangle must sit at decision close (2000, 101.0), got ${JSON.stringify(dec1)}`,
+      );
+    }
+    if (!(dec2.t === 3000 && dec2.y === 102.0 && !dec2.hollow)) {
+      failures.push(
+        `post-closure accepted triangle must sit at decision close (3000, 102.0), got ${JSON.stringify(dec2)}`,
+      );
+    }
+  }
+  if (
+    layerCheck.segments.length !== 2 ||
+    layerCheck.segments[0].t0 !== 2000 ||
+    layerCheck.segments[0].y0 !== 101.5 ||
+    layerCheck.segments[1].t0 !== 6600 ||
+    layerCheck.segments[1].y0 !== 103.25
+  ) {
+    failures.push(
+      `trade paths must anchor at modeled entries: ${JSON.stringify(layerCheck.segments)}`,
+    );
+  }
+  if (
+    layerCheck.boxes.length !== 4 ||
+    layerCheck.boxes[0].t0 !== 2000 ||
+    layerCheck.boxes[0].y0 !== 101.5 ||
+    layerCheck.boxes[2].t0 !== 6600 ||
+    layerCheck.boxes[2].y0 !== 103.25
+  ) {
+    failures.push(
+      `stop/target boxes must anchor at modeled entries: ${JSON.stringify(layerCheck.boxes)}`,
+    );
+  }
+  if (
+    diamonds.length !== 2 ||
+    !(diamonds[0].t === 2000 && diamonds[0].y === 101.5 && diamonds[0].hollow) ||
+    !(diamonds[1].t === 6600 && diamonds[1].y === 103.25 && diamonds[1].hollow)
+  ) {
+    failures.push(
+      `expected hollow entry diamonds at both price-gap and closure-gap entries, got ${JSON.stringify(diamonds)}`,
+    );
+  }
+
+  // 7. Spread-cost runs must identify confirmation-calibrated cost stress in the Study sheet.
+  await page.route("**/api/panel/studies*", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    const studies = (body.studies ?? []).map((s) =>
+      s.id === bracketId
+        ? { ...s, options: { ...s.options, cost_model: "spread" } }
+        : s,
+    );
+    await route
+      .fulfill({ response, body: JSON.stringify({ ...body, studies }) })
+      .catch(() => {});
+  });
+  await page.goto(`${base}/panel/#p=GC&c=mom_60&br=${bracketId}`);
+  await page.getByRole("button", { name: /Study/ }).click();
+  const spreadSheet = page.getByRole("complementary", {
+    name: "Rules and models",
+  });
+  await spreadSheet
+    .getByText("Confirmation-calibrated cost stress:")
+    .waitFor({ timeout: 10000 });
+  const spreadSelectText = await spreadSheet
+    .getByLabel("Bracket run")
+    .innerText();
+  if (!spreadSelectText.includes("spread (conf. stress)")) {
+    failures.push(
+      `expected spread label in Bracket run selector, got ${JSON.stringify(spreadSelectText)}`,
+    );
+  }
+  await page.unroute("**/api/panel/studies*");
 } finally {
   await browser.close();
 }

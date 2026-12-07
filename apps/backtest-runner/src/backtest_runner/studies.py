@@ -970,16 +970,27 @@ def _study_id(identity):
 
 def stored(name, panels, out=STUDIES, **options):
     """The stored summary of a study on these panels with exactly these options, built
-    with the current code, or None."""
+    with the current code, or None.
+
+    Traced folders resolve through `trace.json` (the single authoritative commit pointer)
+    so `stored`, `robustness.check`, and chart readers always see the same committed run.
+    """
     identity = _identity(name, panels, options)
-    path = Path(out) / f"{name}-{_study_id(identity)[:12]}" / "summary.json"
-    if not path.exists():
+    folder = Path(out) / f"{name}-{_study_id(identity)[:12]}"
+    raw = study_traces.committed_summary_bytes(folder)
+    if raw is None:
         return None
-    found = json.loads(path.read_text())
+    found = json.loads(raw)
     # The folder name is a short prefix: the summary must carry the whole identity.
     if {k: found.get(k) for k in identity} != json.loads(json.dumps(identity)):
-        raise ValueError(f"{path} was not made by this study on these inputs")
+        raise ValueError(f"{folder / 'summary.json'} was not made by this study on these inputs")
     return found
+
+
+def archive_evidence(out=STUDIES):
+    """Idempotently archive all already-published summary bytes under `out` into
+    `<out>/evidence/<sha256>.json` without altering live folders or verdicts."""
+    return study_traces.archive_existing_summaries(Path(out))
 
 
 def evidence_by_digest(out, summary_folder, sha256):
@@ -1053,6 +1064,8 @@ def _keep(identity, result, out=STUDIES, trace=None):
                 shutil.rmtree(final_dir, ignore_errors=True)
                 raise
         study_traces._write_atomic(summary_path, payload)
+        if trace is None:
+            (folder / study_traces.TRACE_MANIFEST).unlink(missing_ok=True)
         for stale in folder.glob(".trace-v*"):
             if stale.is_dir():
                 with suppress(OSError):

@@ -2,15 +2,18 @@
 
 Each `bracket` or `volatility` study run publishes a versioned trace beside its
 `summary.json`, tied to the run's `study_id` and exact `summary_sha256`. Writers
-serialize per study folder through `.publish.lock`, stage immutable `trace-v1-*`
-generations before replacing `summary.json` and `trace.json`, and retain published
-generations so concurrent readers are never broken. If replacing `trace.json` fails
-after `summary.json` is updated, the previous `summary.json` is restored atomically
-so an existing working trace stays online.
+serialize per study folder through `.publish.lock`, archive the exact summary bytes
+under `<out>/evidence/<sha256>.json`, stage an immutable `trace-v1-*` generation, and
+commit atomically by replacing `trace.json` before writing the compatibility
+`summary.json`. Published generations are retained so concurrent readers stay valid.
 
-Every published summary is also archived by its SHA-256 digest under `<out>/evidence/`
-so prior verdicts (such as the 64 runs behind the NQ robustness check) remain verifiable
-even if a summary folder is later overwritten under the same study ID.
+For traced folders, `trace.json` is the single authoritative commit pointer: chart
+readers, `studies.stored`, and `robustness.check` all resolve committed summary bytes
+through it (falling back to `<out>/evidence/<sha256>.json` if a writer stopped before
+updating `summary.json`). Every published summary is archived by SHA-256 digest under
+`<out>/evidence/`, and `archive_existing_summaries` provides an idempotent copy-only
+pass for already-published legacy summaries so prior verdicts (such as the 64 runs
+behind the NQ robustness check) remain verifiable without refitting.
 """
 
 import fcntl
@@ -19,7 +22,9 @@ import json
 import math
 import os
 import shutil
+import threading
 import uuid
+from collections import OrderedDict
 from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
@@ -33,7 +38,11 @@ TRACE_VERSION = 1
 TRACE_MANIFEST = "trace.json"
 EVIDENCE_DIR = "evidence"
 DEFAULT_DECISION_LIMIT = 1500
+DECISION_LIMIT = 2000
 SERIES_CAP = 2000
+_TRACE_CACHE_MAX = 16
+_TRACE_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_TRACE_CACHE_LOCK = threading.Lock()
 
 
 def _finite(value):
@@ -182,9 +191,16 @@ def _safe_folder(studies_root: Path, run_id: str) -> Path:
 
 
 def _folds_in_development(summary: dict) -> bool:
-    """Refuse any summary whose folds reach past the development period."""
+    """Refuse any summary whose folds fall outside the development period."""
+    min_year = periods.DEVELOPMENT[0].year
     max_year = periods.DEVELOPMENT[1].year
-    return all(int(f.get("test_year", 0)) <= max_year for f in summary.get("folds", []))
+    return all(min_year <= int(f.get("test_year", 0)) <= max_year for f in summary.get("folds", []))
+
+
+def _test_years(summary: dict) -> tuple[int, ...]:
+    return tuple(
+        sorted({int(f["test_year"]) for f in summary.get("folds", []) if "test_year" in f})
+    )
 
 
 def _summary_for_digest(folder: Path, digest: str):
@@ -217,9 +233,9 @@ def _summary_study_id(summary: dict):
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
-def load_manifest(folder: Path):
-    """Load and verify a folder's `trace.json` single atomic pointer and its exact
-    digest-matched summary (from `summary.json` or immutable `evidence/`), or None."""
+def _load_manifest_raw(folder: Path):
+    """Load and verify a folder's `trace.json` single atomic pointer and return
+    `(raw_summary, summary, manifest, summary_sha256)`, or None."""
     trace_path = folder / TRACE_MANIFEST
     if not trace_path.is_file():
         return None
@@ -255,7 +271,71 @@ def load_manifest(folder: Path):
         return None
     if not (folder / gen).is_dir():
         return None
+    return raw_summary, summary, manifest, summary_sha256
+
+
+def load_manifest(folder: Path):
+    """Load and verify a folder's `trace.json` single atomic pointer and its exact
+    digest-matched summary (from `summary.json` or immutable `evidence/`), or None."""
+    loaded = _load_manifest_raw(folder)
+    if loaded is None:
+        return None
+    _raw_summary, summary, manifest, summary_sha256 = loaded
     return summary, manifest, summary_sha256
+
+
+def committed_summary_bytes(folder: Path) -> bytes | None:
+    """Read the authoritative committed summary bytes for a study folder.
+
+    When `trace.json` is present, it is the single commit pointer for the folder and its
+    exact digest-matched bytes are resolved (from `summary.json` or `evidence/`).
+    Untraced folders read `summary.json` directly.
+    """
+    folder = Path(folder)
+    if (folder / TRACE_MANIFEST).is_file():
+        loaded = _load_manifest_raw(folder)
+        if loaded is None:
+            raise ValueError(f"{folder} has an invalid or unverified trace manifest")
+        return loaded[0]
+    summary_path = folder / "summary.json"
+    if not summary_path.is_file():
+        return None
+    return summary_path.read_bytes()
+
+
+def archive_existing_summaries(studies_root: Path) -> dict:
+    """Idempotently copy all published summary bytes under `studies_root` into
+    `<studies_root>/evidence/<sha256>.json` without altering any live folder or verdict."""
+    root = Path(studies_root)
+    ev_dir = root / EVIDENCE_DIR
+    archived = 0
+    existing = 0
+    seen: set[str] = set()
+    if not root.is_dir():
+        return dict(archived=0, existing=0, total=0)
+    for entry in sorted(root.iterdir()):
+        if not entry.is_dir() or entry.name.startswith(".") or entry.name == EVIDENCE_DIR:
+            continue
+        candidates: list[bytes] = []
+        summary_path = entry / "summary.json"
+        if summary_path.is_file():
+            candidates.append(summary_path.read_bytes())
+        if (entry / TRACE_MANIFEST).is_file():
+            loaded = _load_manifest_raw(entry)
+            if loaded is not None:
+                candidates.append(loaded[0])
+        for raw in candidates:
+            digest = hashlib.sha256(raw).hexdigest()
+            if digest in seen:
+                continue
+            seen.add(digest)
+            target = ev_dir / f"{digest}.json"
+            if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+                existing += 1
+            else:
+                archive_bytes(root, raw)
+                archived += 1
+    return dict(archived=archived, existing=existing, total=archived + existing)
 
 
 def _panel_matches(summary: dict, panel) -> bool:
@@ -378,60 +458,48 @@ def _load_verified_npz(folder: Path, manifest: dict, product: str) -> dict[str, 
         return {k: data[k] for k in data.files}
 
 
-def load_trace(
-    charts,
+def _load_prepared_trace(
+    folder: Path,
+    manifest: dict,
+    summary: dict,
+    summary_sha256: str,
     product: str,
+    panel,
+    rev: str,
     run_id: str,
-    start: int,
-    end: int,
-    studies_root: Path,
-    revision: str | None = None,
-    limit: int = DEFAULT_DECISION_LIMIT,
-    expected_digest: str | None = None,
 ) -> dict:
-    """Serve one verified study trace over `[start, end]` for `product`'s current panel."""
-    if start > end:
-        raise ValueError("start must be <= end")
-    if limit < 1:
-        raise ValueError("limit must be positive")
-    held = charts._load(product)
-    panel = held.panel
-    rev = held.revision
-    panel_id = panel.manifest["panel_id"]
-    if revision is not None and revision != rev:
-        return dict(product=product, run=run_id, revision=rev, stale=True)
-    folder = _safe_folder(studies_root, run_id)
-    loaded = load_manifest(folder)
-    if loaded is None:
-        raise FileNotFoundError(f"No verified trace for study run {run_id!r}")
-    summary, manifest, summary_sha256 = loaded
-    if not _panel_matches(summary, panel):
-        raise ValueError(f"Study run {run_id!r} was not built on the current {product} panel")
-    if expected_digest is not None and expected_digest != summary_sha256:
-        return dict(
-            product=product,
-            run=run_id,
-            revision=rev,
-            stale=True,
-            digest_changed=True,
-            summary_sha256=summary_sha256,
-        )
+    """Verify, validate, and cache one immutable trace generation's arrays, timestamps,
+    and (for bracket runs) full test-span one-position ledger equity."""
+    meta = manifest.get("products", {}).get(product)
+    if not meta:
+        raise FileNotFoundError(f"Product {product} is not in trace {folder.name}")
+    npz_path = folder / manifest["generation"] / meta["file"]
+    if not npz_path.is_file():
+        raise FileNotFoundError(f"Trace file missing for {product} in {folder.name}")
+    st = npz_path.stat()
+    test_years = _test_years(summary)
+    cache_key = (
+        str(npz_path.resolve()),
+        meta.get("sha256"),
+        st.st_ino,
+        st.st_size,
+        st.st_mtime_ns,
+        panel.manifest["panel_id"],
+        rev,
+        summary_sha256,
+        test_years,
+    )
+    with _TRACE_CACHE_LOCK:
+        cached = _TRACE_CACHE.get(cache_key)
+        if cached is not None:
+            _TRACE_CACHE.move_to_end(cache_key)
+            return cached
+
     arrays = _load_verified_npz(folder, manifest, product)
     end_ns = panel.base("end_ns")
+    dates = np.asarray(panel.base("date"), dtype=np.int64)
     n_rows = len(end_ns)
     study = manifest["study"]
-    base = dict(
-        product=product,
-        panel=panel_id,
-        revision=rev,
-        run=run_id,
-        study=study,
-        study_id=manifest["study_id"],
-        summary_sha256=summary_sha256,
-        trace_version=manifest["trace_version"],
-        options=_finite(manifest.get("options", {})),
-        headline=_headline(study, summary, product),
-    )
 
     def ts_of(rows: np.ndarray, at_open: bool = False) -> np.ndarray:
         if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= n_rows):
@@ -441,18 +509,31 @@ def load_trace(
             raw = raw - research.MINUTE
         return (raw // research.NS).astype(np.int64)
 
+    rows = arrays["row"].astype(np.int64)
+    decision_t = ts_of(rows)
+    if len(rows):
+        min_year = periods.DEVELOPMENT[0].year
+        max_year = periods.DEVELOPMENT[1].year
+        if not test_years or any(y < min_year or y > max_year for y in test_years):
+            raise ValueError(f"Trace has no valid development test years for {run_id!r}")
+        row_years = dates[rows] // 10000
+        if not np.isin(row_years, test_years).all():
+            raise ValueError(
+                f"Trace rows fall outside declared out-of-sample test years for {run_id!r}"
+            )
+
     if study == "bracket":
-        rows = arrays["row"].astype(np.int64)
         entry_rows = arrays["entry_row"].astype(np.int64)
         exit_rows = arrays["exit_row"].astype(np.int64)
         is_next_open = manifest.get("options", {}).get("entry") == "next_open"
-        decision_t = ts_of(rows)
         # `next_open` enters at the opening boundary of `entry_row` (`end_ns - 60s`),
         # not its close, so first-bar exits keep their full 60-second duration and
         # post-closure entries sit at the reopen open. Both immediate beyond-bracket
         # `next_open` exits (`hit == 0` and `exit_row == entry_row`) and gap-stop fills
         # (`exit_at_open == 1`) happen at the exit bar's opening boundary.
         entry_t = ts_of(entry_rows, at_open=is_next_open)
+        if len(rows) and ((entry_rows < rows).any() or (exit_rows < entry_rows).any()):
+            raise ValueError(f"Trace entry/exit rows are non-causal for {run_id!r}")
         if "exit_at_open" in arrays:
             exit_open = arrays["exit_at_open"].astype(bool)
         elif manifest.get("options", {}).get("stops") == "gap":
@@ -497,11 +578,93 @@ def load_trace(
                 net_usd=0.0,
                 drawdown_usd=0.0,
             )
+        prepared = dict(
+            arrays=arrays,
+            total=len(rows),
+            decision_t=decision_t,
+            entry_t=entry_t,
+            exit_t=exit_t,
+            decision_price=decision_price,
+            equity=equity,
+        )
+    else:
+        prepared = dict(arrays=arrays, total=len(rows), ts=decision_t)
+
+    with _TRACE_CACHE_LOCK:
+        _TRACE_CACHE[cache_key] = prepared
+        _TRACE_CACHE.move_to_end(cache_key)
+        while len(_TRACE_CACHE) > _TRACE_CACHE_MAX:
+            _TRACE_CACHE.popitem(last=False)
+    return prepared
+
+
+def load_trace(
+    charts,
+    product: str,
+    run_id: str,
+    start: int,
+    end: int,
+    studies_root: Path,
+    revision: str | None = None,
+    limit: int = DEFAULT_DECISION_LIMIT,
+    expected_digest: str | None = None,
+) -> dict:
+    """Serve one verified study trace over `[start, end]` for `product`'s current panel."""
+    if start > end:
+        raise ValueError("start must be <= end")
+    if limit < 1:
+        raise ValueError("limit must be positive")
+    effective_limit = min(limit, DECISION_LIMIT)
+    held = charts._load(product)
+    panel = held.panel
+    rev = held.revision
+    panel_id = panel.manifest["panel_id"]
+    if revision is not None and revision != rev:
+        return dict(product=product, run=run_id, revision=rev, stale=True)
+    folder = _safe_folder(studies_root, run_id)
+    loaded = load_manifest(folder)
+    if loaded is None:
+        raise FileNotFoundError(f"No verified trace for study run {run_id!r}")
+    summary, manifest, summary_sha256 = loaded
+    if not _panel_matches(summary, panel):
+        raise ValueError(f"Study run {run_id!r} was not built on the current {product} panel")
+    if expected_digest is not None and expected_digest != summary_sha256:
+        return dict(
+            product=product,
+            run=run_id,
+            revision=rev,
+            stale=True,
+            digest_changed=True,
+            summary_sha256=summary_sha256,
+        )
+    prepared = _load_prepared_trace(
+        folder, manifest, summary, summary_sha256, product, panel, rev, run_id
+    )
+    arrays = prepared["arrays"]
+    study = manifest["study"]
+    base = dict(
+        product=product,
+        panel=panel_id,
+        revision=rev,
+        run=run_id,
+        study=study,
+        study_id=manifest["study_id"],
+        summary_sha256=summary_sha256,
+        trace_version=manifest["trace_version"],
+        options=_finite(manifest.get("options", {})),
+        headline=_headline(study, summary, product),
+    )
+
+    if study == "bracket":
+        decision_t = prepared["decision_t"]
+        entry_t = prepared["entry_t"]
+        exit_t = prepared["exit_t"]
+        decision_price = prepared["decision_price"]
 
         # Decisions overlapping the requested window `[start, end]`.
         win_idx = np.flatnonzero((exit_t >= start) & (decision_t <= end))
         count = len(win_idx)
-        if count <= limit:
+        if count <= effective_limit:
             decisions = dict(
                 t=decision_t[win_idx].tolist(),
                 entry_t=entry_t[win_idx].tolist(),
@@ -538,20 +701,19 @@ def load_trace(
         )
         return base | dict(
             count=count,
-            total=len(rows),
+            total=prepared["total"],
             decisions=decisions,
             forecast_series=forecast_series,
-            equity=equity,
+            equity=dict(prepared["equity"]),
         )
 
     # Volatility trace: out-of-sample forecast, clock baseline, and realized lvol_{horizon}.
-    rows = arrays["row"].astype(np.int64)
-    ts = ts_of(rows)
+    ts = prepared["ts"]
     idx = np.flatnonzero((ts >= start) & (ts <= end))
     pick, stride = _stride_indices(idx, SERIES_CAP)
     return base | dict(
         count=len(idx),
-        total=len(rows),
+        total=prepared["total"],
         horizon=int(manifest.get("options", {}).get("horizon", 60)),
         series=dict(
             t=ts[pick].tolist(),

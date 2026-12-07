@@ -62,13 +62,26 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     shutil.rmtree(tmp_path / study_traces.EVIDENCE_DIR, ignore_errors=True)
     assert not (tmp_path / study_traces.EVIDENCE_DIR).exists()
 
-    # 1. Publish the failing 64-run robustness verdict.
+    # 1. Publish the failing 64-run robustness verdict, then simulate a legacy pre-Step-4
+    #    store where neither the 64 summaries nor the verdict have been copied into
+    #    `evidence/` yet.
     verdict_kept = robustness.run(robustness.PRODUCTS, out=tmp_path)
     verdict_path = Path(verdict_kept["folder"]) / "summary.json"
     verdict_bytes = verdict_path.read_bytes()
     verdict = json.loads(verdict_bytes)
     assert verdict["passed"] is False
     assert len(verdict["evidence"]) == 64
+    shutil.rmtree(tmp_path / study_traces.EVIDENCE_DIR)
+    assert not (tmp_path / study_traces.EVIDENCE_DIR).exists()
+
+    # 1b. Run the idempotent copy-only archival pass on the legacy store: all 64 runs
+    #     plus the verdict are archived under `evidence/` without altering the verdict,
+    #     and a second pass is a complete no-op.
+    pass1 = studies.archive_evidence(tmp_path)
+    assert pass1 == dict(archived=65, existing=0, total=65)
+    assert verdict_path.read_bytes() == verdict_bytes
+    pass2 = studies.archive_evidence(tmp_path)
+    assert pass2 == dict(archived=0, existing=65, total=65)
 
     # 2. Rewrite one of the 64 summaries in place under the same study ID with a trace,
     #    interrupting trace publication before `trace.json` is atomically replaced.
@@ -148,8 +161,9 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert still_online is not None and still_online[2] == new_sha
 
     # 3c. Writer paused/killed AFTER `trace.json` commits and BEFORE `summary.json` updates:
-    #     readers following the single `trace.json` pointer must STILL resolve the complete
-    #     new generation + archived summary with zero downtime or 404.
+    #     `trace.json` is the single authoritative commit pointer, so chart readers
+    #     (`load_manifest`), `studies.stored`, and a fresh `robustness.check` must ALL
+    #     resolve the same committed summary B before retry — and agree again after retry.
     third_result = rewritten_result | dict(third_commit=True)
     orig_write_atomic = study_traces._write_atomic
 
@@ -165,10 +179,31 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     after_crash = study_traces.load_manifest(target_folder)
     assert after_crash is not None
     assert after_crash[0].get("third_commit") is True
-    assert after_crash[2] == after_crash[1]["summary_sha256"]
+    third_sha = after_crash[2]
+    assert third_sha == after_crash[1]["summary_sha256"]
+    # Compatibility summary.json still holds the older bytes, yet `studies.stored` and a
+    # fresh `robustness.check` both read the exact same committed summary B via `trace.json`.
+    assert hashlib.sha256((target_folder / "summary.json").read_bytes()).hexdigest() != third_sha
+    stored_after_crash = studies.stored("bracket", [by_name[n] for n in names], tmp_path, **options)
+    assert stored_after_crash is not None and stored_after_crash.get("third_commit") is True
+    fresh_before_retry = robustness.check(six, out=tmp_path)
+    assert fresh_before_retry["evidence"][0]["sha256"] == third_sha
+
+    # Retrying cleanly brings `summary.json` in line; all current readers still agree on B.
+    studies._keep(identity, third_result, tmp_path, trace=fake_trace)
+    assert hashlib.sha256((target_folder / "summary.json").read_bytes()).hexdigest() == third_sha
+    assert study_traces.load_manifest(target_folder)[2] == third_sha
+    assert (
+        studies.stored("bracket", [by_name[n] for n in names], tmp_path, **options).get(
+            "third_commit"
+        )
+        is True
+    )
+    assert robustness.check(six, out=tmp_path)["evidence"][0]["sha256"] == third_sha
 
     # 4. Read all 64 original summaries against their recorded digests with the failed
-    #    verdict unchanged. The rewritten folder's original bytes come from evidence/.
+    #    verdict unchanged, and verify every single original digest exists directly under
+    #    `evidence/<sha256>.json`.
     verified = studies.verify_verdict(verdict_path, out=tmp_path)
     assert verified["passed"] is False
     assert verified["count"] == 64
@@ -176,6 +211,11 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert Path(verified["resolved"][0]["source"]).parent.name == study_traces.EVIDENCE_DIR
     assert verified["resolved"][0]["sha256"] == original_sha
     assert "rewritten_for_trace" not in verified["resolved"][0]["summary_data"]
+    ev_dir = tmp_path / study_traces.EVIDENCE_DIR
+    for item in verdict["evidence"]:
+        archived_file = ev_dir / f"{item['sha256']}.json"
+        assert archived_file.is_file()
+        assert hashlib.sha256(archived_file.read_bytes()).hexdigest() == item["sha256"]
 
 
 def test_robustness_check_rejects_aba_rollback_interleaving(tmp_path, monkeypatch):
@@ -364,6 +404,39 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
     assert capped["decisions"] is None and capped["count"] > 1
     assert capped["equity"]["trades"] == b_summary["ledger"]["GC"]["trades"]
 
+    # Server-enforced hard decision cap: requesting a huge `limit` above DECISION_LIMIT
+    # still clamps on the server and omits `decisions` when `count > DECISION_LIMIT`.
+    with monkeypatch.context() as cap_ctx:
+        cap_ctx.setattr(study_traces, "DECISION_LIMIT", 2)
+        clamped = bar_cli.panel_route(
+            "trace",
+            {
+                "product": ["GC"],
+                "run": [b_folder.name],
+                "start": [str(t0)],
+                "end": [str(t1)],
+                "revision": [rev],
+                "limit": ["999999"],
+            },
+        )
+    assert clamped["decisions"] is None and clamped["count"] > 2
+
+    # Immutable generation cache: a repeated trace read on the same unchanged generation
+    # reuses cached arrays and equity without calling `np.load` again.
+    np_loads = 0
+    real_np_load = study_traces.np.load
+
+    def counting_load(*args, **kwargs):
+        nonlocal np_loads
+        np_loads += 1
+        return real_np_load(*args, **kwargs)
+
+    with monkeypatch.context() as cache_ctx:
+        cache_ctx.setattr(study_traces.np, "load", counting_load)
+        cached_resp = study_traces.load_trace(charts, "GC", b_folder.name, t0, t1, out, rev)
+    assert np_loads == 0
+    assert cached_resp["equity"]["trades"] == b_summary["ledger"]["GC"]["trades"]
+
     v_resp = bar_cli.panel_route(
         "trace",
         {
@@ -463,10 +536,15 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
     root, built = dev_panels
     gc = built[0]
     ends_ns = np.asarray(gc.base("end_ns"), dtype=np.int64)
+    dates = np.asarray(gc.base("date"), dtype=np.int64)
+    years = dates // 10000
     diffs = np.diff(ends_ns)
-    # Find one consecutive minute (60s apart) and one post-closure jump (> 60s apart).
-    consec = int(np.flatnonzero(diffs == panel.MINUTE)[0])
-    closure = int(np.flatnonzero(diffs > panel.MINUTE)[0])
+    # Pick rows whose clearing year matches the declared out-of-sample test year (2015):
+    # one consecutive minute (60s apart) and one post-closure jump (> 60s apart).
+    in_2015 = np.flatnonzero(years[:-1] == 2015)
+    consec = int(in_2015[diffs[in_2015] == panel.MINUTE][0])
+    closure = int(in_2015[diffs[in_2015] > panel.MINUTE][0])
+    pre_fold_row = int(np.flatnonzero(years == 2014)[0])
 
     out = tmp_path / "studies"
     identity = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open"))
@@ -552,6 +630,61 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
         out,
     )
     assert legacy_resp["decisions"]["exit_t"][3] == d["exit_t"][3]
+
+    # Out-of-sample guard: a trace containing an otherwise valid pre-fold (training-year)
+    # decision row must be rejected on read for both bracket and volatility studies.
+    bad_bracket_products = {
+        "GC": fake_trace["products"]["GC"]
+        | dict(
+            row=np.array([pre_fold_row, closure, consec + 2, consec + 5], dtype=np.int32),
+            entry_row=np.array(
+                [pre_fold_row + 1, closure + 1, consec + 3, consec + 6], dtype=np.int32
+            ),
+            exit_row=np.array(
+                [pre_fold_row + 1, closure + 2, consec + 3, consec + 9], dtype=np.int32
+            ),
+        )
+    }
+    bad_b_id = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", seed=101))
+    bad_b_kept = studies._keep(
+        bad_b_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=fake_trace | dict(products=bad_bracket_products),
+    )
+    with pytest.raises(ValueError, match="outside declared out-of-sample test years"):
+        study_traces.load_trace(
+            charts,
+            "GC",
+            Path(bad_b_kept["folder"]).name,
+            int(ends_ns[0] // panel.NS),
+            int(ends_ns[-1] // panel.NS),
+            out,
+        )
+
+    bad_v_id = studies._identity("volatility", [gc], dict(horizon=15, seed=101))
+    bad_v_trace = dict(
+        study="volatility",
+        options=dict(horizon=15),
+        products={
+            "GC": dict(
+                row=np.array([pre_fold_row, consec], dtype=np.int32),
+                forecast=np.array([0.1, 0.2], dtype=np.float32),
+                clock=np.array([0.05, 0.1], dtype=np.float32),
+                actual=np.array([0.12, 0.18], dtype=np.float32),
+            )
+        },
+    )
+    bad_v_kept = studies._keep(bad_v_id, dict(folds=[dict(test_year=2015)]), out, trace=bad_v_trace)
+    with pytest.raises(ValueError, match="outside declared out-of-sample test years"):
+        study_traces.load_trace(
+            charts,
+            "GC",
+            Path(bad_v_kept["folder"]).name,
+            int(ends_ns[0] // panel.NS),
+            int(ends_ns[-1] // panel.NS),
+            out,
+        )
 
 
 def test_combine_publish_archives_legacy_overwritten_and_new_summaries(dev_panels, tmp_path):

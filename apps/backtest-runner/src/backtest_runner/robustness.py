@@ -13,7 +13,7 @@ import numpy as np
 from strategy_core import research_stats as stats
 
 from . import panel as research
-from . import periods, studies
+from . import periods, studies, study_traces
 
 PRODUCT = "NQ"  # the only subject this declaration covers
 PRODUCTS = ("ES", "NQ", "CL", "GC", "ZN", "6E")  # the fit the lead came from, in order
@@ -173,18 +173,20 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
     for label, names, options in declared_runs(inputs):
         fit = [by_name[n] for n in names]
         study_id = studies._study_id(studies._identity("bracket", fit, options))
-        path = Path(out) / f"bracket-{study_id[:12]}" / "summary.json"
-        before = path.read_bytes() if path.exists() else None
+        folder = Path(out) / f"bracket-{study_id[:12]}"
+        before = study_traces.committed_summary_bytes(folder)
         found = studies.stored("bracket", fit, out, **options)
         if found is None:
             missing.append(_command(names, options, root, out))
             continue
         # The digest names the exact summary scored: one replaced while it was read (even
         # via an A -> B -> A rollback between reads) is refused, and one stored again
-        # later under the same ID shows as a change.
+        # later under the same ID shows as a change. Both reads follow the folder's
+        # single authoritative commit pointer (`trace.json` when traced, else `summary.json`).
+        after = study_traces.committed_summary_bytes(folder)
         if (
             before is None
-            or path.read_bytes() != before
+            or after != before
             or json.dumps(found, sort_keys=True, default=float)
             != json.dumps(json.loads(before), sort_keys=True, default=float)
         ):
@@ -199,7 +201,7 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
                 label=label,
                 offset=options["offset"],
                 seed=options["seed"],
-                summary=path.parent.name,
+                summary=folder.name,
                 sha256=hashlib.sha256(before).hexdigest(),
             )
         )
@@ -242,5 +244,9 @@ def run(products, root=research.PANELS, out=studies.STUDIES):
     replaces this one."""
     panels = [research.latest(p, "development", root) for p in products]
     found = check(panels, root, out)
+    for item in found["evidence"]:
+        raw = study_traces.committed_summary_bytes(Path(out) / item["summary"])
+        if raw is not None and hashlib.sha256(raw).hexdigest() == item["sha256"]:
+            study_traces.archive_bytes(out, raw)
     identity = studies._identity("robustness", panels, {}, also=(__file__,))
     return studies._keep(identity | dict(evidence=found["evidence"]), found, out)

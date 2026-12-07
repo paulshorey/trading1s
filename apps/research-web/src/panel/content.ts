@@ -741,10 +741,12 @@ function nearestAt(seriesT: number[], target: number): number {
   return k >= 0 ? k : -1;
 }
 
-/** Rule decisions and policy trades from a bracket study trace: hollow triangles where
- * the model declined the rule's trade, solid triangles where the policy traded, with
- * exit crosses, trade paths, and stop/target boxes when few enough trades are visible. */
-function studyDecisionLayers(
+/** Rule decisions and policy trades from a bracket study trace: both accepted and
+ * declined decision triangles sit at the decision close `(d.t, decision_price)` with
+ * hollow vs solid encoding `take`. Accepted trades anchor their stop/target boxes and
+ * entry-to-exit path at the modeled entry `(entry_t, entry_price)`, adding a hollow
+ * entry diamond when entry shifts in time or price from the decision close. */
+export function studyDecisionLayers(
   trace: BracketTrace | null,
   study: StudySettings,
   notes: string[],
@@ -765,7 +767,8 @@ function studyDecisionLayers(
     if (!d.take[i]) continue;
     if (
       visibleRange &&
-      (d.exit_t[i] < visibleRange[0] || d.entry_t[i] > visibleRange[1])
+      (d.exit_t[i] < visibleRange[0] ||
+        Math.min(d.t[i], d.entry_t[i]) > visibleRange[1])
     )
       continue;
     takenCount++;
@@ -777,12 +780,12 @@ function studyDecisionLayers(
   for (let i = 0; i < d.t.length; i++) {
     const side = d.side[i];
     const shape = side > 0 ? "up" : "down";
+    const decisionPx = d.decision_price[i];
     if (!d.take[i]) {
-      const px = d.decision_price[i];
-      if (px != null)
+      if (decisionPx != null)
         marks.push({
           t: d.t[i],
-          y: px,
+          y: decisionPx,
           shape,
           color: "#93a1aa",
           size: detailed ? 4.5 : 3,
@@ -795,6 +798,15 @@ function studyDecisionLayers(
     if (entry == null || exit == null) continue;
     const won = (d.net[i] ?? 0) > 0;
     const led = Boolean(d.ledger[i]);
+    const decisionColor = led ? "#e8eef1" : "#7db7f5";
+    if (decisionPx != null)
+      marks.push({
+        t: d.t[i],
+        y: decisionPx,
+        shape,
+        color: decisionColor,
+        size: detailed ? (led ? 5.5 : 4.5) : 3,
+      });
     if (detailed && study.brackets) {
       const stop = d.stop_price[i];
       const target = d.target_price[i];
@@ -823,31 +835,26 @@ function studyDecisionLayers(
       color: (won ? UP : DOWN) + (led ? "" : "88"),
       width: led ? 1.8 : 1.1,
     });
-    marks.push(
-      {
+    if (
+      detailed &&
+      (d.entry_t[i] !== d.t[i] ||
+        (decisionPx != null && Math.abs(entry - decisionPx) > 1e-9))
+    )
+      marks.push({
         t: d.entry_t[i],
         y: entry,
-        shape,
-        color: led ? "#e8eef1" : "#7db7f5",
-        size: detailed ? (led ? 5.5 : 4.5) : 3,
-      },
-      {
-        t: d.exit_t[i],
-        y: exit,
-        shape: "cross",
-        color: won ? UP : DOWN,
-        size: detailed ? 4 : 2.5,
-      },
-    );
-    if (detailed && d.entry_t[i] !== d.t[i] && d.decision_price[i] != null)
-      marks.push({
-        t: d.t[i],
-        y: d.decision_price[i]!,
         shape: "diamond",
-        color: "#e8eef1",
+        color: decisionColor,
         size: 2.5,
         hollow: true,
       });
+    marks.push({
+      t: d.exit_t[i],
+      y: exit,
+      shape: "cross",
+      color: won ? UP : DOWN,
+      size: detailed ? 4 : 2.5,
+    });
   }
   const layers: Layer[] = [];
   if (boxes.length) layers.push({ type: "boxes", items: boxes });

@@ -11,7 +11,9 @@ function formatStudyLabel(item: PanelStudy): string {
       : (item.products[0] ?? "");
   const digest = item.summary_sha256.slice(0, 7);
   if (item.study === "bracket") {
-    const parts = [h, o.entry, o.stops, o.cost_model, fit].filter(Boolean);
+    const cost =
+      o.cost_model === "spread" ? "spread (conf. stress)" : o.cost_model;
+    const parts = [h, o.entry, o.stops, cost, fit].filter(Boolean);
     return `${parts.join(" · ")} (${digest})`;
   }
   const r2 =
@@ -78,10 +80,12 @@ export function StudySheet({
   return (
     <Sheet title="Rules and models" wide onClose={onClose}>
       <p className="hint">
-        Draw out-of-sample test decisions, forecasts and the one-position ledger
-        from a stored study run built on this {product} panel. Exploration
-        without fills. Runs without traces stay on disk as evidence; refitting
-        adds a new traced run here.
+        Draw out-of-sample test decisions with scorable outcomes, forecasts and
+        the one-position ledger from a stored study run built on this {product}{" "}
+        panel. Rule decisions whose future horizon crosses a contract roll or
+        unknown coverage are omitted, so a missing marker does not mean the rule
+        stayed silent. Exploration without fills. Runs without traces stay on
+        disk as evidence; refitting adds a new traced run here.
       </p>
       {loading && <p className="hint">Loading study runs…</p>}
       {hiddenByCondition && (
@@ -121,6 +125,13 @@ export function StudySheet({
                 <code>{chosenBracket.summary_sha256.slice(0, 12)}</code> · OOS{" "}
                 {yearSpan(chosenBracket.test_years)}
               </div>
+              {chosenBracket.options.cost_model === "spread" && (
+                <p className="hint check-note">
+                  Confirmation-calibrated cost stress: forecasts are
+                  walk-forward, but the spread cost threshold was calibrated on
+                  2025–2026 quotes (for stress checks, not candidate selection).
+                </p>
+              )}
               <div className="study-stats">
                 <span>
                   Policy trades:{" "}
@@ -165,7 +176,10 @@ export function StudySheet({
                   onChange={(e) => onChange({ decisions: e.target.checked })}
                 />
                 <span>Rule decisions &amp; policy trades on price</span>
-                <small>hollow = declined, solid = traded</small>
+                <small>
+                  scorable decisions at close · hollow = declined, solid =
+                  traded
+                </small>
               </label>
               <label className="check">
                 <input
