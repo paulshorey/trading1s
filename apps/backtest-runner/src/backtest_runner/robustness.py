@@ -244,9 +244,21 @@ def run(products, root=research.PANELS, out=studies.STUDIES):
     replaces this one."""
     panels = [research.latest(p, "development", root) for p in products]
     found = check(panels, root, out)
+    out_path = Path(out)
     for item in found["evidence"]:
-        raw = study_traces.committed_summary_bytes(Path(out) / item["summary"])
+        raw = study_traces.committed_summary_bytes(out_path / item["summary"])
         if raw is not None and hashlib.sha256(raw).hexdigest() == item["sha256"]:
-            study_traces.archive_bytes(out, raw)
+            study_traces.archive_bytes(out_path, raw)
+            continue
+        archived = out_path / study_traces.EVIDENCE_DIR / f"{item['sha256']}.json"
+        if archived.is_file():
+            archived_raw = archived.read_bytes()
+            if hashlib.sha256(archived_raw).hexdigest() == item["sha256"]:
+                study_traces.archive_bytes(out_path, archived_raw)
+                continue
+        raise ValueError(
+            f"Evidence summary {item['summary']} ({item['sha256'][:12]}) "
+            "changed before verdict publication"
+        )
     identity = studies._identity("robustness", panels, {}, also=(__file__,))
     return studies._keep(identity | dict(evidence=found["evidence"]), found, out)

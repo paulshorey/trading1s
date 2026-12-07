@@ -154,8 +154,11 @@ def publish_lock(folder: Path):
     """Serialize summary and trace publications targeting the same study folder."""
     folder = Path(folder)
     _ensure_dir_durable(folder)
-    if folder.parent != folder:
-        _fsync_dir(folder.parent)
+    out_dir = folder.parent
+    if out_dir != folder:
+        _fsync_dir(out_dir)
+        if out_dir.parent != out_dir:
+            _fsync_dir(out_dir.parent)
     with open(folder / ".publish.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -167,9 +170,10 @@ def publish_lock(folder: Path):
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
-    Returns the lowercase hex SHA-256 digest of `payload`. Both `evidence/` and its
-    parent `out` directory are synced on both creation and idempotent retry paths so a
-    prior directory-sync failure cannot leave the archive directory entry undurable.
+    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/`, `out`, and
+    `out.parent` are synced on both creation and idempotent retry paths so a prior
+    directory-sync failure cannot leave the archive or first-use `--out` directory
+    entry undurable.
     """
     out = Path(out)
     digest = hashlib.sha256(payload).hexdigest()
@@ -178,6 +182,8 @@ def archive_bytes(out: Path, payload: bytes) -> str:
         _write_atomic(target, payload)
     _fsync_dir(target.parent)
     _fsync_dir(out)
+    if out.parent != out:
+        _fsync_dir(out.parent)
     return digest
 
 
@@ -365,6 +371,17 @@ def _load_manifest_raw(folder: Path):
         return None
     if not isinstance(summary, dict):
         return None
+    panels_field = summary.get("panels")
+    if not isinstance(panels_field, list) or not all(
+        isinstance(item, list)
+        and len(item) == 2
+        and isinstance(item[0], str)
+        and isinstance(item[1], str)
+        for item in panels_field
+    ):
+        return None
+    if not isinstance(summary.get("peers", {}), dict):
+        return None
     if manifest.get("study") not in ("bracket", "volatility"):
         return None
     if manifest.get("study") != summary.get("study"):
@@ -450,6 +467,8 @@ def archive_existing_summaries(studies_root: Path) -> dict:
     if ev_dir.is_dir():
         _fsync_dir(ev_dir)
         _fsync_dir(root)
+        if root.parent != root:
+            _fsync_dir(root.parent)
     return dict(archived=archived, existing=existing, total=archived + existing)
 
 
@@ -469,9 +488,11 @@ def _panel_matches(summary: dict, panel) -> bool:
 
 
 def _mapping(obj, key: str) -> dict:
-    val = obj.get(key) if isinstance(obj, dict) else None
-    if val is None:
+    if not isinstance(obj, dict):
+        raise ValueError(f"Expected mapping while reading {key!r}")
+    if key not in obj:
         return {}
+    val = obj[key]
     if not isinstance(val, dict):
         raise ValueError(f"Expected mapping for {key!r}")
     return val
@@ -482,9 +503,9 @@ def _headline(study: str, summary: dict, product: str) -> dict:
         prod = _mapping(_mapping(summary, "by_product"), product)
         led = _mapping(_mapping(summary, "ledger"), product)
         daily = _mapping(_mapping(summary, "daily"), product)
-        dates = daily.get("date", [])
-        if not isinstance(dates, list):
+        if "date" in daily and not isinstance(daily["date"], list):
             raise ValueError("Expected list for daily dates")
+        dates = daily.get("date", [])
         return _finite(
             dict(
                 policy_trades=prod.get("policy_trades", 0),
@@ -501,8 +522,10 @@ def _headline(study: str, summary: dict, product: str) -> dict:
             )
         )
     mean = _mapping(summary, "mean")
+    if "folds" in summary and not isinstance(summary["folds"], list):
+        raise ValueError("Expected list of fold mappings")
     folds = summary.get("folds", [])
-    if not isinstance(folds, list) or not all(isinstance(f, dict) for f in folds):
+    if not all(isinstance(f, dict) for f in folds):
         raise ValueError("Expected list of fold mappings")
     return _finite(
         dict(
@@ -562,7 +585,15 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                         headline=_headline(study, summary, product),
                     )
                 )
-            except (OSError, ValueError, KeyError, TypeError, AttributeError, FileNotFoundError):
+            except (
+                OSError,
+                ValueError,
+                KeyError,
+                TypeError,
+                AttributeError,
+                IndexError,
+                FileNotFoundError,
+            ):
                 continue
     items.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
     return dict(product=product, panel=panel_id, revision=rev, studies=items)

@@ -351,6 +351,70 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert not list(orphan_folder.glob(".trace-v*"))
     assert not (orphan_folder / study_traces.TRACE_MANIFEST).exists()
 
+    # 7. First-use `--out` retry after syncing `out.parent` fails: on retry, `out` already
+    #    exists on disk, yet `out.parent`, `out`, and `evidence/` must all be synced before
+    #    `_keep` reports success.
+    fresh_parent = tmp_path / "fresh_parent"
+    fresh_parent.mkdir()
+    fresh_out = fresh_parent / "brand_new_out"
+    fresh_id = studies._identity("bracket", [six[1]], dict(horizon=60, offset=0, seed=79))
+
+    def fail_on_fresh_parent(path):
+        if Path(path) == fresh_parent:
+            raise OSError("fresh parent dir sync failed")
+        return real_fsync_dir(path)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(study_traces, "_fsync_dir", fail_on_fresh_parent)
+        with pytest.raises(OSError, match="fresh parent dir sync failed"):
+            studies._keep(fresh_id, dict(folds=[dict(test_year=2015)], rev=1), fresh_out)
+    assert fresh_out.is_dir()
+
+    fresh_synced: list[Path] = []
+    with monkeypatch.context() as rec:
+        rec.setattr(
+            study_traces,
+            "_fsync_dir",
+            lambda p: (fresh_synced.append(Path(p)), real_fsync_dir(p))[1],
+        )
+        studies._keep(fresh_id, dict(folds=[dict(test_year=2015)], rev=1), fresh_out)
+    assert fresh_parent in fresh_synced
+    assert fresh_out in fresh_synced
+    assert (fresh_out / study_traces.EVIDENCE_DIR) in fresh_synced
+
+    # 8. `robustness.run` refuses to publish a verdict if a legacy unarchived evidence
+    #    summary mutates between `check()` and publication, leaves no verdict on disk,
+    #    and succeeds cleanly on retry with all 64 digests archived under `evidence/`.
+    race_root = tmp_path / "race_verdict"
+    store_all(race_root, six, runs)
+    shutil.rmtree(race_root / study_traces.EVIDENCE_DIR, ignore_errors=True)
+    real_check = robustness.check
+    mutated_once = False
+
+    def mutate_after_check(panels_arg, root_arg=robustness.research.PANELS, out_arg=None):
+        nonlocal mutated_once
+        found = real_check(panels_arg, root_arg, out_arg)
+        if not mutated_once:
+            mutated_once = True
+            target = Path(out_arg) / found["evidence"][0]["summary"] / "summary.json"
+            target.write_bytes(target.read_bytes() + b"\n")
+        return found
+
+    mutate_after_check.__doc__ = real_check.__doc__
+
+    with monkeypatch.context() as race_ctx:
+        race_ctx.setattr(robustness, "check", mutate_after_check)
+        with pytest.raises(ValueError, match="changed before verdict publication"):
+            robustness.run(robustness.PRODUCTS, out=race_root)
+    assert not list(race_root.glob("robustness-*"))
+    retried = robustness.run(robustness.PRODUCTS, out=race_root)
+    retried_verdict = json.loads((Path(retried["folder"]) / "summary.json").read_bytes())
+    assert len(retried_verdict["evidence"]) == 64
+    for item in retried_verdict["evidence"]:
+        ev_file = race_root / study_traces.EVIDENCE_DIR / f"{item['sha256']}.json"
+        assert ev_file.is_file()
+        assert hashlib.sha256(ev_file.read_bytes()).hexdigest() == item["sha256"]
+
 
 def test_robustness_check_rejects_aba_rollback_interleaving(tmp_path, monkeypatch):
     digest = hashlib.sha256("\n".join(SHARED).encode()).hexdigest()
@@ -982,6 +1046,47 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     )
     bad_mean_run = Path(bad_mean_kept["folder"]).name
 
+    # 8. A digest-valid summary whose `panels` list mixes a valid `[product, panel_id]`
+    #    pair with an empty `[]` entry (must not raise IndexError when building catalog).
+    bad_panels_id = studies._identity("volatility", [gc], dict(horizon=15, seed=207))
+    bad_panels_id = bad_panels_id | dict(panels=[*bad_panels_id["panels"], []])
+    bad_panels_kept = studies._keep(
+        bad_panels_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    bad_panels_run = Path(bad_panels_kept["folder"]).name
+
+    # 9. A digest-valid bracket summary with explicit `"ledger": null` (malformed mapping).
+    null_ledger_id = studies._identity("bracket", [gc], dict(horizon=15, seed=208))
+    good_bracket_arrays = {
+        name: np.array([in_2015], dtype=np.int32)
+        if name in ("row", "entry_row", "exit_row")
+        else np.array([1], dtype=np.int8)
+        if name in (*study_traces.BRACKET_INT_ARRAYS, *study_traces.BRACKET_BOOL_INT_ARRAYS)
+        else np.array([1.0], dtype=np.float32)
+        for name in study_traces.BRACKET_REQUIRED_ARRAYS
+    }
+    null_ledger_kept = studies._keep(
+        null_ledger_id,
+        dict(folds=[dict(test_year=2015)], ledger=None),
+        out,
+        trace=dict(study="bracket", options=dict(horizon=15), products={"GC": good_bracket_arrays}),
+    )
+    null_ledger_run = Path(null_ledger_kept["folder"]).name
+
     charts = PanelCharts(root)
     listed = study_traces.list_studies(charts, "GC", out)
     assert [s["id"] for s in listed["studies"]] == [healthy_id]
@@ -993,6 +1098,8 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         study_traces.load_trace(charts, "GC", list_folder.name, t0, t1, out)
     with pytest.raises(FileNotFoundError):
         study_traces.load_trace(charts, "GC", null_created_folder.name, t0, t1, out)
+    with pytest.raises(FileNotFoundError):
+        study_traces.load_trace(charts, "GC", bad_panels_run, t0, t1, out)
     with pytest.raises(ValueError, match="missing required arrays"):
         study_traces.load_trace(charts, "GC", incomplete_run, t0, t1, out)
     with pytest.raises(ValueError, match="invalid shape"):
@@ -1001,3 +1108,5 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         study_traces.load_trace(charts, "GC", bad_dtype_run, t0, t1, out)
     with pytest.raises(ValueError, match="Expected mapping"):
         study_traces.load_trace(charts, "GC", bad_mean_run, t0, t1, out)
+    with pytest.raises(ValueError, match="Expected mapping"):
+        study_traces.load_trace(charts, "GC", null_ledger_run, t0, t1, out)
