@@ -16,7 +16,6 @@ pass for already-published legacy summaries so prior verdicts (such as the 64 ru
 behind the NQ robustness check) remain verifiable without refitting.
 """
 
-import errno
 import fcntl
 import hashlib
 import json
@@ -115,64 +114,30 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def _fsync_ancestors(path: Path, *, required_root: Path | None = None) -> None:
-    """Flush `path` and its ancestor directories up to the filesystem root.
-
-    Every directory from `path` through `required_root` (defaulting to `path`) must sync
-    without error, even if its permissions changed to non-writable. Strictly above
-    `required_root`, writable ancestors also propagate errors, while a non-writable
-    system ancestor returning `EACCES`/`EPERM`/`EROFS` is skipped while continuing upward.
-    """
+def _fsync_ancestors(path: Path) -> None:
+    """Flush `path` and every ancestor directory on the same filesystem mount so any
+    newly created directory chain is durable on both first publication and retry."""
     start = Path(path).resolve()
-    boundary = Path(required_root).resolve() if required_root is not None else start
+    start_dev = start.stat().st_dev
     cur = start
-    within_required = True
     while True:
-        try:
-            _fsync_dir(cur)
-        except OSError as exc:
-            if (
-                not within_required
-                and not os.access(cur, os.W_OK)
-                and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
-            ):
-                if cur.parent == cur:
-                    break
-                cur = cur.parent
-                continue
-            raise
-        if cur == boundary:
-            within_required = False
-        if cur.parent == cur:
+        _fsync_dir(cur)
+        if cur.parent == cur or cur.parent.stat().st_dev != start_dev:
             break
         cur = cur.parent
 
 
-def _ensure_dir_durable(path: Path, *, required_root: Path | None = None) -> None:
-    """Create `path` if absent and flush it along with its ancestor directories."""
+def _ensure_dir_durable(path: Path) -> None:
+    """Create `path` if absent and flush it along with its same-mount ancestor directories."""
     path = Path(path)
-    missing: list[Path] = []
-    cur = path
-    while not cur.exists():
-        missing.append(cur)
-        if cur.parent == cur:
-            break
-        cur = cur.parent
-    if missing:
+    if not path.exists():
         path.mkdir(parents=True, exist_ok=True)
-        highest_parent = missing[-1].parent.resolve()
-        if required_root is None:
-            required_root = highest_parent
-        else:
-            req_resolved = Path(required_root).resolve()
-            if highest_parent in req_resolved.parents:
-                required_root = highest_parent
-    _fsync_ancestors(path, required_root=required_root)
+    _fsync_ancestors(path)
 
 
-def _write_atomic(path: Path, payload: bytes, *, required_root: Path | None = None) -> None:
+def _write_atomic(path: Path, payload: bytes) -> None:
     """Write `payload` to `path` via a sibling temporary file, fsync, and atomic replace."""
-    _ensure_dir_durable(path.parent, required_root=required_root or path.parent)
+    _ensure_dir_durable(path.parent)
     staging = path.parent / f".partial-{uuid.uuid4().hex[:12]}.tmp"
     try:
         with open(staging, "wb") as handle:
@@ -190,7 +155,7 @@ def _write_atomic(path: Path, payload: bytes, *, required_root: Path | None = No
 def publish_lock(folder: Path):
     """Serialize summary and trace publications targeting the same study folder."""
     folder = Path(folder)
-    _ensure_dir_durable(folder, required_root=folder.parent)
+    _ensure_dir_durable(folder)
     with open(folder / ".publish.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -202,18 +167,17 @@ def publish_lock(folder: Path):
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
-    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/`, `out`, and
-    ancestors are synced on both creation and idempotent retry paths so a prior
-    directory-sync failure at any newly created ancestor of `--out` cannot leave the
-    archive undurable.
+    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/` and its same-mount
+    ancestors are synced on both creation and idempotent retry paths so a prior sync
+    failure at any newly created ancestor of `--out` cannot leave the archive undurable.
     """
     out = Path(out)
     digest = hashlib.sha256(payload).hexdigest()
     target = out / EVIDENCE_DIR / f"{digest}.json"
     if not (target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest):
-        _write_atomic(target, payload, required_root=out)
+        _write_atomic(target, payload)
     else:
-        _fsync_ancestors(target.parent, required_root=out)
+        _fsync_ancestors(target.parent)
     return digest
 
 
@@ -441,7 +405,7 @@ def _load_manifest_raw(folder: Path):
         expected_entry = summary.get("entry", summary_opts.get("entry", "close"))
         if expected_entry not in ("close", "next_open") or options.get("entry") != expected_entry:
             return None
-        expected_stops = summary.get("stops", summary_opts.get("stops", "gap"))
+        expected_stops = summary.get("stops", summary_opts.get("stops", "level"))
         if expected_stops not in ("level", "gap") or options.get("stops") != expected_stops:
             return None
         expected_cost = summary.get("cost_model", summary_opts.get("cost_model", "base"))
@@ -526,7 +490,7 @@ def archive_existing_summaries(studies_root: Path) -> dict:
                 archive_bytes(root, raw)
                 archived += 1
     if ev_dir.is_dir():
-        _fsync_ancestors(ev_dir, required_root=root)
+        _fsync_ancestors(ev_dir)
     return dict(archived=archived, existing=existing, total=archived + existing)
 
 
@@ -719,6 +683,7 @@ def _load_prepared_trace(
         opts.get("horizon"),
         opts.get("entry"),
         opts.get("stops"),
+        opts.get("cost_model"),
     )
     with _TRACE_CACHE_LOCK:
         cached = _TRACE_CACHE.get(cache_key)

@@ -351,28 +351,47 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert not list(orphan_folder.glob(".trace-v*"))
     assert not (orphan_folder / study_traces.TRACE_MANIFEST).exists()
 
-    # 7. First-use nested `--out` retry after syncing an existing ancestor fails: leave
-    #    `fresh_parent` absent under `fresh_root` (`--out fresh_root/fresh_parent/brand_new_out`),
-    #    fail `_fsync_dir` on `fresh_root`, and verify that retrying `_keep` reaches
-    #    `fresh_root`, `fresh_parent`, `fresh_out`, and `evidence/` before returning success.
+    # 7. First-use nested `--out` retry after syncing an existing ancestor fails with
+    #    EACCES (even if that ancestor also becomes non-writable): keeping the permission
+    #    fault active on the second `_keep` attempt MUST STILL FAIL rather than narrowing
+    #    the sync boundary, and once sync is restored the retry syncs `fresh_root`,
+    #    `fresh_parent`, `fresh_out`, and `evidence/` before returning success.
+    import errno as _errno
+
     fresh_root = tmp_path / "fresh_root"
     fresh_root.mkdir()
     fresh_parent = fresh_root / "fresh_parent"
     fresh_out = fresh_parent / "brand_new_out"
     assert not fresh_parent.exists()
     fresh_id = studies._identity("bracket", [six[1]], dict(horizon=60, offset=0, seed=79))
+    real_access = os.access
 
-    def fail_on_fresh_root(path):
+    def eacces_on_fresh_root(path):
         if Path(path) == fresh_root.resolve():
-            raise OSError("fresh ancestor dir sync failed")
+            raise PermissionError(_errno.EACCES, "fresh ancestor dir sync denied", str(path))
         return real_fsync_dir(path)
 
+    def non_writable_fresh_root(path, mode):
+        if Path(path) == fresh_root.resolve() and mode == os.W_OK:
+            return False
+        return real_access(path, mode)
+
+    # Attempt 1: creates `fresh_parent` and `fresh_out`, then fails syncing `fresh_root`.
     with monkeypatch.context() as cut:
-        cut.setattr(study_traces, "_fsync_dir", fail_on_fresh_root)
-        with pytest.raises(OSError, match="fresh ancestor dir sync failed"):
+        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_root)
+        with pytest.raises(PermissionError, match="fresh ancestor dir sync denied"):
             studies._keep(fresh_id, dict(folds=[dict(test_year=2015)], rev=1), fresh_out)
     assert fresh_parent.is_dir() and fresh_out.is_dir()
 
+    # Attempt 2: directories already exist AND `fresh_root` is now non-writable + EACCES;
+    # `_keep` MUST STILL fail (never silently skip `fresh_root` on retry).
+    with monkeypatch.context() as cut:
+        cut.setattr(os, "access", non_writable_fresh_root)
+        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_root)
+        with pytest.raises(PermissionError, match="fresh ancestor dir sync denied"):
+            studies._keep(fresh_id, dict(folds=[dict(test_year=2015)], rev=1), fresh_out)
+
+    # Attempt 3: fault cleared -> succeeds and syncs the full chain through `fresh_root`.
     fresh_synced: list[Path] = []
     with monkeypatch.context() as rec:
         rec.setattr(
@@ -385,53 +404,6 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert fresh_parent.resolve() in fresh_synced
     assert fresh_out.resolve() in fresh_synced
     assert (fresh_out / study_traces.EVIDENCE_DIR).resolve() in fresh_synced
-
-    # 7b. EACCES inside `required_root` (even if non-writable) or on any writable ancestor
-    #     must propagate; EACCES on a non-writable ancestor strictly above `required_root`
-    #     is skipped while continuing upward.
-    import errno as _errno
-
-    def eacces_on_fresh_parent(path):
-        if Path(path) == fresh_parent.resolve():
-            raise PermissionError(_errno.EACCES, "denied", str(path))
-        return real_fsync_dir(path)
-
-    real_access = os.access
-
-    def non_writable_parent(path, mode):
-        if Path(path) == fresh_parent.resolve() and mode == os.W_OK:
-            return False
-        return real_access(path, mode)
-
-    # Writable intermediate ancestor -> propagates.
-    with monkeypatch.context() as cut:
-        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_parent)
-        with pytest.raises(PermissionError):
-            study_traces._fsync_ancestors(fresh_out, required_root=fresh_out)
-
-    # Non-writable directory AT OR BELOW `required_root` -> still propagates!
-    with monkeypatch.context() as cut:
-        cut.setattr(os, "access", non_writable_parent)
-        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_parent)
-        with pytest.raises(PermissionError):
-            study_traces._fsync_ancestors(fresh_out, required_root=fresh_parent)
-
-    # Non-writable ancestor strictly ABOVE `required_root` -> skipped, continues upward.
-    skipped_walk: list[Path] = []
-
-    def eacces_and_record(path):
-        p = Path(path)
-        if p == fresh_parent.resolve():
-            raise PermissionError(_errno.EACCES, "denied", str(p))
-        skipped_walk.append(p)
-        return real_fsync_dir(p)
-
-    with monkeypatch.context() as cut:
-        cut.setattr(os, "access", non_writable_parent)
-        cut.setattr(study_traces, "_fsync_dir", eacces_and_record)
-        study_traces._fsync_ancestors(fresh_out, required_root=fresh_out)
-    assert fresh_out.resolve() in skipped_walk
-    assert fresh_root.resolve() in skipped_walk
 
     # 8. `robustness.run` refuses to publish a verdict if a legacy unarchived evidence
     #    summary mutates between `check()` and publication, leaves no verdict on disk,
@@ -500,7 +472,7 @@ def test_concurrent_trace_publications_serialize_and_retain_published_generation
     folder = tmp_path / f"bracket-{studies._study_id(identity)[:12]}"
     trace_payload = dict(
         study="bracket",
-        options=dict(horizon=60, entry="close", stops="gap", cost_model="base"),
+        options=dict(horizon=60, entry="close", stops="level", cost_model="base"),
         products={"NQ": dict(row=np.array([1], dtype=np.int32))},
     )
     a_staging = threading.Event()
@@ -798,7 +770,7 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
     pre_fold_row = int(np.flatnonzero(years == 2014)[0])
 
     out = tmp_path / "studies"
-    identity = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open"))
+    identity = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", stops="gap"))
     fake_trace = dict(
         study="bracket",
         options=dict(horizon=15, entry="next_open", stops="gap", cost_model="base"),
@@ -865,7 +837,9 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
     legacy_products = {
         "GC": {k: v for k, v in fake_trace["products"]["GC"].items() if k != "exit_at_open"}
     }
-    legacy_id = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", seed=99))
+    legacy_id = studies._identity(
+        "bracket", [gc], dict(horizon=15, entry="next_open", stops="gap", seed=99)
+    )
     legacy_kept = studies._keep(
         legacy_id,
         dict(folds=[dict(test_year=2015)]),
@@ -896,7 +870,9 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
             ),
         )
     }
-    bad_b_id = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", seed=101))
+    bad_b_id = studies._identity(
+        "bracket", [gc], dict(horizon=15, entry="next_open", stops="gap", seed=101)
+    )
     bad_b_kept = studies._keep(
         bad_b_id,
         dict(folds=[dict(test_year=2015)]),
@@ -1026,7 +1002,7 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         out,
         trace=dict(
             study="bracket",
-            options=dict(horizon=15, entry="close", stops="gap", cost_model="base"),
+            options=dict(horizon=15, entry="close", stops="level", cost_model="base"),
             products={"GC": bad_shape_arrays},
         ),
     )
@@ -1140,7 +1116,7 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         out,
         trace=dict(
             study="bracket",
-            options=dict(horizon=15, entry="close", stops="gap", cost_model="base"),
+            options=dict(horizon=15, entry="close", stops="level", cost_model="base"),
             products={"GC": good_bracket_arrays},
         ),
     )
@@ -1223,7 +1199,7 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         ),
         (
             "bracket",
-            dict(horizon=15, entry="close", stops="gap", cost_model="base"),
+            dict(horizon=15, entry="close", stops="level", cost_model="base"),
             {"GC": good_bracket_arrays},
             212,
         ),
@@ -1275,34 +1251,38 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         )
         bad_horizon_runs.append(ex_folder.name)
 
-    # Bracket run warmed on `next_open`, then manifest `options.entry` tampered to `close`.
-    entry_id = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", seed=215))
-    entry_kept = studies._keep(
-        entry_id,
-        dict(folds=[dict(test_year=2015)]),
-        out,
-        trace=dict(
-            study="bracket",
-            options=dict(horizon=15, entry="next_open", stops="gap", cost_model="base"),
-            products={"GC": good_bracket_arrays},
-        ),
-    )
-    entry_folder = Path(entry_kept["folder"])
+    # Bracket runs warmed on valid options (`entry="next_open"`, `stops="gap"`,
+    # `cost_model="base"`), then each of the three manifest options independently tampered
+    # must be rejected by BOTH `list_studies` and `load_trace`.
     warm_charts = PanelCharts(root)
-    assert (
-        study_traces.load_trace(warm_charts, "GC", entry_folder.name, t0, t1, out)["options"][
-            "entry"
-        ]
-        == "next_open"
-    )
-    entry_manifest = json.loads(
-        (entry_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
-    )
-    entry_manifest["options"]["entry"] = "close"
-    (entry_folder / study_traces.TRACE_MANIFEST).write_text(
-        json.dumps(entry_manifest), encoding="utf-8"
-    )
-    bad_horizon_runs.append(entry_folder.name)
+    for tamper_seed, field, bad_val in (
+        (215, "entry", "close"),
+        (216, "stops", "level"),
+        (217, "cost_model", "spread"),
+    ):
+        tm_opts = dict(horizon=15, entry="next_open", stops="gap", cost_model="base")
+        tm_id = studies._identity("bracket", [gc], tm_opts | dict(seed=tamper_seed))
+        tm_kept = studies._keep(
+            tm_id,
+            dict(folds=[dict(test_year=2015)]),
+            out,
+            trace=dict(study="bracket", options=tm_opts, products={"GC": good_bracket_arrays}),
+        )
+        tm_folder = Path(tm_kept["folder"])
+        assert (
+            study_traces.load_trace(warm_charts, "GC", tm_folder.name, t0, t1, out)["options"][
+                field
+            ]
+            == tm_opts[field]
+        )
+        tm_manifest = json.loads(
+            (tm_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+        )
+        tm_manifest["options"][field] = bad_val
+        (tm_folder / study_traces.TRACE_MANIFEST).write_text(
+            json.dumps(tm_manifest), encoding="utf-8"
+        )
+        bad_horizon_runs.append(tm_folder.name)
 
     charts = PanelCharts(root)
     listed = study_traces.list_studies(charts, "GC", out)
