@@ -191,7 +191,19 @@ function Card({ card }: { card: OutcomeCard }) {
 }
 
 const UNANSWERED_KEY = "trading1s.panel.unanswered.v1";
+const ERRORS_KEY = "trading1s.panel.errors.v1";
 const MAX_UNANSWERED = 32;
+
+export type ReadRequest = {
+  chosen: string[];
+  scope: "one" | "all";
+  where: string;
+  span: "play" | "check";
+  entry: "next_open" | "close";
+  revision: string;
+};
+
+type SavedError = { request: ReadRequest; message: string };
 
 function loadUnanswered(): Map<string, string> {
   try {
@@ -229,16 +241,51 @@ function saveUnanswered(unanswered: Map<string, string>) {
   }
 }
 
+function loadErrors(): Map<string, SavedError> {
+  try {
+    const raw = sessionStorage.getItem(ERRORS_KEY);
+    if (!raw) return new Map();
+    const parsed: unknown = JSON.parse(raw);
+    if (Array.isArray(parsed))
+      return new Map(
+        parsed.filter(
+          (entry): entry is [string, SavedError] =>
+            Array.isArray(entry) &&
+            entry.length === 2 &&
+            typeof entry[0] === "string" &&
+            typeof entry[1] === "object" &&
+            entry[1] !== null &&
+            typeof (entry[1] as SavedError).message === "string" &&
+            typeof (entry[1] as SavedError).request?.where === "string",
+        ),
+      );
+  } catch {
+    // Unreadable or unavailable sessionStorage starts empty.
+  }
+  return new Map();
+}
+
+function saveErrors(errors: Map<string, SavedError>) {
+  try {
+    if (errors.size)
+      sessionStorage.setItem(ERRORS_KEY, JSON.stringify([...errors]));
+    else sessionStorage.removeItem(ERRORS_KEY);
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
 /** Outcome reads, kept above the sheet and the product's workspace, so closing the sheet,
  * switching products or refreshing loses neither a read's ID nor its result or error. */
 export type Reads = {
   /** Read IDs by request, persisted in sessionStorage until the card arrives: a retry
    * after a lost answer or refresh reuses the ID and is not logged twice. */
   unanswered: Map<string, string>;
-  /** The last card delivered for each product, bound to the revision it was read on. */
-  cards: Map<string, { revision: string; card: OutcomeCard }>;
-  /** The last read error for each product, bound to the revision it failed on. */
-  errors: Map<string, { revision: string; message: string }>;
+  /** The last card delivered for each product, bound to its revision and condition. */
+  cards: Map<string, { revision: string; condition: string; card: OutcomeCard }>;
+  /** The last failed read for each product, persisted so reopening or refreshing can retry
+   * the exact request and ID without reconstructing its settings. */
+  errors: Map<string, SavedError>;
   /** True while a read is in flight: one read at a time, so cards cannot cross. */
   pending: boolean;
   listeners: Set<() => void>;
@@ -247,7 +294,7 @@ export type Reads = {
 export const newReads = (): Reads => ({
   unanswered: loadUnanswered(),
   cards: new Map(),
-  errors: new Map(),
+  errors: loadErrors(),
   pending: false,
   listeners: new Set(),
 });
@@ -290,12 +337,17 @@ export function FindSheet({
   const [entry, setEntry] = useState<"next_open" | "close">("next_open");
   useReads(reads);
   const busy = reads.pending;
+  const applied = writeClauses(readClauses(where));
   const savedCard = reads.cards.get(product);
   const card =
-    savedCard?.revision === timeline.revision ? savedCard.card : undefined;
+    savedCard?.revision === timeline.revision &&
+    savedCard.condition === applied &&
+    applied !== ""
+      ? savedCard.card
+      : undefined;
   const savedError = reads.errors.get(product);
-  const error =
-    savedError?.revision === timeline.revision ? savedError.message : undefined;
+  const failed =
+    savedError?.request.revision === timeline.revision ? savedError : undefined;
   const [checking, setChecking] = useState(false);
   const known = new Set(timeline.features.map(([name]) => name));
   const families = new Map<string, string[]>();
@@ -311,39 +363,43 @@ export function FindSheet({
   const edit = (i: number, patch: Partial<Clause>) =>
     setClauses(clauses.map((c, j) => (i === j ? { ...c, ...patch } : c)));
 
-  const read = (span: "play" | "check") => {
+  const execute = (req: ReadRequest) => {
     if (reads.pending) return;
-    const chosen = scope === "one" ? [product] : [product, ...products];
-    const requestRevision = timeline.revision;
     reads.pending = true;
-    reads.errors.delete(chosen[0]);
+    reads.errors.delete(req.chosen[0]);
+    saveErrors(reads.errors);
     changed(reads);
     // The chart shades the condition the card describes.
-    if (text !== where) onApply(text);
-    const request = JSON.stringify([
-      chosen,
-      text,
-      span,
-      entry,
-      requestRevision,
+    if (req.where !== where) onApply(req.where);
+    const key = JSON.stringify([
+      req.chosen,
+      req.where,
+      req.span,
+      req.entry,
+      req.revision,
     ]);
     // A read keeps its ID until its card arrives, so a retry after a lost answer, even
     // from a reopened sheet or refreshed tab, is the look the server may already have logged.
     const { unanswered } = reads;
     const id =
-      unanswered.get(request) ??
+      unanswered.get(key) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-    unanswered.set(request, id);
+    unanswered.set(key, id);
     saveUnanswered(unanswered);
     panels
-      .outcomes(chosen, text, span, entry, requestRevision, id)
+      .outcomes(req.chosen, req.where, req.span, req.entry, req.revision, id)
       .then((next) => {
-        if (unanswered.get(request) === id) {
-          unanswered.delete(request);
+        if (unanswered.get(key) === id) {
+          unanswered.delete(key);
           saveUnanswered(unanswered);
         }
-        reads.cards.set(chosen[0], { revision: requestRevision, card: next });
-        reads.errors.delete(chosen[0]);
+        reads.cards.set(req.chosen[0], {
+          revision: req.revision,
+          condition: writeClauses(readClauses(req.where)),
+          card: next,
+        });
+        reads.errors.delete(req.chosen[0]);
+        saveErrors(reads.errors);
         setChecking(false);
       })
       .catch((e: Error) => {
@@ -352,20 +408,38 @@ export function FindSheet({
         if (
           e instanceof ApiError &&
           e.status === 409 &&
-          unanswered.get(request) === id
+          unanswered.get(key) === id
         ) {
-          unanswered.delete(request);
+          unanswered.delete(key);
           saveUnanswered(unanswered);
         }
-        reads.errors.set(chosen[0], {
-          revision: requestRevision,
-          message: e.message,
-        });
+        reads.errors.set(req.chosen[0], { request: req, message: e.message });
+        saveErrors(reads.errors);
       })
       .finally(() => {
         reads.pending = false;
         changed(reads);
       });
+  };
+
+  const read = (span: "play" | "check") =>
+    execute({
+      chosen: scope === "one" ? [product] : [product, ...products],
+      scope,
+      where: text,
+      span,
+      entry,
+      revision: timeline.revision,
+    });
+
+  const retryFailed = () => {
+    if (!failed) return;
+    const req = failed.request;
+    setScope(req.scope);
+    setEntry(req.entry);
+    const parsed = readClauses(req.where);
+    if (parsed.length) setClauses(parsed);
+    execute(req);
   };
 
   return (
@@ -502,7 +576,30 @@ export function FindSheet({
         </p>
       )}
       {busy && <p className="hint">Reading…</p>}
-      {error && <p className="hint error">{error}</p>}
+      {failed && (
+        <div className="failed-read">
+          <p className="hint error">{failed.message}</p>
+          <div className="actions">
+            <span className="hint">
+              {failed.request.where} ·{" "}
+              {failed.request.scope === "all"
+                ? `All ${products.length} products`
+                : failed.request.chosen[0]}{" "}
+              ·{" "}
+              {failed.request.entry === "close"
+                ? "Enter at the close"
+                : "Enter at next open"}
+            </span>
+            <span className="spacer" />
+            <button disabled={busy} onClick={retryFailed}>
+              Retry failed{" "}
+              {failed.request.span === "check"
+                ? "2019–2022 check"
+                : "2010–2018 read"}
+            </button>
+          </div>
+        </div>
+      )}
       {card && <Card key={card.look.number} card={card} />}
     </Sheet>
   );

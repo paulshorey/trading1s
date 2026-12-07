@@ -395,3 +395,85 @@ def test_a_card_reads_each_panel_once_and_logs_the_revision_it_read(tmp_path, mo
     assert calls == ["ES", "NQ"]
     logged = json.loads(looks.read_text())
     assert logged["revisions"] == {"ES": revision, "NQ": load("NQ").revision}
+
+
+def test_a_retry_refuses_changed_evidence_under_the_same_panel_revision(tmp_path, monkeypatch):
+    from backtest_runner import studies
+    from backtest_runner.json_server import Conflict
+
+    outcome_panel(tmp_path / "panel", "ES")
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    revision = charts._load("ES").revision
+    first = panel_find.outcomes(
+        charts,
+        ["ES"],
+        "mom_60 > 0",
+        span="check",
+        looks=looks,
+        revision=revision,
+        read="cost-check-1",
+    )
+    logged = looks.read_text()
+    again = panel_find.outcomes(
+        charts,
+        ["ES"],
+        "mom_60 > 0",
+        span="check",
+        looks=looks,
+        revision=revision,
+        read="cost-check-1",
+    )
+    assert again["look"] == first["look"]
+    # With the panel revision held fixed, a changed fee assumption produces different
+    # evidence and cannot inherit the original check's look number.
+    monkeypatch.setattr(studies, "FEE_USD", studies.FEE_USD + 5.0)
+    with pytest.raises(Conflict, match="another card"):
+        panel_find.outcomes(
+            charts,
+            ["ES"],
+            "mom_60 > 0",
+            span="check",
+            looks=looks,
+            revision=revision,
+            read="cost-check-1",
+        )
+    assert looks.read_text() == logged
+
+
+def test_a_one_tick_move_across_a_tick_size_halving_is_not_counted_as_flat(tmp_path):
+    """Across 6E's tick-size halving (0.0001 to 0.00005), a genuine rise of 0.00005 is
+    half an old tick: rounding on the finer grid keeps it up rather than flat."""
+    outcome_panel(tmp_path / "panel", "6E")
+    folder = tmp_path / "panel" / "6E-development-test6E"
+    n = len(np.load(folder / "base" / "state.npy"))
+    # First half of rows at 0.0001, second half at 0.00005; horizons crossing the boundary
+    # move by +0.00005 (half an old tick = one new tick).
+    boundary = MINUTES
+    tick = np.where(np.arange(n) < boundary, 0.0001, 0.00005)
+    np.save(folder / "base" / "tick.npy", tick)
+    np.save(folder / "features" / "vol_ticks.npy", np.full(n, 2.0, np.float32))
+    np.save(folder / "labels" / "next_open.npy", np.zeros(n, np.float32))
+    # Set mom_60 > 0 only on one decision row whose 60-minute horizon crosses the boundary.
+    cross = boundary - 30
+    mom = np.full(n, -1.0, np.float32)
+    mom[cross] = 1.0
+    np.save(folder / "features" / "mom_60.npy", mom)
+    # Move = +0.00005 = 0.5 old ticks; vol_ticks = 2.0 -> sigma = 0.0002 ->
+    # move / (sigma * sqrt(h)) = 0.25 / sqrt(h).
+    for h in research.HORIZONS:
+        np.save(
+            folder / "labels" / f"fwd_{h}.npy",
+            np.full(n, 0.25 / np.sqrt(h), np.float32),
+        )
+    charts = PanelCharts(tmp_path / "panel")
+    card = panel_find.outcomes(
+        charts, ["6E"], "mom_60 > 0", span="play", entry="close", looks=tmp_path / "looks.jsonl"
+    )
+    # At 60 and 240 minutes the horizon crosses into the 0.00005 regime, so +0.00005 is
+    # one new tick (up, not flat).
+    for h in ("60", "240"):
+        match = card["horizons"][h]["match"]
+        assert match["rows"] == 1
+        assert match["flat"] == 0.0
+        assert match["up"] == 1.0

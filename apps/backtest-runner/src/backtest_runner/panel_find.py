@@ -15,6 +15,7 @@ exploration results without fills.
 """
 
 import fcntl
+import hashlib
 import json
 import re
 from datetime import UTC, datetime
@@ -69,12 +70,23 @@ def _read(charts, held, clauses, span, entry):
         horizons={},
     )
     last = len(dates) - 1
+    tick_grid = panel.base("tick")
+    decision_tick = tick_grid[rows].astype(np.float64)
+    entry_tick = (
+        tick_grid[np.minimum(rows + 1, last)].astype(np.float64)
+        if entry == "next_open"
+        else decision_tick
+    )
     for h in research.HORIZONS:
         move = panel.label(f"fwd_{h}")[rows].astype(np.float64)
         move = move - _entry_shift(panel, rows, h, entry)
         # Prices sit on the tick grid, so a move rebuilt from two rounded labels is a
-        # whole number of ticks plus a residue; the rounded count decides up, down or flat.
-        ticks = np.round(move * vol * np.sqrt(h))
+        # whole number of ticks plus a residue. Across a tick-size change (such as 6E's
+        # halving), count on the finer grid of the decision, entry and endpoint rows so a
+        # one-new-tick move is not rounded to flat.
+        end_tick = tick_grid[np.minimum(rows + h, last)].astype(np.float64)
+        finer = np.minimum(np.minimum(decision_tick, entry_tick), end_tick)
+        ticks = np.round(move * vol * np.sqrt(h) * (decision_tick / finer))
         if span == "play":
             # Purged at the split: no playground outcome ends in a check year.
             move = np.where(dates[np.minimum(rows + h, last)] >= SPLIT, np.nan, move)
@@ -208,8 +220,10 @@ def outcomes(
             " decision's volatility scale."
         ),
     )
-    # A card that cannot be sent is not shown, so it must not count as a look.
-    json.dumps(card, allow_nan=False)
+    # A card that cannot be sent is not shown, so it must not count as a look. Its digest
+    # pins the computed evidence so a retry after changed assumptions cannot reuse the look.
+    payload = json.dumps(card, sort_keys=True, allow_nan=False)
+    record["digest"] = hashlib.sha256(payload.encode()).hexdigest()
     card["look"] = log_look(looks or Path(charts.root).parent / "looks.jsonl", record)
     return card
 
@@ -246,13 +260,15 @@ def log_look(path, record):
 
 def _identity(record):
     """What a retried read must repeat to be the same look: the condition, the span, the
-    entry, the requested products in order and the panel revision of each."""
+    entry, the requested products in order, the panel revision of each and the digest of
+    the computed card."""
     return (
         _key(record["condition"]),
         record.get("span"),
         record.get("entry"),
         record.get("requested"),
         record.get("revisions"),
+        record.get("digest"),
     )
 
 

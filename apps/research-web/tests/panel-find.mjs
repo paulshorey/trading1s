@@ -213,9 +213,10 @@ try {
     failures.push("the card lacks forward volatility");
   await card.getByText(/Look 1 in the log/).waitFor();
 
-  // A check the server logs but whose answer is lost survives a full page refresh via
-  // sessionStorage; a 500 that arrives after the sheet is closed and reopened still shows
-  // its error; retrying returns the original look with one check in the log.
+  // A check with non-default settings (All products, Enter at the close) whose answer is
+  // lost survives a full page refresh via sessionStorage; reopening Find shows an explicit
+  // Retry failed check action that replays the exact saved request and ID without logging
+  // a second check; a 500 that arrives after closing and reopening Find still shows its error.
   aborting = true;
   let attempt = 0;
   let releaseFail;
@@ -234,24 +235,30 @@ try {
       });
     } else await route.continue();
   });
+  await sheet.getByLabel("Products").selectOption("all");
+  await sheet.getByLabel("Entry").selectOption("close");
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await sheet.locator(".error").waitFor({ timeout: 20000 });
-  // Reload the tab after the lost response: sessionStorage must keep the read ID.
+  // Reload the tab after the lost response: sessionStorage must keep both the read ID and
+  // the failed request so Retry replays All products + close entry instead of the defaults.
   await page.reload();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
-  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
-  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .click();
   // Close and reopen Find before the 500 arrives: the reopened sheet must show the failure.
   await page.keyboard.press("Escape");
   await page.keyboard.press("w");
   releaseFail();
   await sheet.getByText("Research API failed").waitFor({ timeout: 20000 });
-  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
-  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2019–2022 check" })
+    .click();
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
+  await card.getByText(/in ES NQ\. Entry at the close\./).waitFor();
   await page.unroute("**/api/panel/outcomes*");
   aborting = false;
   await card.getByText(/Look 2 in the log/).waitFor();
@@ -292,6 +299,38 @@ try {
   await page.keyboard.press("w");
   await card.getByText(/Look 3 in the log/).waitFor();
   await card.getByText(/3 looks, 1 check\./).waitFor();
+
+  // Changing the shaded condition hides the previous condition's card, and a late response
+  // for the old condition must not appear beside the newly shaded one.
+  let releaseOldCond;
+  const oldCondGate = new Promise((resolve) => (releaseOldCond = resolve));
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await oldCondGate;
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ...savedCardJson,
+        look: { number: 98, condition_looks: 98, condition_checks: 1 },
+      }),
+    });
+  });
+  await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
+  await sheet.getByLabel("Operator of clause 1").selectOption(">");
+  await sheet.getByRole("button", { name: "Shade" }).click();
+  if (await card.count())
+    failures.push("a saved card remained beside a different shaded condition");
+  releaseOldCond();
+  await page.waitForTimeout(300);
+  if (await card.count())
+    failures.push(
+      "a late card for the old condition appeared beside a different shaded condition",
+    );
+  await page.unroute("**/api/panel/outcomes*");
+  // Switch back to mom_60 < 0 before the rebuild check.
+  await sheet.getByLabel("Operator of clause 1").selectOption("<");
+  await sheet.getByRole("button", { name: "Shade" }).click();
+  await card.getByText(/Look 98 in the log/).waitFor();
 
   // A rebuilt panel must neither show a cached card from the old revision nor accept a
   // late response started on the old revision after the timeline reloads.
