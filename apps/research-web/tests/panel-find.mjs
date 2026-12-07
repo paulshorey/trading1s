@@ -346,40 +346,13 @@ try {
   // Retrying the logged check returns its original look number and counts at Look 2.
   await card.getByText(/Look 2 in the log/).waitFor();
   await card.getByText(/2 looks, 1 check\./).waitFor();
-
-  // A 409 conflict deletes the persisted record (strictly shrinking sessionStorage so
-  // refresh cannot resurrect Retry), removes the Retry button, and consumes the check
-  // confirmation so neither Retry nor Read 2019–2022 stays active.
-  await page.route("**/api/panel/outcomes*", async (route) => {
-    await route.fulfill({
-      status: 409,
-      contentType: "application/json",
-      body: JSON.stringify({
-        error: "That read ID belongs to another card: read the outcomes again",
-      }),
-    });
-  });
-  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
-  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
-  await sheet.getByText(/belongs to another card/).waitFor({ timeout: 20000 });
-  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
-    failures.push("a 409 conflict left the Retry button active");
-  if (await sheet.getByRole("button", { name: "Read 2019–2022" }).count())
-    failures.push("a 409 conflict left the Read 2019–2022 confirmation active");
-  await sheet.getByRole("button", { name: "Check 2019–2022…" }).waitFor();
-  await sheet.getByText(/confirmed 2019–2022 check/).waitFor();
-  await page.unroute("**/api/panel/outcomes*");
-  // Reloading after the 409 must not reopen a Retry button.
-  await page.reload();
-  await page.getByRole("button", { name: "Where ✓" }).waitFor();
-  await page.keyboard.press("w");
-  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
-    failures.push("reloading after a 409 reopened a Retry button");
   aborting = false;
 
   // A card that arrives after the sheet closed survives switching products AND a full
   // page refresh — even when sessionStorage quota rejects the full card payload and only
-  // the compact recovery metadata is saved, recovering Look 4 without logging a new look.
+  // the compact recovery metadata is saved. Explicit View saved recovers Look 4 under its
+  // original read ID, while failing recovery of an uncached check (500) preserves
+  // delivered=true so a fresh confirmed check allocates a new ID and appends Look 5 (2nd check).
   let releaseCard;
   const cardGate = new Promise((resolve) => (releaseCard = resolve));
   let savedCardJson;
@@ -421,9 +394,6 @@ try {
   await product.selectOption("ES");
   await page.getByText("Research panel · one minute").waitFor();
   await product.blur();
-  // Refresh BEFORE opening Find: quota stripped the card into "uncached". Explicit
-  // View saved recovers Look 4 under its original read ID with zero new log entries,
-  // while starting a fresh read from an uncached record allocates a new ID.
   await page.reload();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
@@ -433,41 +403,88 @@ try {
       (r) => ({ id: r.id, status: r.status, span: r.request.span }),
     ),
   );
-  if (!savedIds.some((r) => r.status === "uncached"))
-    failures.push("quota fallback did not mark completed record as uncached");
+  const uncachedCheckId = savedIds.find(
+    (r) => r.span === "check" && r.status === "uncached",
+  )?.id;
+  if (!uncachedCheckId || uncachedCheckId !== firstCheckId)
+    failures.push(
+      `expected uncached check record with original ID ${firstCheckId}, got ${JSON.stringify(savedIds)}`,
+    );
+  // Fail recovery of the uncached check with 500: delivered=true must survive so the
+  // button remains View saved and a fresh confirmed check still allocates a new ID.
+  aborting = true;
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await route.fulfill({
+      status: 500,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "Recovery failed" }),
+    });
+  });
+  await sheet
+    .getByRole("button", { name: "View saved 2019–2022 check" })
+    .click();
+  await sheet.getByText("Recovery failed").waitFor({ timeout: 20000 });
+  await sheet
+    .getByRole("button", { name: "View saved 2019–2022 check" })
+    .waitFor();
+  await page.unroute("**/api/panel/outcomes*");
+  aborting = false;
+  // Explicit View saved on Look 4 recovers it without logging a new look.
   await sheet
     .getByRole("button", { name: "View saved 2010–2018 read" })
     .first()
     .click();
   await card.getByText(/Look 4 in the log/).waitFor({ timeout: 20000 });
   await card.getByText(/4 looks, 1 check\./).waitFor();
-  // Verify a fresh confirmed check from an uncached check record allocates a NEW ID
-  // (intercepted before hitting the server so looks.jsonl stays at 4 entries).
-  const uncachedCheckId = savedIds.find((r) => r.span === "check")?.id;
+  // Confirming a fresh check with the same settings after that failed recovery hits the
+  // real server with a NEW ID and logs Look 5 (2nd check).
   let freshCheckId = "";
   await page.route("**/api/panel/outcomes*", async (route) => {
     freshCheckId = new URL(route.request().url()).searchParams.get("read") || "";
-    await route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        ...savedCardJson,
-        span: "check",
-        years: "2019 to 2022",
-        look: { number: 5, condition_looks: 5, condition_checks: 2 },
-      }),
-    });
+    await route.continue();
   });
   await sheet.getByLabel("Products").selectOption("all");
   await sheet.getByLabel("Entry").selectOption("close");
   await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await card.getByText(/Look 5 in the log/).waitFor({ timeout: 20000 });
+  await card.getByText(/5 looks, 2 checks\./).waitFor();
   if (!freshCheckId || freshCheckId === uncachedCheckId)
     failures.push(
       `fresh confirmed check reused uncached check ID: ${uncachedCheckId} -> ${freshCheckId}`,
     );
   await page.unroute("**/api/panel/outcomes*");
+
+  // A 409 conflict deletes the persisted record (strictly shrinking sessionStorage so
+  // refresh cannot resurrect Retry), removes the Retry button, and consumes the check
+  // confirmation so neither Retry nor Read 2019–2022 stays active.
+  aborting = true;
+  await page.route("**/api/panel/outcomes*", async (route) => {
+    await route.fulfill({
+      status: 409,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: "That read ID belongs to another card: read the outcomes again",
+      }),
+    });
+  });
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).click();
+  await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
+  await sheet.getByText(/belongs to another card/).waitFor({ timeout: 20000 });
+  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
+    failures.push("a 409 conflict left the Retry button active");
+  if (await sheet.getByRole("button", { name: "Read 2019–2022" }).count())
+    failures.push("a 409 conflict left the Read 2019–2022 confirmation active");
+  await sheet.getByRole("button", { name: "Check 2019–2022…" }).waitFor();
+  await sheet.getByText(/confirmed 2019–2022 check/).waitFor();
+  await page.unroute("**/api/panel/outcomes*");
+  // Reloading after the 409 must not reopen a Retry button.
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
+  await page.keyboard.press("w");
+  if (await sheet.getByRole("button", { name: /Retry failed/ }).count())
+    failures.push("reloading after a 409 reopened a Retry button");
+  aborting = false;
 
   // Changing the shaded condition hides the previous condition's card, and a late response
   // for the old condition must not appear beside the newly shaded one.

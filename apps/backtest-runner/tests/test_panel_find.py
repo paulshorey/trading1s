@@ -616,8 +616,8 @@ def test_a_truncated_append_does_not_block_later_looks_or_retries(tmp_path):
     recovered = panel_find.outcomes(
         charts, ["ES"], "mom_60 > 0", span="check", looks=looks, revision=rev, read="check-after-1"
     )
-    # Prior look (1) + truncated line (1) + this check (1) = look 3; 1 check for this condition.
-    assert recovered["look"] == dict(number=3, condition_looks=2, condition_checks=1)
+    # Truncated line could not have returned a card: complete records are Look 1 and Look 2.
+    assert recovered["look"] == dict(number=2, condition_looks=2, condition_checks=1)
     # Retrying the same read ID returns the same counts without appending again.
     again = panel_find.outcomes(
         charts, ["ES"], "mom_60 > 0", span="check", looks=looks, revision=rev, read="check-after-1"

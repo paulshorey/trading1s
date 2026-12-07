@@ -89,4 +89,5 @@ def test_find_where_in_the_browser(tmp_path, monkeypatch):
         ("mom_60 < 0", "check"),
         ("mom_60 < 0", "play"),
         ("mom_60 < 0", "play"),
+        ("mom_60 < 0", "check"),
     ]

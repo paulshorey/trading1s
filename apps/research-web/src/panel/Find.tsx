@@ -212,6 +212,9 @@ type ReadRecord = {
    * reuses its ID, while a fresh confirmed read gets a new ID and logs a new look.
    * "done" keeps the delivered card payload in sessionStorage. */
   status: "inflight" | "failed" | "uncached" | "done";
+  /** True once a card was delivered for this ID: preserved across recovery failures and
+   * reloads so a fresh confirmed read allocates a new ID rather than reusing it. */
+  delivered?: boolean;
   message?: string;
   card?: OutcomeCard;
   updatedAt: number;
@@ -249,14 +252,16 @@ function loadRecords(): Map<string, ReadRecord> {
           if (rec.status === "inflight") {
             result.set(rec.key, {
               ...rec,
-              status: "failed",
-              message:
-                "The previous read was interrupted before its answer arrived.",
+              status: rec.delivered ? "uncached" : "failed",
+              message: rec.delivered
+                ? "The card could not be cached in this tab: recover it to view without logging a new look."
+                : "The previous read was interrupted before its answer arrived.",
             });
           } else if (rec.status === "done" && rec.card === undefined) {
             result.set(rec.key, {
               ...rec,
               status: "uncached",
+              delivered: true,
               message:
                 "The card could not be cached in this tab: recover it to view without logging a new look.",
             });
@@ -300,6 +305,7 @@ function saveRecords(records: Map<string, ReadRecord>): boolean {
           ? {
               ...r,
               status: "uncached",
+              delivered: true,
               card: undefined,
               message:
                 "The card could not be cached in this tab: recover it to view without logging a new look.",
@@ -412,7 +418,11 @@ export function FindSheet({
   const edit = (i: number, patch: Partial<Clause>) =>
     setClauses(clauses.map((c, j) => (i === j ? { ...c, ...patch } : c)));
 
-  const execute = (req: ReadRequest, reuseId?: string) => {
+  const execute = (
+    req: ReadRequest,
+    reuseId?: string,
+    wasDelivered = false,
+  ) => {
     if (reads.pending) return;
     reads.pending = true;
     // Consume the check confirmation on submission; recovery uses Retry failed check.
@@ -423,9 +433,12 @@ export function FindSheet({
     if (req.where !== where) onApply(req.where);
     const key = requestKey(req);
     const existing = reads.records.get(key);
+    const delivered = reuseId ? wasDelivered : false;
     const id =
       reuseId ??
-      (existing && existing.status === "failed" ? existing.id : undefined) ??
+      (existing && !existing.delivered && existing.status === "failed"
+        ? existing.id
+        : undefined) ??
       `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
     // Persist the request, ID and in-flight status before sending so a reload mid-flight
     // recovers the exact request and ID without logging a second look. The drawn product's
@@ -437,6 +450,7 @@ export function FindSheet({
       id,
       request: req,
       status: "inflight",
+      delivered,
       updatedAt: Date.now(),
     });
     if (!saveRecords(reads.records)) {
@@ -444,7 +458,8 @@ export function FindSheet({
         key,
         id,
         request: req,
-        status: "failed",
+        status: delivered ? "uncached" : "failed",
+        delivered,
         message:
           "Could not save read recovery state in sessionStorage; free tab storage and retry.",
         updatedAt: Date.now(),
@@ -462,6 +477,7 @@ export function FindSheet({
           id,
           request: req,
           status: "done",
+          delivered: true,
           card: next,
           updatedAt: Date.now(),
         });
@@ -488,7 +504,8 @@ export function FindSheet({
             key,
             id,
             request: req,
-            status: "failed",
+            status: delivered ? "uncached" : "failed",
+            delivered,
             message: e.message,
             updatedAt: Date.now(),
           });
@@ -517,7 +534,7 @@ export function FindSheet({
     setEntry(req.entry);
     const parsed = readClauses(req.where);
     if (parsed.length) setClauses(parsed);
-    execute(req, rec.id);
+    execute(req, rec.id, Boolean(rec.delivered));
   };
 
   return (
