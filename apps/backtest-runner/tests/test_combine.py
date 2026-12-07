@@ -1,10 +1,12 @@
 """The rule registry and the `combine` study on small synthetic panels."""
 
 import json
+import os
+import shutil
 
 import numpy as np
 import pytest
-from backtest_runner import combine, studies
+from backtest_runner import combine, panel, studies
 from backtest_runner import rules as registry
 from test_studies import stored
 
@@ -23,10 +25,18 @@ def planted_catalog():
 @pytest.fixture(scope="module")
 def panels(tmp_path_factory):
     root = tmp_path_factory.mktemp("panels")
-    return root, [
+    built = [
         stored(root / "GC-development-a", "GC", 3, True),
         stored(root / "CL-development-b", "CL", 4, True),
     ]
+    updated = []
+    for p in built:
+        dates = np.asarray(p.base("date"))
+        first_y, last_y = int(dates.min()) // 10000, int(dates.max()) // 10000
+        manifest = p.manifest | dict(start=f"{first_y}-01-01", end=f"{last_y}-12-31")
+        (p.folder / "manifest.json").write_text(json.dumps(manifest))
+        updated.append(panel.Panel(p.folder))
+    return root, updated
 
 
 def years_of(built):
@@ -155,10 +165,10 @@ def test_a_run_is_stored_under_its_identity_and_every_combination_is_counted(
     out = tmp_path / "studies"
     options = dict(horizon=15, draws=100, **years_of(built))
     first = combine.run(["GC", "CL"], root, out, rule_ids=["noise", "planted"], **options)
-    assert first["count"] == dict(runs=1, scored=3, distinct=3, unreadable=0)
-    summary = json.loads(
-        (tmp_path / "studies" / first["folder"].split("/")[-1] / "summary.json").read_text()
-    )
+    assert first["count"] == dict(runs=1, attempted=3, scored=3, distinct=3, unreadable=0)
+    summary_path = tmp_path / "studies" / first["folder"].split("/")[-1] / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    assert summary["count"] == first["count"]
     # Rules are kept in registry order, and the summary carries the whole identity.
     assert summary["options"]["rules"] == ["planted", "noise"]
     identity = studies._identity(
@@ -170,13 +180,13 @@ def test_a_run_is_stored_under_its_identity_and_every_combination_is_counted(
     assert {k: summary[k] for k in identity} == json.loads(json.dumps(identity))
     again = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise", "mom_60"], **options)
     assert again["study_id"] != first["study_id"]
-    assert again["count"] == dict(runs=2, scored=10, distinct=7, unreadable=0)
+    assert again["count"] == dict(runs=2, attempted=10, scored=10, distinct=7, unreadable=0)
     # An append cut short counts as a run of unknown combinations, and the next run
     # starts on its own line.
     ledger = tmp_path / "combinations.jsonl"
     ledger.write_text(ledger.read_text() + '{"at": "cut')
     third = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options)
-    assert third["count"] == dict(runs=4, scored=13, distinct=7, unreadable=1)
+    assert third["count"] == dict(runs=4, attempted=13, scored=13, distinct=7, unreadable=1)
     assert third["study_id"] == first["study_id"]
     assert json.loads(ledger.read_text().splitlines()[-1])["study_id"] == first["study_id"]
     assert studies.STUDY.get("combine") is None  # stored study identities are untouched
@@ -193,13 +203,187 @@ def test_the_plan_lists_the_search_without_reading_a_panel():
     ]
 
 
-def test_a_partial_panel_or_a_search_without_trades_is_refused(panels, monkeypatch):
+def test_a_partial_panel_or_a_search_without_trades_is_refused(panels, tmp_path, monkeypatch):
     _, built = panels
+    yrs = years_of(built)
     with pytest.raises(ValueError, match="does not cover the test years"):
         combine.combine(built, catalog=planted_catalog(), draws=100, first_test=2012)
+
+    # Partial endpoint years (Dec of first_test or Jan of last_test) must be refused.
+    for patch in (
+        dict(start=f"{yrs['first_test']}-12-01"),
+        dict(end=f"{yrs['last_test']}-01-31"),
+    ):
+        copy_dir = tmp_path / f"partial-{next(iter(patch))}"
+        shutil.copytree(built[0].folder, copy_dir)
+        manifest = json.loads((copy_dir / "manifest.json").read_text()) | patch
+        (copy_dir / "manifest.json").write_text(json.dumps(manifest))
+        with pytest.raises(ValueError, match="does not cover the test years"):
+            combine.combine(
+                [panel.Panel(copy_dir), built[1]], catalog=planted_catalog(), draws=100, **yrs
+            )
+
+    # Missing an interior year must also be refused even when manifest bounds span it.
+    gap_dir = tmp_path / "missing-interior"
+    shutil.copytree(built[0].folder, gap_dir)
+    dates = np.load(gap_dir / "base/date.npy").copy()
+    interior = yrs["first_test"] + 1
+    assert interior < yrs["last_test"]
+    dates[dates // 10000 == interior] = yrs["first_test"] * 10000 + 101
+    np.save(gap_dir / "base/date.npy", dates)
+    with pytest.raises(ValueError, match="does not cover the test years"):
+        combine.combine(
+            [panel.Panel(gap_dir), built[1]], catalog=planted_catalog(), draws=100, **yrs
+        )
+
     monkeypatch.setattr(registry, "sides", lambda rule, panel, rows: np.zeros(len(rows)))
     with pytest.raises(ValueError, match="Too little evidence"):
-        combine.combine(built, catalog=planted_catalog(), draws=100, **years_of(built))
+        combine.combine(built, catalog=planted_catalog(), draws=100, **yrs)
+
+
+def test_constant_return_or_single_date_combination_gets_no_score_and_never_sets_band(
+    panels, monkeypatch
+):
+    # Direct _scores check: one active date or constant per-trade mean across many dates.
+    counts = np.array([[5.0, 0, 0, 0], [1.0, 3.0, 2.0, 4.0]])
+    drawn = np.array([[0.5, 0, 0, 0], [0.1, 0.3, 0.2, 0.4]])
+    flipped = drawn.copy()
+    scores = combine._scores(drawn, flipped, counts, np.zeros((4, 1)))[:, 0]
+    assert np.isnan(scores).all()
+
+    # In a full combine run, a constant-return rule alongside an ordinary one must get
+    # t=None, cannot become a lead, and cannot inflate the noise-band threshold.
+    _, built = panels
+    yrs = years_of(built)
+    orig_sides = registry.sides
+    orig_bracket = studies._bracket
+    orig_cost = studies.cost_ticks
+
+    def fake_sides(rule, p, rows):
+        if rule["id"] == "planted":
+            # Trade only on the first row of each clearing date where we plant a constant net.
+            dates = np.asarray(p.base("date"))[rows]
+            first = np.r_[True, dates[1:] != dates[:-1]]
+            return np.where(first, 1.0, 0.0)
+        return orig_sides(rule, p, rows)
+
+    def fake_bracket(p, rows, direction, h, entry, stops):
+        gross = orig_bracket(p, rows, direction, h, entry, stops)[0].copy()
+        dates = np.asarray(p.base("date"))[rows]
+        first = np.r_[True, dates[1:] != dates[:-1]]
+        cost = orig_cost(p, "base")[rows] / (
+            np.asarray(p.feature("vol_ticks"), np.float64)[rows] * np.sqrt(h)
+        )
+        # Constant +0.1 net on both long and short for the planted rule's dates.
+        gross[first] = 0.1 + cost[first]
+        return (gross,)
+
+    monkeypatch.setattr(registry, "sides", fake_sides)
+    monkeypatch.setattr(studies, "_bracket", fake_bracket)
+    noise_only = combine.combine(
+        built,
+        rule_ids=["noise"],
+        catalog=planted_catalog(),
+        horizon=15,
+        draws=100,
+        **yrs,
+    )
+    with_const = combine.combine(
+        built,
+        rule_ids=["planted", "noise"],
+        catalog=planted_catalog(),
+        horizon=15,
+        draws=100,
+        **yrs,
+    )
+    by_name = {row["name"]: row for row in with_const["table"]}
+    assert by_name["one:planted"]["trades"] > 0
+    assert by_name["one:planted"]["t"] is None
+    assert by_name["all:planted+noise"]["t"] is None
+    assert "one:planted" not in with_const["leads"]
+    assert by_name["one:noise"]["t"] is not None
+    # Neither constant-return combination can set or inflate the noise-band threshold.
+    assert with_const["band"]["threshold"] == pytest.approx(noise_only["band"]["threshold"])
+
+
+def test_interrupted_republication_preserves_existing_summary_and_counts_attempted_vs_scored(
+    panels, tmp_path, monkeypatch
+):
+    root, built = panels
+    yrs = years_of(built)
+    out = tmp_path / "studies"
+    monkeypatch.setattr(registry, "RULES", planted_catalog())
+
+    # Make `noise` always abstain so only `one:planted` gets a finite score out of 3 attempted.
+    orig_sides = registry.sides
+
+    def quiet_noise(rule, p, rows):
+        if rule["id"] == "noise":
+            return np.zeros(len(rows))
+        return orig_sides(rule, p, rows)
+
+    monkeypatch.setattr(registry, "sides", quiet_noise)
+    options = dict(horizon=15, draws=100, **yrs)
+    first = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options)
+    assert first["count"] == dict(runs=1, attempted=3, scored=1, distinct=3, unreadable=0)
+    folder = tmp_path / "studies" / first["folder"].split("/")[-1]
+    summary_path = folder / "summary.json"
+    original_bytes = summary_path.read_bytes()
+    assert json.loads(original_bytes)["count"] == first["count"]
+
+    # Interrupt republication before atomic rename: original bytes must remain intact.
+    def boom(src, dst):
+        raise OSError("disk interrupted")
+
+    monkeypatch.setattr(os, "replace", boom)
+    with pytest.raises(OSError, match="disk interrupted"):
+        combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options)
+    assert summary_path.read_bytes() == original_bytes
+    assert not list(folder.glob(".partial-*.json"))
+
+    # Retry succeeds and publishes the updated cumulative counts.
+    monkeypatch.undo()
+    monkeypatch.setattr(registry, "RULES", planted_catalog())
+    monkeypatch.setattr(registry, "sides", quiet_noise)
+    retry = combine.run(["GC", "CL"], root, out, rule_ids=["planted", "noise"], **options)
+    assert retry["count"] == dict(runs=3, attempted=9, scored=3, distinct=3, unreadable=0)
+    assert json.loads(summary_path.read_text())["count"] == retry["count"]
+
+
+def test_sparse_combination_with_empty_product_or_year_emits_strict_json(panels, monkeypatch):
+    _, built = panels
+    yrs = years_of(built)
+    empty_year = yrs["first_test"] + 1
+    orig_sides = registry.sides
+
+    def sparse_planted(rule, p, rows):
+        if rule["id"] == "planted":
+            if p.product == "CL":
+                return np.zeros(len(rows))
+            values = orig_sides(rule, p, rows).copy()
+            years = np.asarray(p.base("date"))[rows] // 10000
+            values[years == empty_year] = 0.0
+            return values
+        return orig_sides(rule, p, rows)
+
+    monkeypatch.setattr(registry, "sides", sparse_planted)
+    found = combine.combine(
+        built,
+        rule_ids=["planted", "noise"],
+        catalog=planted_catalog(),
+        horizon=15,
+        draws=100,
+        **yrs,
+    )
+    # Strict JSON without `default=float` must accept the full summary.
+    encoded = json.dumps(found, allow_nan=False)
+    decoded = json.loads(encoded)
+    planted = next(d for d in decoded["detail"] if d["name"] == "one:planted")
+    assert planted["by_product"]["CL"] == dict(mean=None, se=None, rows=0, dates=0)
+    assert planted["by_year"][str(empty_year)] == dict(mean=None, se=None, rows=0, dates=0)
+    expected_years = [str(y) for y in range(yrs["first_test"], yrs["last_test"] + 1)]
+    assert list(planted["by_year"]) == expected_years
+    assert list(decoded["eligible"]["GC"]) == expected_years
 
 
 def test_combine_flags_never_start_another_study(monkeypatch):

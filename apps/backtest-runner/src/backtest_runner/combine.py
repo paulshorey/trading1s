@@ -30,7 +30,9 @@ ever tried can be set against any lead. These are exploration results without fi
 import fcntl
 import itertools
 import json
-from datetime import UTC, datetime
+import os
+import uuid
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -96,21 +98,47 @@ def combined(kind, columns):
     return np.where(unknown, np.nan, found)
 
 
+def _finite(value):
+    """A float for strict JSON, or None when missing or non-finite."""
+    return float(value) if value is not None and np.isfinite(value) else None
+
+
+def _clean_stat(found):
+    """Sanitize a `mean_by_date` dictionary so empty subgroups emit None rather than NaN."""
+    return dict(
+        mean=_finite(found["mean"]),
+        se=_finite(found["se"]),
+        rows=int(found["rows"]),
+        dates=int(found["dates"]),
+    )
+
+
 def _decisions(panels, chosen, options):
     """Eligible decision rows of every panel: each rule's side, both sides' net result
     and the date and product of each row."""
     h = options["horizon"]
+    first, last = options["first_test"], options["last_test"]
+    declared_years = list(range(first, last + 1))
     parts, excluded = [], {}
     for panel in panels:
+        start = date.fromisoformat(panel.manifest["start"])
+        end = date.fromisoformat(panel.manifest["end"])
+        # A bounded build would answer for fewer dates than the search declares.
+        if start > date(first, 1, 1) or end < date(last, 12, 31):
+            raise ValueError(
+                f"The {panel.product} panel ({start} to {end}) does not cover the test years"
+                f" {first} to {last}"
+            )
         rows = studies._rows(panel, options["every"])
         years = np.asarray(panel.base("date"))[rows] // 10000
-        # A bounded build would answer for fewer years than the search declares.
-        first, last = options["first_test"], options["last_test"]
-        if not len(years) or years.min() > first or years.max() < last:
+        present = set(np.unique(years).tolist())
+        missing_years = [y for y in declared_years if y not in present]
+        if missing_years:
             raise ValueError(
                 f"The {panel.product} panel does not cover the test years {first} to {last}"
+                f" (missing {missing_years})"
             )
-        rows = rows[(years >= options["first_test"]) & (years <= options["last_test"])]
+        rows = rows[(years >= first) & (years <= last)]
         sides = np.vstack([registry.sides(rule, panel, rows) for rule in chosen])
         net = []
         cost = studies.cost_ticks(panel, options["cost_model"])[rows] / (
@@ -159,6 +187,7 @@ def _scores(drawn, flipped, count, flip):
     flipped where `flip` is 1. Arrays are combinations by dates; `flip` is dates by draws
     (or one column for the result as drawn)."""
     trades = count.sum(axis=1)[:, None]
+    active_dates = (count > 0).sum(axis=1)[:, None]
     gap = flipped - drawn
     s = drawn.sum(axis=1)[:, None] + gap @ flip
     s2 = (drawn**2).sum(axis=1)[:, None] + (flipped**2 - drawn**2) @ flip
@@ -167,7 +196,11 @@ def _scores(drawn, flipped, count, flip):
     with np.errstate(invalid="ignore", divide="ignore"):
         mean = s / trades
         spread = s2 - 2 * mean * sn + mean**2 * n2
-        return np.where((trades > 0) & (spread > 0), s / np.sqrt(spread), np.nan)
+        # Dates with identical per-trade mean have zero true cluster variance; a tiny
+        # positive remainder from subtracting nearly equal sums is floating-point noise.
+        floor = np.maximum((1e-9 * np.abs(s)) ** 2, 1e-12 * (s2 + mean**2 * n2))
+        valid = (trades > 0) & (active_dates >= 2) & (spread > floor)
+        return np.where(valid, s / np.sqrt(spread), np.nan)
 
 
 def chosen_rules(rule_ids=None, catalog=None):
@@ -279,24 +312,33 @@ def combine(panels, rule_ids=None, catalog=None, **options):
         for k in order
     ]
 
+    declared_years = list(range(options["first_test"], options["last_test"] + 1))
+    day_years = day_of // 10000
+    products_in_parts = list(dict.fromkeys(product.tolist()))
+
     def detail(k):
         side = side_of(search[k][1], search[k][2])
         net = np.where(side > 0, long, np.where(side < 0, short, np.nan))
-        overall = stats.mean_by_date(net, day_of)
-        years = day_of // 10000
+        overall = _clean_stat(stats.mean_by_date(net, day_of))
+        measured = (
+            overall["dates"] >= 2
+            and overall["mean"] is not None
+            and overall["se"] is not None
+            and overall["se"] > 1e-9 * abs(overall["mean"])
+        )
         return dict(
             name=search[k][0],
             mean=overall["mean"],
             se=overall["se"],
-            screen=bool(overall["se"] > 0 and overall["mean"] > 2 * overall["se"]),
+            screen=bool(measured and overall["mean"] > 2 * overall["se"]),
             clears_band=bool(np.isfinite(score[k]) and score[k] > threshold),
             by_product={
-                p: stats.mean_by_date(np.where(product == p, net, np.nan), day_of)
-                for p in dict.fromkeys(product.tolist())
+                p: _clean_stat(stats.mean_by_date(np.where(product == p, net, np.nan), day_of))
+                for p in products_in_parts
             },
             by_year={
-                int(y): stats.mean_by_date(np.where(years == y, net, np.nan), day_of)
-                for y in np.unique(years)
+                y: _clean_stat(stats.mean_by_date(np.where(day_years == y, net, np.nan), day_of))
+                for y in declared_years
             },
         )
 
@@ -314,11 +356,8 @@ def combine(panels, rule_ids=None, catalog=None, **options):
         rules=[r["id"] for r in chosen],
         combinations=len(search),
         eligible={
-            p: {
-                int(y): int(((product == p) & (day_of // 10000 == y)).sum())
-                for y in np.unique(day_of // 10000)
-            }
-            for p in dict.fromkeys(product.tolist())
+            p: {y: int(((product == p) & (day_years == y)).sum()) for y in declared_years}
+            for p in products_in_parts
         },
         excluded=excluded,
         dates=len(dates),
@@ -335,6 +374,26 @@ def combine(panels, rule_ids=None, catalog=None, **options):
     )
 
 
+def _publish(identity, result, out):
+    """Publish a combine summary atomically through a sibling temporary file so an
+    interrupted retry never truncates a previously published summary."""
+    study_id = studies._study_id(identity)
+    folder = Path(out) / f"{identity['study']}-{study_id[:12]}"
+    folder.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(identity | result, indent=1, allow_nan=False)
+    staging = folder / f".partial-{uuid.uuid4().hex[:12]}.json"
+    try:
+        with open(staging, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(staging, folder / "summary.json")
+    except BaseException:
+        staging.unlink(missing_ok=True)
+        raise
+    return dict(study=identity["study"], folder=str(folder), study_id=study_id)
+
+
 def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **options):
     """Run and store the study on the latest development panels, and count its
     combinations in `combinations.jsonl` beside the studies."""
@@ -344,6 +403,8 @@ def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **op
     named = dict(options, rules=rules) if rule_ids is not None else options
     identity = studies._identity("combine", panels, named, also=(registry.__file__, __file__))
     result = combine(panels, rule_ids=rule_ids, **options)
+    attempted = [row["name"] for row in result["table"]]
+    scored = [row["name"] for row in result["table"] if row["t"] is not None]
     # Counted before it is published: a run that stops between the two is an attempt on
     # record without a summary, never a summary without its attempt.
     count = count_run(
@@ -352,18 +413,19 @@ def run(products, root=research.PANELS, out=studies.STUDIES, rule_ids=None, **op
             at=datetime.now(UTC).isoformat(timespec="seconds"),
             study_id=studies._study_id(identity),
             products=list(products),
-            names=[row["name"] for row in result["table"]],
+            names=attempted,
+            scored=scored,
         ),
     )
-    kept = studies._keep(identity, result, out)
+    kept = _publish(identity, result | dict(count=count), out)
     return kept | dict(count=count, leads=result["leads"])
 
 
 def count_run(path, record):
     """Append one run's combinations and return the running counts: runs, combinations
-    scored in all runs, distinct combinations ever tried, and lines that could not be
-    read. A line cut short by an interrupted append still counts as a run, whose
-    combinations are unknown."""
+    attempted in all runs, combinations with a finite score, distinct combinations ever
+    tried, and lines that could not be read. A line cut short by an interrupted append
+    still counts as a run, whose combinations are unknown."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "a+") as handle:
@@ -381,14 +443,15 @@ def count_run(path, record):
                     unreadable += 1
             # Start on a new line after a line an interrupted append left unfinished.
             lead = "\n" if text and not text.endswith("\n") else ""
-            handle.write(lead + json.dumps(record, separators=(",", ":")) + "\n")
+            handle.write(lead + json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
             handle.flush()
         finally:
             fcntl.flock(handle, fcntl.LOCK_UN)
     every = [*earlier, record]
     return dict(
         runs=len(every) + unreadable,
-        scored=sum(len(r["names"]) for r in every),
+        attempted=sum(len(r["names"]) for r in every),
+        scored=sum(len(r.get("scored", r["names"])) for r in every),
         distinct=len({name for r in every for name in r["names"]}),
         unreadable=unreadable,
     )

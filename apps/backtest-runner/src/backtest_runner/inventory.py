@@ -13,9 +13,9 @@ from strategy_core.delivery_features import CLOCKS, FEATURES
 from strategy_core.native_windows import FRAMES
 
 from . import panel as research
+from . import rules as registry
 from .panel_chart import family, label_unit, reviewable
 from .panel_chart import products as published
-from .rules import RULES, check
 
 ENGINE = {
     "rsi": ("input", "Same-phase Wilder RSI"),
@@ -174,6 +174,6 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
         },
         frames=frames,
         engine=engine,
-        rules=list(check(RULES)),
+        rules=list(registry.check(registry.RULES)),
         models=list(MODELS),
     )

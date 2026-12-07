@@ -17,11 +17,13 @@ from pathlib import Path
 
 import pytest
 from backtest_runner import bar_cli
+from backtest_runner import rules as registry
 from backtest_runner.panel_chart import PanelCharts
 from test_panel_find import outcome_panel
 
 WEB = Path(__file__).resolve().parents[2] / "research-web"
 SCRIPT = WEB / "tests" / "panel-find.mjs"
+INVENTORY_SCRIPT = WEB / "tests" / "inventory-rules.mjs"
 
 
 def _free_port():
@@ -91,3 +93,60 @@ def test_find_where_in_the_browser(tmp_path, monkeypatch):
         ("mom_60 < 0", "play"),
         ("mom_60 < 0", "check"),
     ]
+
+
+@pytest.mark.slow
+def test_inventory_shows_closed_side_rule_results_in_the_browser(tmp_path, monkeypatch):
+    node, pnpm = shutil.which("node"), shutil.which("pnpm")
+    if not node or not pnpm or not (WEB / "node_modules" / "playwright-core").exists():
+        pytest.skip("Node, pnpm or the research-web dependencies are not installed")
+    outcome_panel(tmp_path / "panel")
+    closed = [
+        (
+            r
+            | dict(
+                switch="off",
+                state="failed",
+                results=[["60 minutes", 42, "mean -0.01 (se 0.02)"]],
+            )
+            if r["id"] == "pivot_60"
+            else r
+        )
+        for r in registry.RULES
+    ]
+    monkeypatch.setattr(registry, "RULES", tuple(closed))
+    from backtest_runner import inventory as inv
+
+    real_inventory = inv.inventory
+    monkeypatch.setattr(
+        inv, "inventory", lambda: real_inventory(tmp_path / "panel", out=tmp_path / "studies")
+    )
+    api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    port = _free_port()
+    env = os.environ | {"RESEARCH_WEB_PORT": str(port), "RESEARCH_API_PORT": str(api.server_port)}
+    page = subprocess.Popen(
+        [pnpm, "exec", "vite", "--host", "127.0.0.1"],
+        cwd=WEB,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        _wait(port, page)
+        run = subprocess.run(
+            [node, str(INVENTORY_SCRIPT), f"http://127.0.0.1:{port}"],
+            cwd=WEB,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        os.killpg(page.pid, signal.SIGTERM)
+        page.wait(timeout=20)
+        api.shutdown()
+        api.server_close()
+    if run.returncode == 77:
+        pytest.skip(run.stderr.strip())
+    assert run.returncode == 0, run.stdout + run.stderr

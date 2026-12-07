@@ -392,38 +392,58 @@ function App() {
               state changes only when a run's outcome is recorded in{" "}
               <code>rules.py</code>.
             </p>
-            <table className="results sides">
-              <thead>
-                <tr>
-                  <th>Switch</th>
-                  <th>State</th>
-                  <th>Rule</th>
-                  <th>Inputs</th>
-                  <th>Side</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.rules
-                  .filter((rule) => rule.inputs)
-                  .map((rule) => (
-                    <tr key={rule.id}>
-                      <td>{rule.switch}</td>
-                      <td>
-                        {rule.state === "candidate"
-                          ? "No result yet"
-                          : (STATES[rule.state] ?? rule.state)}
-                      </td>
-                      <th>
-                        {rule.name} <code>{rule.id}</code>
-                      </th>
-                      <td>
-                        <code>{rule.inputs?.join(", ")}</code>
-                      </td>
-                      <td>{rule.definition}</td>
-                    </tr>
-                  ))}
-              </tbody>
-            </table>
+            <div className="wrap">
+              <table className="sides">
+                <thead>
+                  <tr>
+                    <th>Switch</th>
+                    <th>State</th>
+                    <th>Rule</th>
+                    <th>Inputs</th>
+                    <th>Side</th>
+                    <th>Results</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rules
+                    .filter((rule) => rule.inputs)
+                    .map((rule) => (
+                      <tr key={rule.id}>
+                        <td>{rule.switch}</td>
+                        <td>
+                          {rule.state === "candidate"
+                            ? "No result yet"
+                            : (STATES[rule.state] ?? rule.state)}
+                        </td>
+                        <th>
+                          {rule.name} <code>{rule.id}</code>
+                        </th>
+                        <td>
+                          <code>{rule.inputs?.join(", ")}</code>
+                        </td>
+                        <td>{rule.definition}</td>
+                        <td>
+                          {rule.results.length ? (
+                            <ul className="side-results">
+                              {rule.results.map(([variant, count, result]) => (
+                                <li key={variant}>
+                                  <strong>{variant}</strong>
+                                  {count !== null
+                                    ? ` (${count.toLocaleString()})`
+                                    : ""}
+                                  : {result}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <span className="none">·</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
           </section>
 
           <section id="models">

@@ -82,7 +82,7 @@ A rule's side at a decision is +1, −1, 0, or missing when an input is unknown.
 - entered at the next minute's open;
 - less the round-trip base cost in the same units.
 
-Each row's bracket is computed once for a long and once for a short. Every combination is then scored on the same eligible rows: those where every rule of the search is defined and both brackets have an outcome. Rules need no training, so the years before 2015 are not read. A product with no eligible row is reported under `excluded` with the rules it lacks, and `eligible` gives each product's rows by year. A panel that does not reach both the first and the last test year, such as a bounded build, is refused rather than scored for fewer years than declared.
+Each row's bracket is computed once for a long and once for a short. Every combination is then scored on the same eligible rows: those where every rule of the search is defined and both brackets have an outcome. Rules need no training, so the years before 2015 are not read. A product with no eligible row is reported under `excluded` with the rules it lacks, and `eligible` gives each product's rows for every declared test year (0 when empty). A panel whose manifest bounds do not span the full first through last test year, or that is missing any declared test year, is refused rather than scored for fewer dates than declared.
 
 **Score.** The t statistic of a combination's mean net result per trade, with whole clearing dates as clusters, because decisions on one date overlap.
 
@@ -90,13 +90,13 @@ Each row's bracket is computed once for a long and once for a short. Every combi
 
 **Too little evidence.** A run in which no combination has a score, or in which any repetition has none, stops with an error and stores nothing. It never records a negative screen or changes a rule's state.
 
-**Lead.** A combination whose score clears the threshold *and* whose mean net result is more than two date-resampled standard errors above zero. A lead is not a result. It needs:
+**Lead.** A combination whose score clears the threshold *and* whose mean net result is more than two date-resampled standard errors above zero (with at least two trading dates and measurable date-to-date variance). In a `combine` summary, `leads` means only "cleared this exploration run's screen and noise band": any prior robustness verdict still governs promotion, and rerunning the search with the same ingredients enabled does not suppress a previously failed generated combination. A lead is not a result. It needs:
 
 1. a robustness check declared before its runs are read, like the [NQ rule's](research-loop.md#robustness-check-of-the-nq-rule);
 2. the model filter as its own declared run;
 3. then the freeze and certification of [plan item 7](plan.md).
 
-**Counting.** Every run appends its combination names to `data/research/combinations.jsonl` before its summary is published, so an interrupted run is an attempt on record, never a result without its attempt. It reports `runs`, `scored` (combinations scored in all runs), `distinct` (different combinations ever tried) and `unreadable` (lines cut short by an interrupted append, each counted as a run of unknown combinations). Set any lead against those counts: the band covers one run's search, not every search made by hand afterwards.
+**Counting.** Every run appends its attempted and finitely scored combination names to `data/research/combinations.jsonl` before its summary is published atomically, so an interrupted run is an attempt on record, never a result without its attempt, and an interrupted retry never truncates an existing summary. Both the ledger return and the stored summary's `count` field report `runs`, `attempted` (combinations tried across all runs, including unscored combinations that never traded), `scored` (combinations with a finite score across all runs), `distinct` (different combinations ever tried) and `unreadable` (lines cut short by an interrupted append, each counted as a run of unknown combinations). Set any lead against those counts: the band covers one run's search, not every search made by hand afterwards.
 
 **Not built.** The inventory page lists the rules and their switches but does not yet show a run's counts or band; read them from the summary. The model filter on combinations is not built either. Reusing `bracket_model` would mean generalizing its fixed trend side inside `studies.py`, and that file is part of every stored study's identity. That change is a deliberate decision for the PR that makes it. It would also run one walk-forward model per combination, which is slow at 696 combinations.
 
@@ -119,8 +119,9 @@ Its summary is `data/research/studies/combine-<id>/summary.json`:
 
 - `table` holds every combination, best score first, with trades, mean net result and score.
 - `band` holds the threshold and the best-score quantiles.
-- `detail` holds, for the best ten and for every combination that clears the band, the mean with its standard error by product and by year, and whether it passed its own screen.
+- `detail` holds, for the best ten and for every combination that clears the band, the mean with its standard error by product and by every declared test year (`null` when a subgroup has no trades), and whether it passed its own screen.
 - `leads` holds the combinations that cleared both.
+- `count` holds the cumulative ledger counts at the time the summary was published.
 
 The trend rule is `all:mom_60+mom_240` in the table. Its row is comparable with the `bracket` study's rule result at the same horizon and entry with level stops, but not equal to it, because the search scores only rows where every one of its rules is defined.
 
