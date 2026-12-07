@@ -7,7 +7,6 @@ They use no fills and are not evidence of an executable edge.
 
 import hashlib
 import json
-import os
 import shutil
 from contextlib import suppress
 from datetime import date
@@ -1054,16 +1053,7 @@ def _keep(identity, result, out=STUDIES, trace=None):
             study_traces.archive_bytes(out, old_bytes)
         summary_sha256 = study_traces.archive_bytes(out, payload)
         if trace is not None:
-            final_dir, staged_manifest, _manifest = study_traces.stage_trace(
-                folder, study_id, summary_sha256, trace
-            )
-            try:
-                os.replace(staged_manifest, folder / study_traces.TRACE_MANIFEST)
-                study_traces._fsync_dir(folder)
-            except BaseException:
-                staged_manifest.unlink(missing_ok=True)
-                shutil.rmtree(final_dir, ignore_errors=True)
-                raise
+            study_traces._commit_trace_unlocked(folder, study_id, summary_sha256, trace)
         study_traces._write_atomic(summary_path, payload)
         if trace is None:
             (folder / study_traces.TRACE_MANIFEST).unlink(missing_ok=True)

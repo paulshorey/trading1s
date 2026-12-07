@@ -40,6 +40,26 @@ EVIDENCE_DIR = "evidence"
 DEFAULT_DECISION_LIMIT = 1500
 DECISION_LIMIT = 2000
 SERIES_CAP = 2000
+BRACKET_REQUIRED_ARRAYS = (
+    "row",
+    "entry_row",
+    "exit_row",
+    "side",
+    "take",
+    "ledger",
+    "hit",
+    "forecast",
+    "chance",
+    "cost",
+    "gross",
+    "net",
+    "usd",
+    "entry_price",
+    "stop_price",
+    "target_price",
+    "exit_price",
+)
+VOLATILITY_REQUIRED_ARRAYS = ("row", "forecast", "clock", "actual")
 _TRACE_CACHE_MAX = 16
 _TRACE_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _TRACE_CACHE_LOCK = threading.Lock()
@@ -78,9 +98,28 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
+def _ensure_dir_durable(path: Path) -> None:
+    """Create `path` if absent and flush every newly created directory and its parent."""
+    path = Path(path)
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    if not missing:
+        return
+    path.mkdir(parents=True, exist_ok=True)
+    for created in reversed(missing):
+        _fsync_dir(created)
+        if created.parent != created:
+            _fsync_dir(created.parent)
+
+
 def _write_atomic(path: Path, payload: bytes) -> None:
     """Write `payload` to `path` via a sibling temporary file, fsync, and atomic replace."""
-    path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_dir_durable(path.parent)
     staging = path.parent / f".partial-{uuid.uuid4().hex[:12]}.tmp"
     try:
         with open(staging, "wb") as handle:
@@ -98,7 +137,7 @@ def _write_atomic(path: Path, payload: bytes) -> None:
 def publish_lock(folder: Path):
     """Serialize summary and trace publications targeting the same study folder."""
     folder = Path(folder)
-    folder.mkdir(parents=True, exist_ok=True)
+    _ensure_dir_durable(folder)
     with open(folder / ".publish.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -110,11 +149,16 @@ def publish_lock(folder: Path):
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
-    Returns the lowercase hex SHA-256 digest of `payload`.
+    Returns the lowercase hex SHA-256 digest of `payload`. Even when the target already
+    exists with matching bytes, its parent directory is synced so a retry after an
+    earlier directory-sync failure finishes durability before reporting success.
     """
+    out = Path(out)
     digest = hashlib.sha256(payload).hexdigest()
-    target = Path(out) / EVIDENCE_DIR / f"{digest}.json"
-    if target.exists() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+    target = out / EVIDENCE_DIR / f"{digest}.json"
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+        _fsync_dir(target.parent)
+        _fsync_dir(out)
         return digest
     _write_atomic(target, payload)
     return digest
@@ -167,20 +211,29 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
     return final_dir, staged_manifest, manifest
 
 
+def _commit_trace_unlocked(folder: Path, study_id: str, summary_sha256: str, trace: dict) -> dict:
+    """Stage an immutable generation and atomically advance `trace.json` under the caller's
+    publish lock. Cleans up `final_dir` ONLY if replacing `trace.json` fails; once the
+    pointer rename succeeds, `final_dir` is retained even if the following `_fsync_dir`
+    raises so the published pointer never dangles."""
+    final_dir, staged_manifest, manifest = stage_trace(folder, study_id, summary_sha256, trace)
+    try:
+        os.replace(staged_manifest, folder / TRACE_MANIFEST)
+    except BaseException:
+        staged_manifest.unlink(missing_ok=True)
+        shutil.rmtree(final_dir, ignore_errors=True)
+        raise
+    _fsync_dir(folder)
+    return manifest
+
+
 def write_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict) -> dict:
     """Publish a versioned trace atomically beside `folder / 'summary.json'` under the
     folder's publish lock. Published generations are retained so concurrent readers stay
     valid; only hidden abandoned staging directories are cleared."""
     folder = Path(folder)
     with publish_lock(folder):
-        final_dir, staged_manifest, manifest = stage_trace(folder, study_id, summary_sha256, trace)
-        try:
-            os.replace(staged_manifest, folder / TRACE_MANIFEST)
-            _fsync_dir(folder)
-        except BaseException:
-            staged_manifest.unlink(missing_ok=True)
-            shutil.rmtree(final_dir, ignore_errors=True)
-            raise
+        manifest = _commit_trace_unlocked(folder, study_id, summary_sha256, trace)
         for stale in folder.glob(".trace-v*"):
             if stale.is_dir():
                 with suppress(OSError):
@@ -207,14 +260,29 @@ def _safe_folder(studies_root: Path, run_id: str) -> Path:
 
 def _folds_in_development(summary: dict) -> bool:
     """Refuse any summary whose folds fall outside the development period."""
+    folds = summary.get("folds", [])
+    if not isinstance(folds, list):
+        return False
     min_year = periods.DEVELOPMENT[0].year
     max_year = periods.DEVELOPMENT[1].year
-    return all(min_year <= int(f.get("test_year", 0)) <= max_year for f in summary.get("folds", []))
+    for fold in folds:
+        if not isinstance(fold, dict):
+            return False
+        try:
+            year = int(fold.get("test_year", 0))
+        except (TypeError, ValueError):
+            return False
+        if not (min_year <= year <= max_year):
+            return False
+    return True
 
 
 def _test_years(summary: dict) -> tuple[int, ...]:
+    folds = summary.get("folds", [])
+    if not isinstance(folds, list):
+        return ()
     return tuple(
-        sorted({int(f["test_year"]) for f in summary.get("folds", []) if "test_year" in f})
+        sorted({int(f["test_year"]) for f in folds if isinstance(f, dict) and "test_year" in f})
     )
 
 
@@ -258,15 +326,25 @@ def _load_manifest_raw(folder: Path):
         manifest = json.loads(trace_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    if not isinstance(manifest, dict):
+        return None
     if manifest.get("trace_version") != TRACE_VERSION:
         return None
+    if not isinstance(manifest.get("products"), dict):
+        return None
+    if not isinstance(manifest.get("options", {}), dict):
+        return None
     summary_sha256 = manifest.get("summary_sha256", "")
+    if not isinstance(summary_sha256, str):
+        return None
     raw_summary = _summary_for_digest(folder, summary_sha256)
     if raw_summary is None:
         return None
     try:
         summary = json.loads(raw_summary)
     except json.JSONDecodeError:
+        return None
+    if not isinstance(summary, dict):
         return None
     if manifest.get("study") not in ("bracket", "volatility"):
         return None
@@ -282,7 +360,7 @@ def _load_manifest_raw(folder: Path):
     if not _folds_in_development(summary):
         return None
     gen = manifest.get("generation", "")
-    if not gen or "/" in gen or "\\" in gen or gen.startswith("."):
+    if not isinstance(gen, str) or not gen or "/" in gen or "\\" in gen or gen.startswith("."):
         return None
     if not (folder / gen).is_dir():
         return None
@@ -350,6 +428,9 @@ def archive_existing_summaries(studies_root: Path) -> dict:
             else:
                 archive_bytes(root, raw)
                 archived += 1
+    if ev_dir.is_dir():
+        _fsync_dir(ev_dir)
+        _fsync_dir(root)
     return dict(archived=archived, existing=existing, total=archived + existing)
 
 
@@ -414,39 +495,39 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
         for entry in sorted(root.iterdir()):
             if not entry.is_dir() or entry.name.startswith(".") or entry.name == EVIDENCE_DIR:
                 continue
-            loaded = load_manifest(entry)
-            if loaded is None:
-                continue
-            summary, manifest, summary_sha256 = loaded
-            if not _panel_matches(summary, panel):
-                continue
-            meta = manifest.get("products", {}).get(product)
-            if not meta:
-                continue
             try:
+                loaded = load_manifest(entry)
+                if loaded is None:
+                    continue
+                summary, manifest, summary_sha256 = loaded
+                if not _panel_matches(summary, panel):
+                    continue
+                meta = manifest.get("products", {}).get(product)
+                if not isinstance(meta, dict):
+                    continue
                 _load_prepared_trace(
                     entry, manifest, summary, summary_sha256, product, panel, rev, entry.name
                 )
-            except (OSError, ValueError, KeyError, FileNotFoundError):
-                continue
-            study = manifest["study"]
-            folds = summary.get("folds", [])
-            test_years = [int(f["test_year"]) for f in folds if "test_year" in f]
-            items.append(
-                dict(
-                    id=entry.name,
-                    study=study,
-                    study_id=manifest["study_id"],
-                    summary_sha256=summary_sha256,
-                    trace_version=manifest["trace_version"],
-                    created_at=manifest.get("created_at", ""),
-                    products=[p[0] for p in summary.get("panels", [])],
-                    options=_finite(manifest.get("options", {})),
-                    test_years=test_years,
-                    rows=int(meta.get("rows", 0)),
-                    headline=_headline(study, summary, product),
+                study = manifest["study"]
+                folds = summary.get("folds", [])
+                test_years = [int(f["test_year"]) for f in folds if "test_year" in f]
+                items.append(
+                    dict(
+                        id=entry.name,
+                        study=study,
+                        study_id=manifest["study_id"],
+                        summary_sha256=summary_sha256,
+                        trace_version=manifest["trace_version"],
+                        created_at=manifest.get("created_at", ""),
+                        products=[p[0] for p in summary.get("panels", [])],
+                        options=_finite(manifest.get("options", {})),
+                        test_years=test_years,
+                        rows=int(meta.get("rows", 0)),
+                        headline=_headline(study, summary, product),
+                    )
                 )
-            )
+            except (OSError, ValueError, KeyError, TypeError, FileNotFoundError):
+                continue
     items.sort(key=lambda item: (item["created_at"], item["id"]), reverse=True)
     return dict(product=product, panel=panel_id, revision=rev, studies=items)
 
@@ -518,6 +599,23 @@ def _load_prepared_trace(
     dates = np.asarray(panel.base("date"), dtype=np.int64)
     n_rows = len(end_ns)
     study = manifest["study"]
+    required = BRACKET_REQUIRED_ARRAYS if study == "bracket" else VOLATILITY_REQUIRED_ARRAYS
+    missing = [name for name in required if name not in arrays]
+    if missing:
+        raise ValueError(f"Trace {run_id!r} is missing required arrays: {', '.join(missing)}")
+    checked = list(required)
+    if study == "bracket" and "exit_at_open" in arrays:
+        checked.append("exit_at_open")
+    n_decisions = len(arrays["row"]) if np.asarray(arrays["row"]).ndim == 1 else -1
+    if n_decisions < 0:
+        raise ValueError(f"Trace {run_id!r} has non-1D row array")
+    for name in checked:
+        arr = np.asarray(arrays[name])
+        if arr.ndim != 1 or len(arr) != n_decisions:
+            raise ValueError(
+                f"Trace {run_id!r} array {name!r} has invalid shape {arr.shape} "
+                f"(expected ({n_decisions},))"
+            )
 
     def ts_of(rows: np.ndarray, at_open: bool = False) -> np.ndarray:
         if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= n_rows):

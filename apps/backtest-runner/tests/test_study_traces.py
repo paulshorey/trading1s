@@ -75,18 +75,46 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert not (tmp_path / study_traces.EVIDENCE_DIR).exists()
 
     # 1b. Run the idempotent copy-only archival pass (via the CLI entry point and Python
-    #     helper) on the legacy store: all 64 runs plus the verdict are archived under
-    #     `evidence/` without altering the verdict, and a second pass is a complete no-op.
+    #     helper) on the legacy store: if syncing `evidence/` fails on the first attempt,
+    #     an idempotent retry still completes directory syncs on both `evidence/` and the
+    #     studies root before reporting success, without altering the verdict.
     import sys
 
+    ev_dir = tmp_path / study_traces.EVIDENCE_DIR
+    real_fsync_dir = study_traces._fsync_dir
+    sync_failed_once = False
+
+    def fail_evidence_dir_sync_once(path):
+        nonlocal sync_failed_once
+        if Path(path) == ev_dir and not sync_failed_once:
+            sync_failed_once = True
+            raise OSError("simulated evidence dir sync failure")
+        return real_fsync_dir(path)
+
+    with monkeypatch.context() as sync_cut:
+        sync_cut.setattr(study_traces, "_fsync_dir", fail_evidence_dir_sync_once)
+        with pytest.raises(OSError, match="simulated evidence dir sync failure"):
+            studies.archive_evidence(tmp_path)
+
+    synced_dirs: list[Path] = []
+
+    def record_fsync_dir(path):
+        synced_dirs.append(Path(path))
+        return real_fsync_dir(path)
+
     with monkeypatch.context() as cli_ctx:
+        cli_ctx.setattr(study_traces, "_fsync_dir", record_fsync_dir)
         cli_ctx.setattr(sys, "argv", ["research", "archive-evidence", "--out", str(tmp_path)])
         bar_cli.main()
     assert verdict_path.read_bytes() == verdict_bytes
-    ev_after_cli = tmp_path / study_traces.EVIDENCE_DIR
-    assert len(list(ev_after_cli.glob("*.json"))) == 65
-    pass2 = studies.archive_evidence(tmp_path)
+    assert len(list(ev_dir.glob("*.json"))) == 65
+    assert ev_dir in synced_dirs and tmp_path in synced_dirs
+    synced_dirs.clear()
+    with monkeypatch.context() as pass2_ctx:
+        pass2_ctx.setattr(study_traces, "_fsync_dir", record_fsync_dir)
+        pass2 = studies.archive_evidence(tmp_path)
     assert pass2 == dict(archived=0, existing=65, total=65)
+    assert ev_dir in synced_dirs and tmp_path in synced_dirs
 
     # 2. Rewrite one of the 64 summaries in place under the same study ID with a trace,
     #    interrupting trace publication before `trace.json` is atomically replaced.
@@ -205,6 +233,42 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
         is True
     )
     assert robustness.check(six, out=tmp_path)["evidence"][0]["sha256"] == third_sha
+
+    # 3d. If `_fsync_dir(target_folder)` fails AFTER `os.replace(staged_manifest, trace.json)`
+    #     succeeds, the newly published generation directory must NOT be deleted (otherwise
+    #     the live `trace.json` would dangle); readers must keep resolving the new commit
+    #     and a retry must succeed cleanly.
+    fourth_result = rewritten_result | dict(fourth_commit=True)
+    fourth_payload = json.dumps(identity | fourth_result, indent=1, default=float).encode("utf-8")
+    fourth_sha = hashlib.sha256(fourth_payload).hexdigest()
+
+    def fail_post_rename_sync(path):
+        if Path(path) == target_folder:
+            manifest_path = target_folder / study_traces.TRACE_MANIFEST
+            if (
+                manifest_path.is_file()
+                and json.loads(manifest_path.read_text()).get("summary_sha256") == fourth_sha
+            ):
+                raise OSError("dir sync failed after trace.json rename")
+        return real_fsync_dir(path)
+
+    with monkeypatch.context() as sync_cut:
+        sync_cut.setattr(study_traces, "_fsync_dir", fail_post_rename_sync)
+        with pytest.raises(OSError, match=r"dir sync failed after trace\.json rename"):
+            studies._keep(identity, fourth_result, tmp_path, trace=fake_trace)
+    after_sync_fail = study_traces.load_manifest(target_folder)
+    assert after_sync_fail is not None and after_sync_fail[2] == fourth_sha
+    assert (target_folder / after_sync_fail[1]["generation"]).is_dir()
+    assert (
+        studies.stored("bracket", [by_name[n] for n in names], tmp_path, **options).get(
+            "fourth_commit"
+        )
+        is True
+    )
+    assert robustness.check(six, out=tmp_path)["evidence"][0]["sha256"] == fourth_sha
+    studies._keep(identity, fourth_result, tmp_path, trace=fake_trace)
+    assert hashlib.sha256((target_folder / "summary.json").read_bytes()).hexdigest() == fourth_sha
+    assert study_traces.load_manifest(target_folder)[2] == fourth_sha
 
     # 4. Read all 64 original summaries against their recorded digests with the failed
     #    verdict unchanged, and verify every single original digest exists directly under
@@ -721,3 +785,77 @@ def test_combine_publish_archives_legacy_overwritten_and_new_summaries(dev_panel
     ev = out / study_traces.EVIDENCE_DIR
     assert json.loads((ev / f"{sha_first}.json").read_bytes())["run"] == 1
     assert json.loads((ev / f"{sha_second}.json").read_bytes())["run"] == 2
+
+
+def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_healthy_sibling(
+    dev_panels, tmp_path
+):
+    root, built = dev_panels
+    gc = built[0]
+    out = tmp_path / "studies"
+    dates = np.asarray(gc.base("date"), dtype=np.int64)
+    in_2015 = int(np.flatnonzero(dates // 10000 == 2015)[0])
+    ends_ns = np.asarray(gc.base("end_ns"), dtype=np.int64)
+    t0, t1 = int(ends_ns[0] // panel.NS), int(ends_ns[-1] // panel.NS)
+
+    # 1. One healthy traced volatility run.
+    healthy_kept = studies.run(
+        "volatility",
+        ["GC"],
+        root=root,
+        out=out,
+        horizon=15,
+        every=15,
+        first_test=2015,
+    )
+    healthy_id = Path(healthy_kept["folder"]).name
+
+    # 2. A malformed folder whose `trace.json` contains a JSON list `[]`.
+    list_folder = out / "volatility-000000000000"
+    list_folder.mkdir(parents=True, exist_ok=True)
+    (list_folder / study_traces.TRACE_MANIFEST).write_text("[]", encoding="utf-8")
+
+    # 3. A digest-valid volatility trace whose `.npz` holds only an in-fold `row` array.
+    incomplete_id = studies._identity("volatility", [gc], dict(horizon=15, seed=202))
+    incomplete_kept = studies._keep(
+        incomplete_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={"GC": dict(row=np.array([in_2015], dtype=np.int32))},
+        ),
+    )
+    incomplete_run = Path(incomplete_kept["folder"]).name
+
+    # 4. A digest-valid bracket trace with a non-1D array shape.
+    bad_shape_id = studies._identity("bracket", [gc], dict(horizon=15, seed=203))
+    bad_shape_arrays = {
+        name: np.array([in_2015], dtype=np.int32)
+        if name in ("row", "entry_row", "exit_row")
+        else np.array([1], dtype=np.float32)
+        for name in study_traces.BRACKET_REQUIRED_ARRAYS
+    }
+    bad_shape_arrays["forecast"] = np.array([[0.2]], dtype=np.float32)
+    bad_shape_kept = studies._keep(
+        bad_shape_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(study="bracket", options=dict(horizon=15), products={"GC": bad_shape_arrays}),
+    )
+    bad_shape_run = Path(bad_shape_kept["folder"]).name
+
+    charts = PanelCharts(root)
+    listed = study_traces.list_studies(charts, "GC", out)
+    assert [s["id"] for s in listed["studies"]] == [healthy_id]
+    # Healthy sibling remains selectable and servable.
+    served = study_traces.load_trace(charts, "GC", healthy_id, t0, t1, out)
+    assert served["study"] == "volatility" and len(served["series"]["t"]) > 0
+    # Each malformed run is rejected cleanly on direct trace load.
+    with pytest.raises(FileNotFoundError):
+        study_traces.load_trace(charts, "GC", list_folder.name, t0, t1, out)
+    with pytest.raises(ValueError, match="missing required arrays"):
+        study_traces.load_trace(charts, "GC", incomplete_run, t0, t1, out)
+    with pytest.raises(ValueError, match="invalid shape"):
+        study_traces.load_trace(charts, "GC", bad_shape_run, t0, t1, out)
