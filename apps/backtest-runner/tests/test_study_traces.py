@@ -200,10 +200,10 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     third_result = rewritten_result | dict(third_commit=True)
     orig_write_atomic = study_traces._write_atomic
 
-    def crash_on_summary_compat(path, payload):
+    def crash_on_summary_compat(path, payload, **kwargs):
         if Path(path) == target_folder / "summary.json":
             raise OSError("writer exited after trace.json commit")
-        return orig_write_atomic(path, payload)
+        return orig_write_atomic(path, payload, **kwargs)
 
     with monkeypatch.context() as cut:
         cut.setattr(study_traces, "_write_atomic", crash_on_summary_compat)
@@ -386,8 +386,9 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert fresh_out.resolve() in fresh_synced
     assert (fresh_out / study_traces.EVIDENCE_DIR).resolve() in fresh_synced
 
-    # 7b. EACCES on a writable intermediate ancestor must propagate (not succeed silently),
-    #     while EACCES on a non-writable system ancestor is skipped while continuing upward.
+    # 7b. EACCES inside `required_root` (even if non-writable) or on any writable ancestor
+    #     must propagate; EACCES on a non-writable ancestor strictly above `required_root`
+    #     is skipped while continuing upward.
     import errno as _errno
 
     def eacces_on_fresh_parent(path):
@@ -395,18 +396,28 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
             raise PermissionError(_errno.EACCES, "denied", str(path))
         return real_fsync_dir(path)
 
-    with monkeypatch.context() as cut:
-        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_parent)
-        with pytest.raises(PermissionError):
-            study_traces._fsync_ancestors(fresh_out)
-
-    skipped_walk: list[Path] = []
     real_access = os.access
 
     def non_writable_parent(path, mode):
         if Path(path) == fresh_parent.resolve() and mode == os.W_OK:
             return False
         return real_access(path, mode)
+
+    # Writable intermediate ancestor -> propagates.
+    with monkeypatch.context() as cut:
+        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_parent)
+        with pytest.raises(PermissionError):
+            study_traces._fsync_ancestors(fresh_out, required_root=fresh_out)
+
+    # Non-writable directory AT OR BELOW `required_root` -> still propagates!
+    with monkeypatch.context() as cut:
+        cut.setattr(os, "access", non_writable_parent)
+        cut.setattr(study_traces, "_fsync_dir", eacces_on_fresh_parent)
+        with pytest.raises(PermissionError):
+            study_traces._fsync_ancestors(fresh_out, required_root=fresh_parent)
+
+    # Non-writable ancestor strictly ABOVE `required_root` -> skipped, continues upward.
+    skipped_walk: list[Path] = []
 
     def eacces_and_record(path):
         p = Path(path)
@@ -418,7 +429,7 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     with monkeypatch.context() as cut:
         cut.setattr(os, "access", non_writable_parent)
         cut.setattr(study_traces, "_fsync_dir", eacces_and_record)
-        study_traces._fsync_ancestors(fresh_out)
+        study_traces._fsync_ancestors(fresh_out, required_root=fresh_out)
     assert fresh_out.resolve() in skipped_walk
     assert fresh_root.resolve() in skipped_walk
 
@@ -489,7 +500,7 @@ def test_concurrent_trace_publications_serialize_and_retain_published_generation
     folder = tmp_path / f"bracket-{studies._study_id(identity)[:12]}"
     trace_payload = dict(
         study="bracket",
-        options=dict(horizon=60),
+        options=dict(horizon=60, entry="close", stops="gap", cost_model="base"),
         products={"NQ": dict(row=np.array([1], dtype=np.int32))},
     )
     a_staging = threading.Event()
@@ -1013,7 +1024,11 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         bad_shape_id,
         dict(folds=[dict(test_year=2015)]),
         out,
-        trace=dict(study="bracket", options=dict(horizon=15), products={"GC": bad_shape_arrays}),
+        trace=dict(
+            study="bracket",
+            options=dict(horizon=15, entry="close", stops="gap", cost_model="base"),
+            products={"GC": bad_shape_arrays},
+        ),
     )
     bad_shape_run = Path(bad_shape_kept["folder"]).name
 
@@ -1123,7 +1138,11 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         null_ledger_id,
         dict(folds=[dict(test_year=2015)], ledger=None),
         out,
-        trace=dict(study="bracket", options=dict(horizon=15), products={"GC": good_bracket_arrays}),
+        trace=dict(
+            study="bracket",
+            options=dict(horizon=15, entry="close", stops="gap", cost_model="base"),
+            products={"GC": good_bracket_arrays},
+        ),
     )
     null_ledger_run = Path(null_ledger_kept["folder"]).name
 
@@ -1183,12 +1202,15 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     )
     mismatch_rows_run = mismatch_rows_folder.name
 
-    # 12. Digest-valid volatility and bracket traces with `"horizon": 1e309` in manifest
-    #     options must be rejected by the shared manifest reader for BOTH study types.
+    # 12. Digest-valid volatility and bracket traces with `"horizon": 1e309`, deleted
+    #     `options.horizon`, contradictory positive `options.horizon` (240 vs 15), or
+    #     contradictory bracket `options.entry` (`close` vs `next_open`) must all be
+    #     rejected by the shared manifest reader for BOTH endpoints (even after warm cache).
     bad_horizon_runs = []
-    for st_name, st_products, st_seed in (
+    for st_name, st_opts, st_products, st_seed in (
         (
             "volatility",
+            dict(horizon=15),
             {
                 "GC": dict(
                     row=np.array([in_2015], dtype=np.int32),
@@ -1199,14 +1221,19 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
             },
             211,
         ),
-        ("bracket", {"GC": good_bracket_arrays}, 212),
+        (
+            "bracket",
+            dict(horizon=15, entry="close", stops="gap", cost_model="base"),
+            {"GC": good_bracket_arrays},
+            212,
+        ),
     ):
         bh_id = studies._identity(st_name, [gc], dict(horizon=15, seed=st_seed))
         bh_kept = studies._keep(
             bh_id,
             dict(folds=[dict(test_year=2015)]),
             out,
-            trace=dict(study=st_name, options=dict(horizon=15), products=st_products),
+            trace=dict(study=st_name, options=st_opts, products=st_products),
         )
         bh_folder = Path(bh_kept["folder"])
         raw_bh = (bh_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
@@ -1214,6 +1241,68 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
             raw_bh.replace('"horizon": 15', '"horizon": 1e309'), encoding="utf-8"
         )
         bad_horizon_runs.append(bh_folder.name)
+
+    # Deleted horizon and contradictory positive horizon (240 vs 15).
+    for extra_seed, mutate in (
+        (213, lambda m: m["options"].pop("horizon")),
+        (214, lambda m: m["options"].__setitem__("horizon", 240)),
+    ):
+        ex_id = studies._identity("volatility", [gc], dict(horizon=15, seed=extra_seed))
+        ex_kept = studies._keep(
+            ex_id,
+            dict(folds=[dict(test_year=2015)]),
+            out,
+            trace=dict(
+                study="volatility",
+                options=dict(horizon=15),
+                products={
+                    "GC": dict(
+                        row=np.array([in_2015], dtype=np.int32),
+                        forecast=np.array([0.1], dtype=np.float32),
+                        clock=np.array([0.1], dtype=np.float32),
+                        actual=np.array([0.2], dtype=np.float32),
+                    )
+                },
+            ),
+        )
+        ex_folder = Path(ex_kept["folder"])
+        ex_manifest = json.loads(
+            (ex_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+        )
+        mutate(ex_manifest)
+        (ex_folder / study_traces.TRACE_MANIFEST).write_text(
+            json.dumps(ex_manifest), encoding="utf-8"
+        )
+        bad_horizon_runs.append(ex_folder.name)
+
+    # Bracket run warmed on `next_open`, then manifest `options.entry` tampered to `close`.
+    entry_id = studies._identity("bracket", [gc], dict(horizon=15, entry="next_open", seed=215))
+    entry_kept = studies._keep(
+        entry_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="bracket",
+            options=dict(horizon=15, entry="next_open", stops="gap", cost_model="base"),
+            products={"GC": good_bracket_arrays},
+        ),
+    )
+    entry_folder = Path(entry_kept["folder"])
+    warm_charts = PanelCharts(root)
+    assert (
+        study_traces.load_trace(warm_charts, "GC", entry_folder.name, t0, t1, out)["options"][
+            "entry"
+        ]
+        == "next_open"
+    )
+    entry_manifest = json.loads(
+        (entry_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    )
+    entry_manifest["options"]["entry"] = "close"
+    (entry_folder / study_traces.TRACE_MANIFEST).write_text(
+        json.dumps(entry_manifest), encoding="utf-8"
+    )
+    bad_horizon_runs.append(entry_folder.name)
 
     charts = PanelCharts(root)
     listed = study_traces.list_studies(charts, "GC", out)

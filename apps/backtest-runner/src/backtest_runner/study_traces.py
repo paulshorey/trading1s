@@ -115,22 +115,24 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def _fsync_ancestors(path: Path) -> None:
-    """Flush `path` and every ancestor directory up to the filesystem root so any
-    newly created directory chain is durable even on retry after an earlier sync error.
+def _fsync_ancestors(path: Path, *, required_root: Path | None = None) -> None:
+    """Flush `path` and its ancestor directories up to the filesystem root.
 
-    Permission/read-only errors propagate for `path` itself and any writable ancestor
-    (where this process can create entries); non-writable system ancestors that refuse
-    fsync are skipped while continuing upward.
+    Every directory from `path` through `required_root` (defaulting to `path`) must sync
+    without error, even if its permissions changed to non-writable. Strictly above
+    `required_root`, writable ancestors also propagate errors, while a non-writable
+    system ancestor returning `EACCES`/`EPERM`/`EROFS` is skipped while continuing upward.
     """
     start = Path(path).resolve()
+    boundary = Path(required_root).resolve() if required_root is not None else start
     cur = start
+    within_required = True
     while True:
         try:
             _fsync_dir(cur)
         except OSError as exc:
             if (
-                cur != start
+                not within_required
                 and not os.access(cur, os.W_OK)
                 and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
             ):
@@ -139,22 +141,38 @@ def _fsync_ancestors(path: Path) -> None:
                 cur = cur.parent
                 continue
             raise
+        if cur == boundary:
+            within_required = False
         if cur.parent == cur:
             break
         cur = cur.parent
 
 
-def _ensure_dir_durable(path: Path) -> None:
+def _ensure_dir_durable(path: Path, *, required_root: Path | None = None) -> None:
     """Create `path` if absent and flush it along with its ancestor directories."""
     path = Path(path)
-    if not path.exists():
+    missing: list[Path] = []
+    cur = path
+    while not cur.exists():
+        missing.append(cur)
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    if missing:
         path.mkdir(parents=True, exist_ok=True)
-    _fsync_ancestors(path)
+        highest_parent = missing[-1].parent.resolve()
+        if required_root is None:
+            required_root = highest_parent
+        else:
+            req_resolved = Path(required_root).resolve()
+            if highest_parent in req_resolved.parents:
+                required_root = highest_parent
+    _fsync_ancestors(path, required_root=required_root)
 
 
-def _write_atomic(path: Path, payload: bytes) -> None:
+def _write_atomic(path: Path, payload: bytes, *, required_root: Path | None = None) -> None:
     """Write `payload` to `path` via a sibling temporary file, fsync, and atomic replace."""
-    _ensure_dir_durable(path.parent)
+    _ensure_dir_durable(path.parent, required_root=required_root or path.parent)
     staging = path.parent / f".partial-{uuid.uuid4().hex[:12]}.tmp"
     try:
         with open(staging, "wb") as handle:
@@ -172,7 +190,7 @@ def _write_atomic(path: Path, payload: bytes) -> None:
 def publish_lock(folder: Path):
     """Serialize summary and trace publications targeting the same study folder."""
     folder = Path(folder)
-    _ensure_dir_durable(folder)
+    _ensure_dir_durable(folder, required_root=folder.parent)
     with open(folder / ".publish.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -184,17 +202,18 @@ def publish_lock(folder: Path):
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
-    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/` and its ancestors
-    are synced on both creation and idempotent retry paths so a prior directory-sync
-    failure at any newly created ancestor of `--out` cannot leave the archive undurable.
+    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/`, `out`, and
+    ancestors are synced on both creation and idempotent retry paths so a prior
+    directory-sync failure at any newly created ancestor of `--out` cannot leave the
+    archive undurable.
     """
     out = Path(out)
     digest = hashlib.sha256(payload).hexdigest()
     target = out / EVIDENCE_DIR / f"{digest}.json"
     if not (target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest):
-        _write_atomic(target, payload)
+        _write_atomic(target, payload, required_root=out)
     else:
-        _fsync_ancestors(target.parent)
+        _fsync_ancestors(target.parent, required_root=out)
     return digest
 
 
@@ -373,13 +392,12 @@ def _load_manifest_raw(folder: Path):
         return None
     if not isinstance(manifest.get("products"), dict):
         return None
-    options = manifest.get("options", {})
+    options = manifest.get("options")
     if not isinstance(options, dict):
         return None
-    if "horizon" in options:
-        horizon = options["horizon"]
-        if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
-            return None
+    horizon = options.get("horizon")
+    if not isinstance(horizon, int) or isinstance(horizon, bool) or horizon <= 0:
+        return None
     if not isinstance(manifest.get("created_at", ""), str):
         return None
     summary_sha256 = manifest.get("summary_sha256", "")
@@ -393,6 +411,16 @@ def _load_manifest_raw(folder: Path):
     except json.JSONDecodeError:
         return None
     if not isinstance(summary, dict):
+        return None
+    summary_opts = summary.get("options", {})
+    if not isinstance(summary_opts, dict):
+        return None
+    expected_horizon = summary.get("horizon", summary_opts.get("horizon", 60))
+    if (
+        not isinstance(expected_horizon, int)
+        or isinstance(expected_horizon, bool)
+        or horizon != expected_horizon
+    ):
         return None
     panels_field = summary.get("panels")
     if not isinstance(panels_field, list) or not all(
@@ -409,6 +437,16 @@ def _load_manifest_raw(folder: Path):
         return None
     if manifest.get("study") != summary.get("study"):
         return None
+    if manifest["study"] == "bracket":
+        expected_entry = summary.get("entry", summary_opts.get("entry", "close"))
+        if expected_entry not in ("close", "next_open") or options.get("entry") != expected_entry:
+            return None
+        expected_stops = summary.get("stops", summary_opts.get("stops", "gap"))
+        if expected_stops not in ("level", "gap") or options.get("stops") != expected_stops:
+            return None
+        expected_cost = summary.get("cost_model", summary_opts.get("cost_model", "base"))
+        if expected_cost not in ("base", "spread") or options.get("cost_model") != expected_cost:
+            return None
     actual_study_id = _summary_study_id(summary)
     if (
         actual_study_id is None
@@ -488,7 +526,7 @@ def archive_existing_summaries(studies_root: Path) -> dict:
                 archive_bytes(root, raw)
                 archived += 1
     if ev_dir.is_dir():
-        _fsync_ancestors(ev_dir)
+        _fsync_ancestors(ev_dir, required_root=root)
     return dict(archived=archived, existing=existing, total=archived + existing)
 
 
@@ -667,6 +705,7 @@ def _load_prepared_trace(
         raise FileNotFoundError(f"Trace file missing for {product} in {folder.name}")
     st = npz_path.stat()
     test_years = _test_years(summary)
+    opts = manifest.get("options", {})
     cache_key = (
         str(npz_path.resolve()),
         meta.get("sha256"),
@@ -677,6 +716,9 @@ def _load_prepared_trace(
         rev,
         summary_sha256,
         test_years,
+        opts.get("horizon"),
+        opts.get("entry"),
+        opts.get("stops"),
     )
     with _TRACE_CACHE_LOCK:
         cached = _TRACE_CACHE.get(cache_key)
