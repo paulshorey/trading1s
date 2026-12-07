@@ -309,6 +309,7 @@ def main() -> None:
             "direction",
             "spreads",
             "robustness",
+            "combine",
         ),
     )
     study.add_argument("products", nargs="+")
@@ -323,6 +324,16 @@ def main() -> None:
         "--inputs-of",
         nargs="+",
         help="Products whose shared inputs are the only ones `bracket` uses",
+    )
+    study.add_argument(
+        "--rules", nargs="+", help="Side rules `combine` searches instead of the switched-on ones"
+    )
+    study.add_argument("--votes", action="store_true", help="Add majorities of three to `combine`")
+    study.add_argument("--draws", type=int, help="Noise-band repetitions for `combine`")
+    study.add_argument(
+        "--list",
+        action="store_true",
+        help="Print the `combine` search without reading any panel or outcome",
     )
     study.add_argument("--panels", type=Path, help="Folder holding the built panels")
     study.add_argument("--out", type=Path)
@@ -362,6 +373,10 @@ def main() -> None:
             # around to the panel's end.
             if args.offset is not None and not 0 <= args.offset < 15:
                 raise ValueError("Give an --offset from 0 to 14")
+            # Refused before any study starts: `--list` must never run one.
+            combine_only = args.rules or args.votes or args.draws is not None or args.list
+            if combine_only and args.name != "combine":
+                raise ValueError("--rules, --votes, --draws and --list belong to `combine`")
             if args.name == "robustness":
                 from . import robustness
 
@@ -371,6 +386,27 @@ def main() -> None:
                     )
                 found = robustness.run(
                     args.products, args.panels or research.PANELS, args.out or studies.STUDIES
+                )
+                print(json.dumps(found, indent=2))
+                return
+            if args.name == "combine":
+                from . import combine
+
+                if set(options) - {"horizon"} or args.archive:
+                    raise ValueError("The combine study takes --horizon, --rules, --votes, --draws")
+                if args.votes:
+                    options["votes"] = True
+                if args.draws is not None:
+                    options["draws"] = args.draws
+                if args.list:
+                    print(json.dumps(combine.plan(args.rules, **options), indent=2))
+                    return
+                found = combine.run(
+                    args.products,
+                    args.panels or research.PANELS,
+                    args.out or studies.STUDIES,
+                    rule_ids=args.rules,
+                    **options,
                 )
                 print(json.dumps(found, indent=2))
                 return

@@ -1,0 +1,44 @@
+// Browser smoke test that a closed side rule's recorded results appear on /inventory/.
+// Run by apps/backtest-runner/tests/test_panel_browser.py:
+//   node tests/inventory-rules.mjs http://127.0.0.1:PORT
+// Exits 77 when no Playwright browser is installed, so the caller can skip.
+import { existsSync } from "node:fs";
+import { chromium } from "playwright-core";
+
+const [base] = process.argv.slice(2);
+if (!existsSync(chromium.executablePath())) {
+  console.error(`No browser at ${chromium.executablePath()}`);
+  process.exit(77);
+}
+const browser = await chromium.launch({
+  executablePath: chromium.executablePath(),
+});
+const failures = [];
+try {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  page.on("pageerror", (error) => failures.push(`page error: ${error.message}`));
+  page.on("console", (message) => {
+    if (message.type() === "error") failures.push(`console: ${message.text()}`);
+  });
+  await page.goto(`${base}/inventory/`);
+  const row = page.locator("table.sides tbody tr", {
+    has: page.locator("th code", { hasText: /^pivot_60$/ }),
+  });
+  await row.waitFor({ state: "visible", timeout: 15000 });
+  const text = await row.innerText();
+  for (const expected of [
+    "off",
+    "Failed its screen",
+    "60 minutes (42): mean -0.01 (se 0.02)",
+  ]) {
+    if (!text.includes(expected)) {
+      failures.push(`expected ${JSON.stringify(expected)} in row text: ${text}`);
+    }
+  }
+} finally {
+  await browser.close();
+}
+if (failures.length) {
+  console.error(failures.join("\n"));
+  process.exit(1);
+}

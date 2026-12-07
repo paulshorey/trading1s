@@ -30,6 +30,11 @@ type Rule = {
   definition: string;
   guide: string;
   state: string;
+  /** `on` rules enter the `combine` study's search; `off` rules are listed only. */
+  switch: "on" | "off";
+  kind: string;
+  family?: string;
+  inputs?: string[];
   /** Variant, trades or decisions, result. */
   results: [string, number | null, string][];
 };
@@ -328,45 +333,116 @@ function App() {
               Rules <small>{data.rules.length}</small>
             </h2>
             <p className="lede">
-              Every rule tried so far, on development data. No rule has earned
-              its cost in a test that models fills. A rule that failed its
-              robustness check stays on record and is not a candidate for
-              certification. Rules cannot yet be switched or combined here.
+              Every rule tried so far, on development data, from the registry in{" "}
+              <code>rules.py</code>. No rule has earned its cost in a test that
+              models fills. A rule that failed its robustness check stays on
+              record, switched off, and is not a candidate for certification.
+              How to switch rules and run comparisons:{" "}
+              <code>docs/project/rules.md</code>.
             </p>
             <div className="cards">
-              {data.rules.map((rule) => (
-                <article key={rule.id} className={`card ${rule.state}`}>
-                  <h3>
-                    {rule.name}{" "}
-                    <em className={rule.state}>
-                      {STATES[rule.state] ?? rule.state}
-                    </em>
-                  </h3>
-                  <p className="meta">
-                    {rule.layer === "engine"
-                      ? "Engine, with assumed fills"
-                      : "Panel, without fills"}{" "}
-                    · {rule.sample}
-                  </p>
-                  <p>{rule.definition}</p>
-                  <table className="results">
-                    <tbody>
-                      {rule.results.map(([variant, count, result]) => (
-                        <tr key={variant}>
-                          <th>{variant}</th>
-                          <td className="num">
-                            {count === null ? "" : count.toLocaleString()}
-                          </td>
-                          <td>{result}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  <p className="meta">
-                    {rule.note}. Guide: <code>{rule.guide}</code>
-                  </p>
-                </article>
-              ))}
+              {data.rules
+                .filter((rule) => !rule.inputs)
+                .map((rule) => (
+                  <article key={rule.id} className={`card ${rule.state}`}>
+                    <h3>
+                      {rule.name}{" "}
+                      <em className={rule.state}>
+                        {STATES[rule.state] ?? rule.state}
+                      </em>
+                    </h3>
+                    <p className="meta">
+                      {rule.layer === "engine"
+                        ? "Engine, with assumed fills"
+                        : "Panel, without fills"}{" "}
+                      · {rule.sample}
+                    </p>
+                    <p>{rule.definition}</p>
+                    <table className="results">
+                      <tbody>
+                        {rule.results.map(([variant, count, result]) => (
+                          <tr key={variant}>
+                            <th>{variant}</th>
+                            <td className="num">
+                              {count === null ? "" : count.toLocaleString()}
+                            </td>
+                            <td>{result}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    <p className="meta">
+                      {rule.note}. Switch {rule.switch}. Guide:{" "}
+                      <code>{rule.guide}</code>
+                    </p>
+                  </article>
+                ))}
+            </div>
+            <h3 id="side-rules">
+              Side rules for the combine search{" "}
+              <small>
+                {data.rules.filter((r) => r.inputs && r.switch === "on").length}{" "}
+                on
+              </small>
+            </h3>
+            <p className="lede">
+              Each gives a long, short or no side at a decision. The{" "}
+              <code>combine</code> study searches the rules that are on, alone
+              and in agreeing pairs and triples, against a noise band. A rule's
+              state changes only when a run's outcome is recorded in{" "}
+              <code>rules.py</code>.
+            </p>
+            <div className="wrap">
+              <table className="sides">
+                <thead>
+                  <tr>
+                    <th>Switch</th>
+                    <th>State</th>
+                    <th>Rule</th>
+                    <th>Inputs</th>
+                    <th>Side</th>
+                    <th>Results</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.rules
+                    .filter((rule) => rule.inputs)
+                    .map((rule) => (
+                      <tr key={rule.id}>
+                        <td>{rule.switch}</td>
+                        <td>
+                          {rule.state === "candidate"
+                            ? "No result yet"
+                            : (STATES[rule.state] ?? rule.state)}
+                        </td>
+                        <th>
+                          {rule.name} <code>{rule.id}</code>
+                        </th>
+                        <td>
+                          <code>{rule.inputs?.join(", ")}</code>
+                        </td>
+                        <td>{rule.definition}</td>
+                        <td>
+                          {rule.results.length ? (
+                            <ul className="side-results">
+                              {rule.results.map(([variant, count, result]) => (
+                                <li key={variant}>
+                                  <strong>{variant}</strong>
+                                  {count !== null
+                                    ? ` (${count.toLocaleString()})`
+                                    : ""}
+                                  : {result}
+                                </li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <span className="none">·</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
             </div>
           </section>
 

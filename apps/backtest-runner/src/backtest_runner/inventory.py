@@ -2,8 +2,7 @@
 
 Names, units and descriptions come from the stored panels and the engine's declarations.
 Screen results come from stored `screen` summaries of the current panels and code. The
-rules are a hand-kept record of what has been tried: each result is copied from the guide
-it links to, and a rule that is `off` is kept without being a candidate.
+rules come from the registry in `rules.py`, with their switches and states.
 """
 
 import math
@@ -14,6 +13,7 @@ from strategy_core.delivery_features import CLOCKS, FEATURES
 from strategy_core.native_windows import FRAMES
 
 from . import panel as research
+from . import rules as registry
 from .panel_chart import family, label_unit, reviewable
 from .panel_chart import products as published
 
@@ -49,151 +49,6 @@ ENGINE = {
     "since_fomc": ("input", "Seconds since the previous FOMC statement"),
     "until_fomc": ("input", "Seconds until the next scheduled FOMC statement"),
 }
-
-ENGINE_NOTE = "One GC contract, ten-tick stop, twenty-tick target, five-minute exit, assumed fills"
-PANEL_NOTE = (
-    "Six products, decisions every 15 minutes entered at the next open, test years 2015 to "
-    "2022, no fills. A mean is over the decisions taken, which overlap"
-)
-
-# state: `lost` and `failed` are closed, `base` feeds another rule, `passed` met its declared
-# screen on development data, and `unconfirmed` passed a screen and then failed the check
-# that would have made it a candidate. It stays on record, and no code switches it on.
-RULES = (
-    dict(
-        id="simulator",
-        name="Price, RSI and volume",
-        layer="engine",
-        sample="GC 2021",
-        note=ENGINE_NOTE,
-        definition="1h and 1m close changes share a sign and the 10m price pivots show a "
-        "higher high and low (or lower for a short). Switches add the 10m RSI pivots and "
-        "1m relative volume above one.",
-        guide="docs/project/gc-bar-simulator.md",
-        state="lost",
-        results=[
-            ["price", 22603, "−$27.72 a trade"],
-            ["price_rsi", 10892, "−$27.69 a trade"],
-            ["price_volume", 15707, "−$27.51 a trade"],
-            ["price_rsi_volume", 7593, "−$27.48 a trade"],
-        ],
-    ),
-    dict(
-        id="calendar_veto",
-        name="Calendar veto",
-        layer="engine",
-        sample="GC 2021",
-        note=ENGINE_NOTE,
-        definition="price_rsi_volume with no entry in the last 300 seconds of a segment or "
-        "within 300 seconds of an FOMC statement, CPI or employment report.",
-        guide="docs/project/calendar-engine.md",
-        state="lost",
-        results=[["price_rsi_volume_calendar", 7555, "−$27.43 a trade"]],
-    ),
-    dict(
-        id="structure",
-        name="Structure vetoes and RSI agreement",
-        layer="engine",
-        sample="GC 2021",
-        note=ENGINE_NOTE,
-        definition="The 10m price trend with 1m and 1h close changes of its sign. Switches "
-        "veto a breached or invalidated trend, or ask one or all RSI trends, or all price "
-        "trends, to agree.",
-        guide="docs/project/structure-training.md",
-        state="lost",
-        results=[
-            ["price", 13168, "−$26.83 a trade"],
-            ["no_breach", 12962, "−$26.97 a trade"],
-            ["valid_structure", 12409, "−$27.31 a trade"],
-            ["rsi_fast", 4363, "−$25.65 a trade"],
-            ["rsi_middle", 6217, "−$26.77 a trade"],
-            ["rsi_slow", 3913, "−$27.35 a trade"],
-            ["rsi_all", 578, "−$27.25 a trade"],
-            ["rsi_all_no_breach", 572, "−$27.03 a trade"],
-            ["rsi_all_valid", 560, "−$27.21 a trade"],
-            ["price_all", 1976, "−$25.48 a trade"],
-            ["price_rsi_all", 231, "−$31.58 a trade"],
-        ],
-    ),
-    dict(
-        id="continuous",
-        name="Pivot distance and RSI change",
-        layer="engine",
-        sample="GC 2020 and 2022",
-        note=ENGINE_NOTE,
-        definition="The structure control's signal. Switches ask for at least one ATR from "
-        "the supporting level, and for an RSI change in the trade's direction.",
-        guide="docs/project/continuous-comparison.md",
-        state="lost",
-        results=[
-            ["control", 32544, "−$26.60 a trade in 2020, −$27.05 in 2022"],
-            ["distance", 27412, "−$26.97 a trade in 2020, −$27.84 in 2022"],
-            ["rsi_change", 23908, "−$26.77 a trade in 2020, −$27.98 in 2022"],
-            ["both", 21655, "−$27.10 a trade in 2020, −$28.77 in 2022"],
-        ],
-    ),
-    dict(
-        id="strong_direction",
-        name="Strong direction forecast",
-        layer="panel",
-        sample="Six products",
-        note=PANEL_NOTE,
-        definition="Take the sign of a model's forecast of the forward move when its size "
-        "is at least the 90th percentile of the training forecasts' sizes.",
-        guide="docs/project/research-loop.md",
-        state="failed",
-        results=[
-            ["60 minutes", None, "−0.040 (0.008) per decision"],
-            ["240 minutes", None, "+0.002 (0.016) per decision"],
-        ],
-    ),
-    dict(
-        id="trend",
-        name="Trend rule",
-        layer="panel",
-        sample="Six products",
-        note=PANEL_NOTE,
-        definition="Side of the 60-minute change when the 240-minute change agrees. Stop "
-        "1 and target 2 in volatility units, held up to 60 or 240 minutes.",
-        guide="docs/project/research-loop.md",
-        state="base",
-        results=[
-            ["60 minutes", None, "−0.149 per decision"],
-            ["240 minutes", None, "−0.075 per decision"],
-        ],
-    ),
-    dict(
-        id="trend_filtered",
-        name="Model-filtered trend rule",
-        layer="panel",
-        sample="Six products",
-        note=PANEL_NOTE,
-        definition="The trend rule, taken only when a model's forecast of that trade "
-        "exceeds its cost. NQ supplies nearly all of the result.",
-        guide="docs/project/research-loop.md",
-        state="passed",
-        results=[
-            ["60 minutes", 31926, "+0.022 (0.009) per decision"],
-            ["240 minutes", 81521, "+0.030 (0.009) per decision"],
-        ],
-    ),
-    dict(
-        id="trend_filtered_nq",
-        name="Model-filtered trend rule, NQ",
-        layer="panel",
-        sample="NQ, fifteen decision offsets",
-        note=PANEL_NOTE,
-        definition="The same rule read for NQ at 60 minutes with stops filled at the gap. "
-        "It failed its declared robustness check: it holds when the model is trained on "
-        "six products and not on NQ alone. Retrying it needs a new declared subject.",
-        guide="docs/project/research-loop.md",
-        state="unconfirmed",
-        results=[
-            ["trained on six products", 280785, "+0.034 (0.008) per decision"],
-            ["trained on NQ alone", 461534, "+0.009 (0.006) per decision"],
-        ],
-    ),
-)
 
 MODELS = (
     dict(
@@ -319,6 +174,6 @@ def inventory(root=research.PANELS, out=None, order=("ES", "NQ", "CL", "GC", "ZN
         },
         frames=frames,
         engine=engine,
-        rules=list(RULES),
+        rules=list(registry.check(registry.RULES)),
         models=list(MODELS),
     )

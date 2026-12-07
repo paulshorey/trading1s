@@ -1,6 +1,6 @@
 # Dashboard plan: see every input, signal and rule
 
-Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1, 2 and 3 are built, as the [inventory page and the panel explorer](../../apps/research-web/README.md#panel-explorer) with find-where, and so are step 6's panel pivots. Steps 4 and 5 and step 6's certified rollout are not. The [inventory](inventory.md) lists what there is to show.
+Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1, 2 and 3 are built, as the [inventory page and the panel explorer](../../apps/research-web/README.md#panel-explorer) with find-where, step 5's registry and study are built and not run, and step 6's panel pivots are built. Step 4 and step 6's certified rollout are not. The [inventory](inventory.md) lists what there is to show.
 
 ## What the signal explorer already does
 
@@ -68,6 +68,8 @@ Storing a trace changes `studies.py`, which changes the identity of every study 
 
 ### 5. Rule registry and combinations
 
+**Built, not run.** The registry is `rules.py`, read by the inventory page, and the `combine` study searches its sixteen switched-on side rules (696 combinations, 1,256 with votes) on the walk-forward test years 2015 to 2022, against a noise band of sides flipped on whole dates. Paul chose those rules and years on December 4, 2026, and asked for the study to be documented and left unrun. The model filter on combinations and a display of a run's counts and band on the inventory page are not built. The [rules guide](rules.md) explains the registry, its switches and how to run a comparison. The plan was:
+
 One module names every rule with its inputs, its side, its filters, its exit, its layer and a state of `on` or `off`. The existing rules become entries: the trend rule, the model filter, the simulator's price, RSI and volume switches, the structure vetoes and the continuous switches. The failed NQ rule is an entry that is `off`.
 
 A `combine` study evaluates named combinations within one layer on identical declared eligible rows: all of several filters, a vote of several sides, each with and without a model filter. Every combination ever run is stored and counted. The dashboard lists them with the count and with a noise band: the distribution, over many draws, of the best result that the same search over rules with shuffled sides would have produced, with shuffles that keep whole dates together. A combination is a lead only when it clears a declared quantile of that band and its own declared screen, and it still needs a robustness check before it is frozen. Missing evidence, a failed check and a new declared subject stay distinct, so a retry can finish an incomplete check without reopening a completed failure.
@@ -83,7 +85,7 @@ The second route comes first. It puts the project's central idea, pivot structur
 
 ## Order
 
-Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed, then step 3. Then 5 and 4.
+Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed, then step 3 and step 5. Step 4 is next.
 
 ## Decisions
 
