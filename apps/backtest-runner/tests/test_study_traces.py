@@ -1334,3 +1334,112 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     assert study_traces.list_studies(charts, "GC", out)["studies"] == []
     with pytest.raises(ValueError, match="Expected integer for 'rows'"):
         study_traces.load_trace(charts, "GC", healthy_id, t0, t1, out)
+
+
+def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash(
+    dev_panels, tmp_path, monkeypatch
+):
+    root, built = dev_panels
+    gc = built[0]
+    dates = np.asarray(gc.base("date"), dtype=np.int64)
+    in_2015 = int(np.flatnonzero(dates // 10000 == 2015)[0])
+    ends_ns = np.asarray(gc.base("end_ns"), dtype=np.int64)
+    t0, t1 = int(ends_ns[0] // panel.NS), int(ends_ns[-1] // panel.NS)
+    charts = PanelCharts(root)
+
+    # 1. Same-ID rewrite A -> B -> mismatched pointer (A's archived digest + B's generation)
+    #    must be rejected by BOTH `list_studies` and `load_trace`, and restoring B's manifest
+    #    must make both succeed again.
+    out_swap = tmp_path / "same_id_swap"
+    opts = dict(horizon=15, entry="close", stops="level", cost_model="base")
+    same_id = studies._identity("bracket", [gc], opts)
+    arr_a = {
+        name: np.array([in_2015], dtype=np.int32)
+        if name in ("row", "entry_row", "exit_row")
+        else np.array([1], dtype=np.int8)
+        if name in (*study_traces.BRACKET_INT_ARRAYS, *study_traces.BRACKET_BOOL_INT_ARRAYS)
+        else np.array([1.0], dtype=np.float32)
+        for name in study_traces.BRACKET_REQUIRED_ARRAYS
+    }
+    arr_b = arr_a | dict(usd=np.array([250.0], dtype=np.float32))
+    kept_a = studies._keep(
+        same_id,
+        dict(folds=[dict(test_year=2015)], ledger=dict(GC=dict(trades=1, net_usd=1.0))),
+        out_swap,
+        trace=dict(study="bracket", options=opts, products={"GC": arr_a}),
+    )
+    folder = Path(kept_a["folder"])
+    manifest_a = json.loads((folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8"))
+    sha_a = manifest_a["summary_sha256"]
+
+    studies._keep(
+        same_id,
+        dict(folds=[dict(test_year=2015)], ledger=dict(GC=dict(trades=1, net_usd=250.0))),
+        out_swap,
+        trace=dict(study="bracket", options=opts, products={"GC": arr_b}),
+    )
+    manifest_b_raw = (folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    manifest_b = json.loads(manifest_b_raw)
+    assert manifest_b["summary_sha256"] != sha_a
+    # Pair A's archived digest with B's generation & product checksums.
+    mismatched = manifest_b | dict(summary_sha256=sha_a)
+    (folder / study_traces.TRACE_MANIFEST).write_text(json.dumps(mismatched), encoding="utf-8")
+    assert study_traces.list_studies(charts, "GC", out_swap)["studies"] == []
+    with pytest.raises(FileNotFoundError):
+        study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
+    # Even if the generation directory were also renamed to match A's 12-char prefix,
+    # `_summary_sha256` embedded inside B's `.npz` still rejects the mismatch!
+    forged_gen = f"trace-v1-{sha_a[:12]}-forged000001"
+    shutil.copytree(folder / manifest_b["generation"], folder / forged_gen)
+    (folder / study_traces.TRACE_MANIFEST).write_text(
+        json.dumps(mismatched | dict(generation=forged_gen)), encoding="utf-8"
+    )
+    assert study_traces.list_studies(charts, "GC", out_swap)["studies"] == []
+    with pytest.raises(ValueError, match="generation digest does not match"):
+        study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
+    # Restore B's valid manifest: both endpoints succeed again.
+    (folder / study_traces.TRACE_MANIFEST).write_text(manifest_b_raw, encoding="utf-8")
+    assert [s["id"] for s in study_traces.list_studies(charts, "GC", out_swap)["studies"]] == [
+        folder.name
+    ]
+    restored = study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
+    assert restored["summary_sha256"] == manifest_b["summary_sha256"]
+    assert restored["equity"]["net_usd"] == 250.0
+
+    # 2. Listing 17 valid runs (> _TRACE_CACHE_MAX = 16) uses the lightweight catalog cache
+    #    so a second `list_studies` call performs zero `.npz` decompressions.
+    out_many = tmp_path / "many_runs"
+    for seed in range(17):
+        v_id = studies._identity("volatility", [gc], dict(horizon=15, seed=seed))
+        studies._keep(
+            v_id,
+            dict(folds=[dict(test_year=2015)]),
+            out_many,
+            trace=dict(
+                study="volatility",
+                options=dict(horizon=15),
+                products={
+                    "GC": dict(
+                        row=np.array([in_2015], dtype=np.int32),
+                        forecast=np.array([0.1], dtype=np.float32),
+                        clock=np.array([0.1], dtype=np.float32),
+                        actual=np.array([0.2], dtype=np.float32),
+                    )
+                },
+            ),
+        )
+    first_list = study_traces.list_studies(charts, "GC", out_many)
+    assert len(first_list["studies"]) == 17
+    np_loads = 0
+    real_np_load = study_traces.np.load
+
+    def counting_load(*args, **kwargs):
+        nonlocal np_loads
+        np_loads += 1
+        return real_np_load(*args, **kwargs)
+
+    with monkeypatch.context() as ctx:
+        ctx.setattr(study_traces.np, "load", counting_load)
+        second_list = study_traces.list_studies(charts, "GC", out_many)
+    assert len(second_list["studies"]) == 17
+    assert np_loads == 0

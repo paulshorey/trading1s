@@ -77,7 +77,9 @@ VOLATILITY_INT_ARRAYS = ("row",)
 VOLATILITY_FLOAT_ARRAYS = ("forecast", "clock", "actual")
 VOLATILITY_REQUIRED_ARRAYS = ("row", "forecast", "clock", "actual")
 _TRACE_CACHE_MAX = 16
+_CATALOG_CACHE_MAX = 256
 _TRACE_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_CATALOG_CACHE: OrderedDict[tuple, int] = OrderedDict()
 _TRACE_CACHE_LOCK = threading.Lock()
 
 
@@ -186,7 +188,7 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
     live `trace.json` or `summary.json`. Returns `(final_dir, staged_manifest, manifest)`."""
     folder = Path(folder)
     gen = uuid.uuid4().hex[:12]
-    final_name = f"trace-v{TRACE_VERSION}-{gen}"
+    final_name = f"trace-v{TRACE_VERSION}-{summary_sha256[:12]}-{gen}"
     staging_dir = folder / f".{final_name}"
     final_dir = folder / final_name
     staged_manifest = folder / f".partial-trace-{gen}.json"
@@ -194,9 +196,10 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
     renamed = False
     try:
         product_meta = {}
+        bound_digest = np.array(summary_sha256, dtype="U64")
         for product, arrays in sorted(trace["products"].items()):
             out_file = staging_dir / f"{product}.npz"
-            np.savez_compressed(out_file, **arrays)
+            np.savez_compressed(out_file, **arrays, _summary_sha256=bound_digest)
             with open(out_file, "r+b") as npz_handle:
                 os.fsync(npz_handle.fileno())
                 digest = hashlib.sha256(npz_handle.read()).hexdigest()
@@ -421,7 +424,14 @@ def _load_manifest_raw(folder: Path):
     if not _folds_in_development(summary):
         return None
     gen = manifest.get("generation", "")
-    if not isinstance(gen, str) or not gen or "/" in gen or "\\" in gen or gen.startswith("."):
+    expected_prefix = f"trace-v{TRACE_VERSION}-{summary_sha256[:12]}-"
+    if (
+        not isinstance(gen, str)
+        or not gen.startswith(expected_prefix)
+        or "/" in gen
+        or "\\" in gen
+        or gen.startswith(".")
+    ):
         return None
     if not (folder / gen).is_dir():
         return None
@@ -583,7 +593,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                 meta = manifest.get("products", {}).get(product)
                 if not isinstance(meta, dict):
                     continue
-                prepared = _load_prepared_trace(
+                verified_rows = _verify_trace_for_catalog(
                     entry, manifest, summary, summary_sha256, product, panel, rev, entry.name
                 )
                 study = manifest["study"]
@@ -602,7 +612,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                         products=[p[0] for p in summary.get("panels", [])],
                         options=_finite(manifest.get("options", {})),
                         test_years=test_years,
-                        rows=prepared["total"],
+                        rows=verified_rows,
                         headline=_headline(study, summary, product),
                     )
                 )
@@ -642,11 +652,11 @@ def _load_verified_npz(folder: Path, manifest: dict, product: str) -> dict[str, 
         raise FileNotFoundError(f"Trace file missing for {product} in {folder.name}")
     if hashlib.sha256(npz_path.read_bytes()).hexdigest() != meta.get("sha256"):
         raise ValueError(f"Trace file digest mismatch for {product} in {folder.name}")
-    with np.load(npz_path) as data:
+    with np.load(npz_path, allow_pickle=False) as data:
         return {k: data[k] for k in data.files}
 
 
-def _load_prepared_trace(
+def _trace_cache_key(
     folder: Path,
     manifest: dict,
     summary: dict,
@@ -655,9 +665,7 @@ def _load_prepared_trace(
     panel,
     rev: str,
     run_id: str,
-) -> dict:
-    """Verify, validate, and cache one immutable trace generation's arrays, timestamps,
-    and (for bracket runs) full test-span one-position ledger equity."""
+) -> tuple[tuple, int, tuple[int, ...]]:
     meta = manifest.get("products", {}).get(product)
     if not isinstance(meta, dict):
         raise FileNotFoundError(f"Product {product} is not in trace {folder.name}")
@@ -670,7 +678,7 @@ def _load_prepared_trace(
     st = npz_path.stat()
     test_years = _test_years(summary)
     opts = manifest.get("options", {})
-    cache_key = (
+    key = (
         str(npz_path.resolve()),
         meta.get("sha256"),
         st.st_ino,
@@ -685,18 +693,27 @@ def _load_prepared_trace(
         opts.get("stops"),
         opts.get("cost_model"),
     )
-    with _TRACE_CACHE_LOCK:
-        cached = _TRACE_CACHE.get(cache_key)
-        if cached is not None:
-            if cached["total"] != meta_rows:
-                raise ValueError(
-                    f"Trace {run_id!r} manifest row count {meta_rows} does not match "
-                    f"array length {cached['total']}"
-                )
-            _TRACE_CACHE.move_to_end(cache_key)
-            return cached
+    return key, meta_rows, test_years
 
+
+def _validate_trace_arrays(
+    folder: Path,
+    manifest: dict,
+    summary_sha256: str,
+    product: str,
+    panel,
+    run_id: str,
+    meta_rows: int,
+    test_years: tuple[int, ...],
+) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """Load and validate an immutable `.npz` generation's digest binding, required arrays,
+    dtypes, shapes, bounds, out-of-sample test years, and causal row order."""
     arrays = _load_verified_npz(folder, manifest, product)
+    if "_summary_sha256" not in arrays:
+        raise ValueError(f"Trace {run_id!r} is missing bound summary digest")
+    bound = arrays["_summary_sha256"]
+    if bound.ndim != 0 or str(bound.item()) != summary_sha256:
+        raise ValueError(f"Trace {run_id!r} generation digest does not match summary_sha256")
     end_ns = panel.base("end_ns")
     dates = np.asarray(panel.base("date"), dtype=np.int64)
     n_rows = len(end_ns)
@@ -735,16 +752,9 @@ def _load_prepared_trace(
         if name in float_names and arr.dtype.kind not in ("f", "i", "u"):
             raise ValueError(f"Trace {run_id!r} array {name!r} must be numeric, got {arr.dtype}")
 
-    def ts_of(rows: np.ndarray, at_open: bool = False) -> np.ndarray:
-        if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= n_rows):
-            raise ValueError(f"Trace row index out of panel bounds for {run_id!r}")
-        raw = np.asarray(end_ns[rows], dtype=np.int64)
-        if at_open:
-            raw = raw - research.MINUTE
-        return (raw // research.NS).astype(np.int64)
-
     rows = arrays["row"].astype(np.int64)
-    decision_t = ts_of(rows)
+    if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= n_rows):
+        raise ValueError(f"Trace row index out of panel bounds for {run_id!r}")
     if len(rows):
         min_year = periods.DEVELOPMENT[0].year
         max_year = periods.DEVELOPMENT[1].year
@@ -755,6 +765,93 @@ def _load_prepared_trace(
             raise ValueError(
                 f"Trace rows fall outside declared out-of-sample test years for {run_id!r}"
             )
+    if study == "bracket":
+        entry_rows = arrays["entry_row"].astype(np.int64)
+        exit_rows = arrays["exit_row"].astype(np.int64)
+        for col in (entry_rows, exit_rows):
+            if len(col) and (int(col.min()) < 0 or int(col.max()) >= n_rows):
+                raise ValueError(f"Trace row index out of panel bounds for {run_id!r}")
+        if len(rows) and ((entry_rows < rows).any() or (exit_rows < entry_rows).any()):
+            raise ValueError(f"Trace entry/exit rows are non-causal for {run_id!r}")
+    return arrays, rows, end_ns
+
+
+def _verify_trace_for_catalog(
+    folder: Path,
+    manifest: dict,
+    summary: dict,
+    summary_sha256: str,
+    product: str,
+    panel,
+    rev: str,
+    run_id: str,
+) -> int:
+    """Verify a trace generation for `/api/panel/studies` using the lightweight catalog
+    cache (256 entries) so listing many runs never evicts the full-array trace cache."""
+    cache_key, meta_rows, test_years = _trace_cache_key(
+        folder, manifest, summary, summary_sha256, product, panel, rev, run_id
+    )
+    with _TRACE_CACHE_LOCK:
+        cached_total = _CATALOG_CACHE.get(cache_key)
+        if cached_total is not None:
+            if cached_total != meta_rows:
+                raise ValueError(
+                    f"Trace {run_id!r} manifest row count {meta_rows} does not match "
+                    f"array length {cached_total}"
+                )
+            _CATALOG_CACHE.move_to_end(cache_key)
+            return cached_total
+
+    _arrays, rows, _end_ns = _validate_trace_arrays(
+        folder, manifest, summary_sha256, product, panel, run_id, meta_rows, test_years
+    )
+    total = len(rows)
+    with _TRACE_CACHE_LOCK:
+        _CATALOG_CACHE[cache_key] = total
+        _CATALOG_CACHE.move_to_end(cache_key)
+        while len(_CATALOG_CACHE) > _CATALOG_CACHE_MAX:
+            _CATALOG_CACHE.popitem(last=False)
+    return total
+
+
+def _load_prepared_trace(
+    folder: Path,
+    manifest: dict,
+    summary: dict,
+    summary_sha256: str,
+    product: str,
+    panel,
+    rev: str,
+    run_id: str,
+) -> dict:
+    """Verify, validate, and cache one immutable trace generation's arrays, timestamps,
+    and (for bracket runs) full test-span one-position ledger equity."""
+    cache_key, meta_rows, test_years = _trace_cache_key(
+        folder, manifest, summary, summary_sha256, product, panel, rev, run_id
+    )
+    with _TRACE_CACHE_LOCK:
+        cached = _TRACE_CACHE.get(cache_key)
+        if cached is not None:
+            if cached["total"] != meta_rows:
+                raise ValueError(
+                    f"Trace {run_id!r} manifest row count {meta_rows} does not match "
+                    f"array length {cached['total']}"
+                )
+            _TRACE_CACHE.move_to_end(cache_key)
+            return cached
+
+    arrays, rows, end_ns = _validate_trace_arrays(
+        folder, manifest, summary_sha256, product, panel, run_id, meta_rows, test_years
+    )
+    study = manifest["study"]
+
+    def ts_of(row_idx: np.ndarray, at_open: bool = False) -> np.ndarray:
+        raw = np.asarray(end_ns[row_idx], dtype=np.int64)
+        if at_open:
+            raw = raw - research.MINUTE
+        return (raw // research.NS).astype(np.int64)
+
+    decision_t = ts_of(rows)
 
     if study == "bracket":
         entry_rows = arrays["entry_row"].astype(np.int64)
@@ -766,8 +863,6 @@ def _load_prepared_trace(
         # `next_open` exits (`hit == 0` and `exit_row == entry_row`) and gap-stop fills
         # (`exit_at_open == 1`) happen at the exit bar's opening boundary.
         entry_t = ts_of(entry_rows, at_open=is_next_open)
-        if len(rows) and ((entry_rows < rows).any() or (exit_rows < entry_rows).any()):
-            raise ValueError(f"Trace entry/exit rows are non-causal for {run_id!r}")
         if "exit_at_open" in arrays:
             exit_open = arrays["exit_at_open"].astype(bool)
         elif manifest.get("options", {}).get("stops") == "gap":
@@ -825,6 +920,10 @@ def _load_prepared_trace(
         prepared = dict(arrays=arrays, total=len(rows), ts=decision_t)
 
     with _TRACE_CACHE_LOCK:
+        _CATALOG_CACHE[cache_key] = len(rows)
+        _CATALOG_CACHE.move_to_end(cache_key)
+        while len(_CATALOG_CACHE) > _CATALOG_CACHE_MAX:
+            _CATALOG_CACHE.popitem(last=False)
         _TRACE_CACHE[cache_key] = prepared
         _TRACE_CACHE.move_to_end(cache_key)
         while len(_TRACE_CACHE) > _TRACE_CACHE_MAX:
