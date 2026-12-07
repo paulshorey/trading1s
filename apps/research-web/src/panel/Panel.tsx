@@ -1079,7 +1079,7 @@ function Workspace({
         Math.max(0, Math.min(axis.total - 1, (view.u0 + view.u1) / 2)),
       );
       if (by > 0) {
-        idx = lowerBound(eq.entry_t, midT + 1);
+        idx = lowerBound(eq.entry_t, Math.floor(midT) + 1);
       } else {
         idx = lowerBound(eq.entry_t, midT) - 1;
       }

@@ -680,9 +680,12 @@ def _stride_indices(idx: np.ndarray, cap: int) -> tuple[np.ndarray, int]:
     if n <= cap:
         return idx, 1
     stride = math.ceil(n / cap)
-    picked = idx[::stride]
+    picked = idx[::stride].copy()
     if picked[-1] != idx[-1]:
-        picked = np.append(picked, idx[-1])
+        if len(picked) >= cap:
+            picked[-1] = idx[-1]
+        else:
+            picked = np.append(picked, idx[-1])
     return picked, stride
 
 

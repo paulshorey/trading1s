@@ -49,7 +49,13 @@ try {
     );
   }
 
-  // Clear the Find condition: both selected studies must automatically load their traces.
+  // Clear the Find condition: wait for the unshaded window and both selected traces.
+  const windowRestored = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/window") &&
+      !r.url().includes("where=") &&
+      r.status() === 200,
+  );
   const bracketRestored = page.waitForResponse(
     (r) =>
       r.url().includes("/api/panel/trace") &&
@@ -67,7 +73,7 @@ try {
   await page.getByRole("button", { name: /Where/ }).click();
   const findSheet = page.getByRole("complementary", { name: "Find where" });
   await findSheet.getByRole("button", { name: "Clear" }).click();
-  await Promise.all([bracketRestored, volRestored]);
+  await Promise.all([windowRestored, bracketRestored, volRestored]);
 
   // 2. Open Study sheet, verify metadata, digest, and ledger trade stepping.
   await page.getByRole("button", { name: /Study/ }).click();
@@ -88,12 +94,19 @@ try {
   const nextTradeBtn = sheet.getByRole("button", { name: /Next ledger trade/ });
   if (await nextTradeBtn.isEnabled()) {
     const settledWindow = page.waitForResponse(
-      (r) => r.url().includes("/api/panel/window") && r.status() === 200,
+      (r) =>
+        r.url().includes("/api/panel/window") &&
+        r.url().includes("step=60") &&
+        r.status() === 200,
+    );
+    const settledTrace = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/panel/trace") &&
+        r.url().includes(`run=${bracketId}`) &&
+        r.status() === 200,
     );
     await nextTradeBtn.click();
-    await settledWindow;
-    // Wait briefly for the post-animation trace fetch to finish before step 3.
-    await page.waitForTimeout(250);
+    await Promise.all([settledWindow, settledTrace]);
   }
 
   // 3. Applying a Find condition while a study is active must hide study traces again.
@@ -102,13 +115,26 @@ try {
   await findAgain.getByLabel("Input of clause 1").selectOption("mom_60");
   await findAgain.getByLabel("Operator of clause 1").selectOption("<");
   await findAgain.getByLabel("Value of clause 1").fill("0");
+  const shadedWindow = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/window") &&
+      r.url().includes("where=") &&
+      r.status() === 200,
+  );
   await findAgain.getByRole("button", { name: "Shade" }).click();
+  await shadedWindow;
   await page.getByText("study traces hidden while shading").waitFor({
     timeout: 10000,
   });
   // 4. Digest mismatch between list and trace triggers a fresh /api/panel/studies fetch
   //    and recovers with a non-stale trace carrying the selected digest (even when the
   //    refreshed list returns the same digest as before, i.e., A -> B -> A).
+  const clearedWindow = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/window") &&
+      !r.url().includes("where=") &&
+      r.status() === 200,
+  );
   const restoredAfterClear = page.waitForResponse(
     (r) =>
       r.url().includes("/api/panel/trace") &&
@@ -116,7 +142,7 @@ try {
       r.status() === 200,
   );
   await findAgain.getByRole("button", { name: "Clear" }).click();
-  await restoredAfterClear;
+  await Promise.all([clearedWindow, restoredAfterClear]);
 
   const events = [];
   let injectedMismatch = false;

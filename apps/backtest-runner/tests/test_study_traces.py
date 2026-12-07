@@ -1612,3 +1612,8 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
     assert len(second_list["studies"]) == 17
     assert reloaded_warm["study"] == "volatility"
     assert np_loads == 0
+
+    # 3. Striding never exceeds `cap` while preserving both endpoints (e.g. 4000 -> 2000).
+    strided, stride = study_traces._stride_indices(np.arange(4000), 2000)
+    assert len(strided) == 2000 and stride == 2
+    assert int(strided[0]) == 0 and int(strided[-1]) == 3999
