@@ -172,30 +172,34 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
     labelled, missing, evidence = {}, [], []
     for label, names, options in declared_runs(inputs):
         fit = [by_name[n] for n in names]
-        study_id = studies._study_id(studies._identity("bracket", fit, options))
+        identity = studies._identity("bracket", fit, options)
+        study_id = studies._study_id(identity)
         folder = Path(out) / f"bracket-{study_id[:12]}"
         before = study_traces.committed_summary_bytes(folder)
         found = studies.stored("bracket", fit, out, **options)
         if found is None:
             missing.append(_command(names, options, root, out))
             continue
-        # The digest names the exact summary scored: one replaced while it was read (even
-        # via an A -> B -> A rollback between reads) is refused, and one stored again
-        # later under the same ID shows as a change. Both reads follow the folder's
-        # single authoritative commit pointer (`trace.json` when traced, else `summary.json`).
+        # Score the object parsed directly from `before` (the exact bytes hashed into
+        # `evidence`), validate its identity, and re-read `after` to catch concurrent
+        # replacement or an A -> B -> A interleaving.
         after = study_traces.committed_summary_bytes(folder)
-        if (
-            before is None
-            or after != before
-            or json.dumps(found, sort_keys=True, default=float)
-            != json.dumps(json.loads(before), sort_keys=True, default=float)
+        if before is None or after != before:
+            raise ValueError(f"A stored {label} run changed while it was read")
+        scored = json.loads(before)
+        if {k: scored.get(k) for k in identity} != json.loads(json.dumps(identity)):
+            raise ValueError(
+                f"{folder / 'summary.json'} was not made by this study on these inputs"
+            )
+        if json.dumps(found, sort_keys=True, default=float) != json.dumps(
+            scored, sort_keys=True, default=float
         ):
             raise ValueError(f"A stored {label} run changed while it was read")
-        if tuple(f["test_year"] for f in found["folds"]) != YEARS:
+        if tuple(f["test_year"] for f in scored["folds"]) != YEARS:
             raise ValueError(f"A stored {label} run does not hold the test years 2015 to 2022")
-        if found["inputs"] != inputs:
+        if scored["inputs"] != inputs:
             raise ValueError(f"A stored {label} run did not use the declared inputs")
-        labelled.setdefault(label, []).append(found)
+        labelled.setdefault(label, []).append(scored)
         evidence.append(
             dict(
                 label=label,

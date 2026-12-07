@@ -209,11 +209,13 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
                 digest = hashlib.sha256(npz_handle.read()).hexdigest()
             rows = len(arrays["row"]) if "row" in arrays else 0
             product_meta[product] = dict(file=out_file.name, rows=rows, sha256=digest)
+        options = _finite(trace.get("options", {}))
         gen_meta = dict(
             trace_version=TRACE_VERSION,
             study=trace["study"],
             study_id=study_id,
             summary_sha256=summary_sha256,
+            options=options,
             products=product_meta,
         )
         gen_meta_bytes = json.dumps(gen_meta, indent=1, allow_nan=False).encode("utf-8")
@@ -232,7 +234,7 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
             summary_sha256=summary_sha256,
             generation=final_name,
             created_at=datetime.now(UTC).isoformat(timespec="seconds"),
-            options=_finite(trace.get("options", {})),
+            options=options,
             products=product_meta,
         )
         payload = json.dumps(manifest, indent=1, allow_nan=False).encode("utf-8")
@@ -471,6 +473,7 @@ def _load_manifest_raw(folder: Path):
         or gen_meta.get("study") != manifest["study"]
         or gen_meta.get("study_id") != actual_study_id
         or gen_meta.get("summary_sha256") != summary_sha256
+        or gen_meta.get("options") != manifest["options"]
         or gen_meta.get("products") != manifest["products"]
     ):
         return None

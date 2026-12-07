@@ -1425,6 +1425,14 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
         study_traces.committed_summary_bytes(folder)
     with pytest.raises(ValueError, match="invalid or unverified trace manifest"):
         studies.stored("bracket", [gc], out_swap, **opts)
+    # Tampering with `options.offset` (or `seed`) in `trace.json` must also be rejected
+    # because `generation.json` binds the complete trace options object.
+    tampered_offset = json.loads(manifest_b_raw)
+    tampered_offset["options"] = tampered_offset["options"] | dict(offset=14)
+    (folder / study_traces.TRACE_MANIFEST).write_text(json.dumps(tampered_offset), encoding="utf-8")
+    assert study_traces.list_studies(charts, "GC", out_swap)["studies"] == []
+    with pytest.raises(FileNotFoundError):
+        study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
     # Restore B's valid manifest: chart endpoints AND current-summary reader succeed again.
     (folder / study_traces.TRACE_MANIFEST).write_text(manifest_b_raw, encoding="utf-8")
     assert [s["id"] for s in study_traces.list_studies(charts, "GC", out_swap)["studies"]] == [
@@ -1480,6 +1488,32 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
     assert study_traces.list_studies(charts, "GC", out_pooled)["studies"] == []
     with pytest.raises(FileNotFoundError):
         study_traces.load_trace(charts, "GC", pooled_folder.name, t0, t1, out_pooled)
+    # Also exercise the embedded `_product` check directly: overwrite `GC.npz` with `CL.npz`
+    # and match its checksum in BOTH `trace.json` and `generation.json` so only `_product`
+    # inside the `.npz` catches the cross-product swap.
+    pooled_manifest_dict = json.loads(pooled_manifest_orig)
+    pooled_gen_dir = pooled_folder / pooled_manifest_dict["generation"]
+    gc_npz = pooled_gen_dir / "GC.npz"
+    cl_npz = pooled_gen_dir / "CL.npz"
+    gc_npz_orig = gc_npz.read_bytes()
+    pooled_gen_meta_path = pooled_gen_dir / study_traces.GENERATION_META
+    pooled_gen_meta_orig = pooled_gen_meta_path.read_text(encoding="utf-8")
+    gc_npz.write_bytes(cl_npz.read_bytes())
+    cl_sha = pooled_manifest_dict["products"]["CL"]["sha256"]
+    forged_prod_manifest = json.loads(pooled_manifest_orig)
+    forged_prod_manifest["products"]["GC"]["sha256"] = cl_sha
+    (pooled_folder / study_traces.TRACE_MANIFEST).write_text(
+        json.dumps(forged_prod_manifest), encoding="utf-8"
+    )
+    forged_prod_gen = json.loads(pooled_gen_meta_orig)
+    forged_prod_gen["products"]["GC"]["sha256"] = cl_sha
+    pooled_gen_meta_path.write_text(json.dumps(forged_prod_gen), encoding="utf-8")
+    assert study_traces.list_studies(charts, "GC", out_pooled)["studies"] == []
+    with pytest.raises(ValueError, match="product file belongs to 'CL', not 'GC'"):
+        study_traces.load_trace(charts, "GC", pooled_folder.name, t0, t1, out_pooled)
+    # Restore original GC.npz, trace.json, and generation.json: GC returns its 0.1 forecast.
+    gc_npz.write_bytes(gc_npz_orig)
+    pooled_gen_meta_path.write_text(pooled_gen_meta_orig, encoding="utf-8")
     (pooled_folder / study_traces.TRACE_MANIFEST).write_text(pooled_manifest_orig, encoding="utf-8")
     assert [s["id"] for s in study_traces.list_studies(charts, "GC", out_pooled)["studies"]] == [
         pooled_folder.name
