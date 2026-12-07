@@ -122,6 +122,116 @@ export type PanelCatalog = Record<
   { panel: string; start: string; end: string; rows: number }
 >;
 
+export type PanelStudy = {
+  id: string;
+  study: "bracket" | "volatility";
+  study_id: string;
+  summary_sha256: string;
+  trace_version: number;
+  created_at: string;
+  products: string[];
+  options: Record<string, string | number | boolean | null>;
+  test_years: number[];
+  rows: number;
+  headline: Record<string, number | boolean | null>;
+};
+
+export type PanelStudies = {
+  product: string;
+  panel: string;
+  revision: string;
+  studies: PanelStudy[];
+};
+
+export type BracketDecisions = {
+  t: number[];
+  entry_t: number[];
+  exit_t: number[];
+  side: number[];
+  take: number[];
+  ledger: number[];
+  hit: number[];
+  forecast: (number | null)[];
+  chance: (number | null)[];
+  cost: (number | null)[];
+  gross: (number | null)[];
+  net: (number | null)[];
+  usd: (number | null)[];
+  decision_price: (number | null)[];
+  entry_price: (number | null)[];
+  stop_price: (number | null)[];
+  target_price: (number | null)[];
+  exit_price: (number | null)[];
+};
+
+export type BracketForecastSeries = {
+  t: number[];
+  forecast: (number | null)[];
+  cost: (number | null)[];
+  actual: (number | null)[];
+  take: number[];
+  count: number;
+  stride: number;
+};
+
+export type LedgerEquity = {
+  t: number[];
+  entry_t: number[];
+  trade_usd: (number | null)[];
+  cum_usd: (number | null)[];
+  trades: number;
+  net_usd: number;
+  drawdown_usd: number;
+};
+
+export type BracketTrace = {
+  product: string;
+  panel?: string;
+  revision: string;
+  run: string;
+  stale?: boolean;
+  digest_changed?: boolean;
+  study?: "bracket";
+  study_id?: string;
+  summary_sha256?: string;
+  trace_version?: number;
+  options?: Record<string, string | number | boolean | null>;
+  headline?: Record<string, number | boolean | null>;
+  count?: number;
+  total?: number;
+  decisions?: BracketDecisions | null;
+  forecast_series?: BracketForecastSeries;
+  equity?: LedgerEquity;
+};
+
+export type VolatilityTrace = {
+  product: string;
+  panel?: string;
+  revision: string;
+  run: string;
+  stale?: boolean;
+  digest_changed?: boolean;
+  study?: "volatility";
+  study_id?: string;
+  summary_sha256?: string;
+  trace_version?: number;
+  options?: Record<string, string | number | boolean | null>;
+  headline?: Record<string, number | boolean | null>;
+  count?: number;
+  total?: number;
+  horizon?: number;
+  series?: {
+    t: number[];
+    forecast: (number | null)[];
+    clock: (number | null)[];
+    actual: (number | null)[];
+    count: number;
+    stride: number;
+  };
+};
+
+export type PanelTrace = BracketTrace | VolatilityTrace;
+
 const query = (values: Record<string, string | number>) =>
   new URLSearchParams(
     Object.entries(values).map(([k, v]) => [k, String(v)]),
@@ -222,4 +332,23 @@ export const panels = {
     api<EventsData>("panel/events?" + query({ product, start, end, limit }), {
       signal,
     }),
+  studies: (product: string, revision: string, signal?: AbortSignal) =>
+    api<PanelStudies>("panel/studies?" + query({ product, revision }), {
+      signal,
+    }),
+  trace: <T extends PanelTrace>(
+    product: string,
+    run: string,
+    start: number,
+    end: number,
+    revision: string,
+    digest: string,
+    limit: number,
+    signal?: AbortSignal,
+  ) =>
+    api<T>(
+      "panel/trace?" +
+        query({ product, run, start, end, revision, digest, limit }),
+      { signal },
+    ),
 };

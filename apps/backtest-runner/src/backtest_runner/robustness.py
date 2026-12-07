@@ -5,6 +5,7 @@ correction here scores the same stored runs again.
 """
 
 import hashlib
+import json
 import shlex
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import numpy as np
 from strategy_core import research_stats as stats
 
 from . import panel as research
-from . import periods, studies
+from . import periods, studies, study_traces
 
 PRODUCT = "NQ"  # the only subject this declaration covers
 PRODUCTS = ("ES", "NQ", "CL", "GC", "ZN", "6E")  # the fit the lead came from, in order
@@ -171,28 +172,40 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
     labelled, missing, evidence = {}, [], []
     for label, names, options in declared_runs(inputs):
         fit = [by_name[n] for n in names]
-        study_id = studies._study_id(studies._identity("bracket", fit, options))
-        path = Path(out) / f"bracket-{study_id[:12]}" / "summary.json"
-        before = path.read_bytes() if path.exists() else None
+        identity = studies._identity("bracket", fit, options)
+        study_id = studies._study_id(identity)
+        folder = Path(out) / f"bracket-{study_id[:12]}"
+        before = study_traces.committed_summary_bytes(folder)
         found = studies.stored("bracket", fit, out, **options)
         if found is None:
             missing.append(_command(names, options, root, out))
             continue
-        # The digest names the exact summary scored: one replaced while it was read is
-        # refused, and one stored again later under the same ID shows as a change.
-        if before is None or path.read_bytes() != before:
+        # Score the object parsed directly from `before` (the exact bytes hashed into
+        # `evidence`), validate its identity, and re-read `after` to catch concurrent
+        # replacement or an A -> B -> A interleaving.
+        after = study_traces.committed_summary_bytes(folder)
+        if before is None or after != before:
             raise ValueError(f"A stored {label} run changed while it was read")
-        if tuple(f["test_year"] for f in found["folds"]) != YEARS:
+        scored = json.loads(before)
+        if {k: scored.get(k) for k in identity} != json.loads(json.dumps(identity)):
+            raise ValueError(
+                f"{folder / 'summary.json'} was not made by this study on these inputs"
+            )
+        if json.dumps(found, sort_keys=True, default=float) != json.dumps(
+            scored, sort_keys=True, default=float
+        ):
+            raise ValueError(f"A stored {label} run changed while it was read")
+        if tuple(f["test_year"] for f in scored["folds"]) != YEARS:
             raise ValueError(f"A stored {label} run does not hold the test years 2015 to 2022")
-        if found["inputs"] != inputs:
+        if scored["inputs"] != inputs:
             raise ValueError(f"A stored {label} run did not use the declared inputs")
-        labelled.setdefault(label, []).append(found)
+        labelled.setdefault(label, []).append(scored)
         evidence.append(
             dict(
                 label=label,
                 offset=options["offset"],
                 seed=options["seed"],
-                summary=path.parent.name,
+                summary=folder.name,
                 sha256=hashlib.sha256(before).hexdigest(),
             )
         )
@@ -235,5 +248,21 @@ def run(products, root=research.PANELS, out=studies.STUDIES):
     replaces this one."""
     panels = [research.latest(p, "development", root) for p in products]
     found = check(panels, root, out)
+    out_path = Path(out)
+    for item in found["evidence"]:
+        raw = study_traces.committed_summary_bytes(out_path / item["summary"])
+        if raw is not None and hashlib.sha256(raw).hexdigest() == item["sha256"]:
+            study_traces.archive_bytes(out_path, raw)
+            continue
+        archived = out_path / study_traces.EVIDENCE_DIR / f"{item['sha256']}.json"
+        if archived.is_file():
+            archived_raw = archived.read_bytes()
+            if hashlib.sha256(archived_raw).hexdigest() == item["sha256"]:
+                study_traces.archive_bytes(out_path, archived_raw)
+                continue
+        raise ValueError(
+            f"Evidence summary {item['summary']} ({item['sha256'][:12]}) "
+            "changed before verdict publication"
+        )
     identity = studies._identity("robustness", panels, {}, also=(__file__,))
     return studies._keep(identity | dict(evidence=found["evidence"]), found, out)

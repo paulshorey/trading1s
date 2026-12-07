@@ -16,14 +16,16 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from backtest_runner import bar_cli
+from backtest_runner import bar_cli, panel, studies
 from backtest_runner import rules as registry
 from backtest_runner.panel_chart import PanelCharts
 from test_panel_find import outcome_panel
+from test_studies import stored as stored_study_panel
 
 WEB = Path(__file__).resolve().parents[2] / "research-web"
 SCRIPT = WEB / "tests" / "panel-find.mjs"
 INVENTORY_SCRIPT = WEB / "tests" / "inventory-rules.mjs"
+STUDY_SCRIPT = WEB / "tests" / "panel-study.mjs"
 
 
 def _free_port():
@@ -137,6 +139,87 @@ def test_inventory_shows_closed_side_rule_results_in_the_browser(tmp_path, monke
         _wait(port, page)
         run = subprocess.run(
             [node, str(INVENTORY_SCRIPT), f"http://127.0.0.1:{port}"],
+            cwd=WEB,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        os.killpg(page.pid, signal.SIGTERM)
+        page.wait(timeout=20)
+        api.shutdown()
+        api.server_close()
+    if run.returncode == 77:
+        pytest.skip(run.stderr.strip())
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+@pytest.mark.slow
+def test_study_traces_on_panel_in_the_browser(tmp_path, monkeypatch):
+    import numpy as np
+
+    node, pnpm = shutil.which("node"), shutil.which("pnpm")
+    if not node or not pnpm or not (WEB / "node_modules" / "playwright-core").exists():
+        pytest.skip("Node, pnpm or the research-web dependencies are not installed")
+    panels_root = tmp_path / "panel"
+    studies_root = tmp_path / "studies"
+    built = stored_study_panel(panels_root / "GC-development-a", "GC", 3, True)
+    dates = np.load(built.folder / "base/date.npy").copy()
+    dates[dates < 20100607] += 600
+    np.save(built.folder / "base/date.npy", dates)
+    last_y = int(dates.max()) // 10000
+    manifest = built.manifest | dict(
+        period="development",
+        start="2010-06-07",
+        end=f"{last_y}-12-31",
+        rolls=[],
+        rows=len(dates),
+        calendar_edition="test",
+    )
+    (built.folder / "manifest.json").write_text(json.dumps(manifest))
+    assert panel.Panel(built.folder).product == "GC"
+
+    b_kept = studies.run(
+        "bracket",
+        ["GC"],
+        root=panels_root,
+        out=studies_root,
+        horizon=15,
+        every=15,
+        first_test=2015,
+        entry="next_open",
+    )
+    v_kept = studies.run(
+        "volatility",
+        ["GC"],
+        root=panels_root,
+        out=studies_root,
+        horizon=15,
+        every=15,
+        first_test=2015,
+    )
+    b_id = Path(b_kept["folder"]).name
+    v_id = Path(v_kept["folder"]).name
+
+    charts = PanelCharts(panels_root)
+    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(bar_cli, "studies_dir", lambda: studies_root)
+    api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    port = _free_port()
+    env = os.environ | {"RESEARCH_WEB_PORT": str(port), "RESEARCH_API_PORT": str(api.server_port)}
+    page = subprocess.Popen(
+        [pnpm, "exec", "vite", "--host", "127.0.0.1"],
+        cwd=WEB,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        _wait(port, page)
+        run = subprocess.run(
+            [node, str(STUDY_SCRIPT), f"http://127.0.0.1:{port}", b_id, v_id],
             cwd=WEB,
             capture_output=True,
             text=True,

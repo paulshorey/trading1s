@@ -114,8 +114,8 @@ export type Pane = {
   ticks?: number[];
   format?: (value: number) => string;
   layers: Layer[];
-  /** Values shown beside the title for the bucket under the cursor. */
-  legend?: (index: number | null) => LegendItem[];
+  /** Values shown beside the title for the bucket under the cursor (and optional pointer timestamp). */
+  legend?: (index: number | null, cursorT?: number | null) => LegendItem[];
 };
 
 export type Hit = { data: unknown; x: number; y: number };

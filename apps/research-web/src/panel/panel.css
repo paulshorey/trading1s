@@ -55,3 +55,28 @@ button.warn {
 .hint.error {
   color: #ff8f8f;
 }
+/* Study sheet */
+.study-card {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.02);
+}
+.study-meta {
+  font-size: 11.5px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.study-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 10px;
+  font-size: 12px;
+  margin-bottom: 8px;
+}
+.study-stats strong {
+  font-family: var(--mono);
+  font-weight: 500;
+  color: #dfe7ea;
+}

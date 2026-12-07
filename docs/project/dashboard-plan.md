@@ -1,6 +1,6 @@
 # Dashboard plan: see every input, signal and rule
 
-Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1, 2 and 3 are built, as the [inventory page and the panel explorer](../../apps/research-web/README.md#panel-explorer) with find-where, step 5's registry and study are built and not run, and step 6's panel pivots are built. Step 4 and step 6's certified rollout are not. The [inventory](inventory.md) lists what there is to show.
+Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1 through 5 and step 6's panel pivots are built: the [inventory page and panel explorer](../../apps/research-web/README.md#panel-explorer) with find-where and study traces, and step 5's [rule registry and `combine` study](rules.md) (built and not run). Step 6's certified rollout is not. The [inventory](inventory.md) lists what there is to show.
 
 ## What the signal explorer already does
 
@@ -58,6 +58,8 @@ A condition builder over inputs and signals, for example "60- and 240-minute mom
 
 ### 4. Rules and models on the chart
 
+**Built**, in `study_traces.py`, `studies.py` and the [panel explorer](../../apps/research-web/README.md#panel-explorer) (`Study` sheet, `S` key). `bracket` and `volatility` study runs publish versioned, atomic per-decision traces (`trace.json` + immutable `trace-v1-*` per-product `.npz` generation) beside `summary.json`, tied to `study_id` and `summary_sha256`. `studies._keep` publishes summaries atomically and archives every published summary (including overwritten bytes) by SHA-256 under `data/research/studies/evidence/<sha256>.json`, with `studies.evidence_by_digest` and `studies.verify_verdict` verifying all 64 recorded digests of a robustness verdict unchanged. On `/panel/`, `GET /api/panel/studies` lists verified traced runs matching the product's current panel and `GET /api/panel/trace` serves out-of-sample scorable rule decisions (those whose horizon stays within one contract and known coverage: hollow triangles declined, solid traded, stop/target boxes), forecast vs realized panes for bracket and volatility runs, and the one-position ledger equity pane. A browser test (`panel-study.mjs`) drives the flow in Chromium and a regression test verifies the 64-run failed verdict across an interrupted and retried trace rewrite. The plan was:
+
 A study run stores a trace beside its summary: for each decision, the row, the rule's side, the model's forecast, the cost, whether the policy took the trade, and the result with its exit row.
 
 - Markers show the rule's decisions, hollow where the model declined and solid where the policy traded, with the stop and target drawn as the simulator's trades are now.
@@ -85,7 +87,7 @@ The second route comes first. It puts the project's central idea, pivot structur
 
 ## Order
 
-Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed, then step 3 and step 5. Step 4 is next.
+Steps 1 and 2 came first and are built: they add no research risk and make everything that exists visible. Step 6's panel pivots followed, then step 3, step 5 and step 4.
 
 ## Decisions
 

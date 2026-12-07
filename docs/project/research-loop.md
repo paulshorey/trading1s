@@ -88,7 +88,7 @@ A label is missing when its horizon crosses a roll or an unknown minute. `same_d
 
 ## Studies
 
-`uv run research study NAME PRODUCT...` runs one study on the latest development panels and writes `data/research/studies/NAME-ID/summary.json`. Each summary carries the screen that was declared before the results were read, the options, the bracket distances and contract multipliers it read, the version of the model library, and a digest of the study and panel code. A stored summary is read back only when all of those match.
+`uv run research study NAME PRODUCT...` runs one study on the latest development panels and writes `data/research/studies/NAME-ID/summary.json`, archiving published summary bytes by SHA-256 under `data/research/studies/evidence/`. For summaries stored before evidence archiving existed (such as the 64 runs behind `robustness-50313b7f4ed8`), run `uv run research archive-evidence` once to idempotently copy all existing summaries into `evidence/` without altering any live folder or verdict. Each summary carries the screen that was declared before the results were read, the options, the bracket distances and contract multipliers it read, the version of the model library, and a digest of the study and panel code. A stored summary is read back only when all of those match.
 
 | Study | Question |
 | --- | --- |

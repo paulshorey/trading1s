@@ -68,6 +68,10 @@ def panel_charts():
     return PanelCharts(ROOT / "data/research/panel")
 
 
+def studies_dir():
+    return ROOT / "data/research/studies"
+
+
 def panel_route(name, params, method="GET"):
     """Chart data from the research panel. Every range is UTC seconds. Only `outcomes`
     writes: it records the look it serves, so it answers POST alone."""
@@ -101,16 +105,34 @@ def panel_route(name, params, method="GET"):
             revision=revision,
             read=read,
         )
-    if name not in ("timeline", "window", "events", "pivots", "find"):
+    if name not in ("timeline", "window", "events", "pivots", "find", "studies", "trace"):
         raise FileNotFoundError("Unknown panel route")
     product = one("product")
     if name == "timeline":
         return charts.timeline(product)
+    if name == "studies":
+        from .study_traces import list_studies
+
+        return list_studies(charts, product, studies_dir(), maybe("revision"))
     if name == "find":
         return charts.find(
             product, one("where"), maybe("after", int), maybe("before", int), maybe("revision")
         )
     start, end = int(one("start")), int(one("end"))
+    if name == "trace":
+        from .study_traces import DEFAULT_DECISION_LIMIT, load_trace
+
+        return load_trace(
+            charts,
+            product,
+            one("run"),
+            start,
+            end,
+            studies_dir(),
+            maybe("revision"),
+            int(params.get("limit", [str(DEFAULT_DECISION_LIMIT)])[0]),
+            maybe("digest"),
+        )
     if name == "events":
         return charts.events(product, start, end, int(params.get("limit", ["200"])[0]))
     if name == "pivots":
@@ -337,6 +359,11 @@ def main() -> None:
     )
     study.add_argument("--panels", type=Path, help="Folder holding the built panels")
     study.add_argument("--out", type=Path)
+    archive_ev = sub.add_parser(
+        "archive-evidence",
+        help="Idempotently copy published study summaries into the SHA-256 evidence archive",
+    )
+    archive_ev.add_argument("--out", type=Path, help="Studies directory")
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
@@ -351,6 +378,11 @@ def main() -> None:
             return
         if args.command == "serve":
             serve_json(args.port, BarHandler)
+            return
+        if args.command == "archive-evidence":
+            from . import studies
+
+            print(json.dumps(studies.archive_evidence(args.out or studies.STUDIES), indent=2))
             return
         if args.command == "study":
             from . import panel as research
