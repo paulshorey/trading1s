@@ -16,6 +16,7 @@ pass for already-published legacy summaries so prior verdicts (such as the 64 ru
 behind the NQ robustness check) remain verifiable without refitting.
 """
 
+import errno
 import fcntl
 import hashlib
 import json
@@ -114,23 +115,28 @@ def _fsync_dir(path: Path) -> None:
         os.close(fd)
 
 
-def _ensure_dir_durable(path: Path) -> None:
-    """Create `path` if absent and flush every newly created directory and its parent."""
-    path = Path(path)
-    missing: list[Path] = []
-    cur = path
-    while not cur.exists():
-        missing.append(cur)
+def _fsync_ancestors(path: Path) -> None:
+    """Flush `path` and every writable ancestor directory up to the filesystem root so any
+    newly created directory chain is durable even on retry after an earlier sync error."""
+    cur = Path(path).resolve()
+    while True:
+        try:
+            _fsync_dir(cur)
+        except OSError as exc:
+            if exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+                break
+            raise
         if cur.parent == cur:
             break
         cur = cur.parent
-    if not missing:
-        return
-    path.mkdir(parents=True, exist_ok=True)
-    for created in reversed(missing):
-        _fsync_dir(created)
-        if created.parent != created:
-            _fsync_dir(created.parent)
+
+
+def _ensure_dir_durable(path: Path) -> None:
+    """Create `path` if absent and flush it along with its ancestor directories."""
+    path = Path(path)
+    if not path.exists():
+        path.mkdir(parents=True, exist_ok=True)
+    _fsync_ancestors(path)
 
 
 def _write_atomic(path: Path, payload: bytes) -> None:
@@ -154,11 +160,6 @@ def publish_lock(folder: Path):
     """Serialize summary and trace publications targeting the same study folder."""
     folder = Path(folder)
     _ensure_dir_durable(folder)
-    out_dir = folder.parent
-    if out_dir != folder:
-        _fsync_dir(out_dir)
-        if out_dir.parent != out_dir:
-            _fsync_dir(out_dir.parent)
     with open(folder / ".publish.lock", "a+") as handle:
         fcntl.flock(handle, fcntl.LOCK_EX)
         try:
@@ -170,20 +171,17 @@ def publish_lock(folder: Path):
 def archive_bytes(out: Path, payload: bytes) -> str:
     """Store exact summary bytes under `<out>/evidence/<sha256>.json` if absent.
 
-    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/`, `out`, and
-    `out.parent` are synced on both creation and idempotent retry paths so a prior
-    directory-sync failure cannot leave the archive or first-use `--out` directory
-    entry undurable.
+    Returns the lowercase hex SHA-256 digest of `payload`. `evidence/` and its ancestors
+    are synced on both creation and idempotent retry paths so a prior directory-sync
+    failure at any newly created ancestor of `--out` cannot leave the archive undurable.
     """
     out = Path(out)
     digest = hashlib.sha256(payload).hexdigest()
     target = out / EVIDENCE_DIR / f"{digest}.json"
     if not (target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest):
         _write_atomic(target, payload)
-    _fsync_dir(target.parent)
-    _fsync_dir(out)
-    if out.parent != out:
-        _fsync_dir(out.parent)
+    else:
+        _fsync_ancestors(target.parent)
     return digest
 
 
@@ -281,6 +279,12 @@ def _safe_folder(studies_root: Path, run_id: str) -> Path:
     return folder
 
 
+def _strict_int(value, label: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(f"Expected integer for {label!r}, got {value!r}")
+    return value
+
+
 def _folds_in_development(summary: dict) -> bool:
     """Refuse any summary whose folds fall outside the development period."""
     folds = summary.get("folds", [])
@@ -291,9 +295,8 @@ def _folds_in_development(summary: dict) -> bool:
     for fold in folds:
         if not isinstance(fold, dict):
             return False
-        try:
-            year = int(fold.get("test_year", 0))
-        except (TypeError, ValueError):
+        year = fold.get("test_year", 0)
+        if not isinstance(year, int) or isinstance(year, bool):
             return False
         if not (min_year <= year <= max_year):
             return False
@@ -304,9 +307,11 @@ def _test_years(summary: dict) -> tuple[int, ...]:
     folds = summary.get("folds", [])
     if not isinstance(folds, list):
         return ()
-    return tuple(
-        sorted({int(f["test_year"]) for f in folds if isinstance(f, dict) and "test_year" in f})
-    )
+    years = []
+    for fold in folds:
+        if isinstance(fold, dict) and "test_year" in fold:
+            years.append(_strict_int(fold["test_year"], "test_year"))
+    return tuple(sorted(set(years)))
 
 
 def _summary_for_digest(folder: Path, digest: str):
@@ -465,10 +470,7 @@ def archive_existing_summaries(studies_root: Path) -> dict:
                 archive_bytes(root, raw)
                 archived += 1
     if ev_dir.is_dir():
-        _fsync_dir(ev_dir)
-        _fsync_dir(root)
-        if root.parent != root:
-            _fsync_dir(root.parent)
+        _fsync_ancestors(ev_dir)
     return dict(archived=archived, existing=existing, total=archived + existing)
 
 
@@ -529,7 +531,7 @@ def _headline(study: str, summary: dict, product: str) -> dict:
         raise ValueError("Expected list of fold mappings")
     return _finite(
         dict(
-            rows=sum(int(f.get("rows", 0)) for f in folds),
+            rows=sum(_strict_int(f.get("rows", 0), "rows") for f in folds),
             r2_model=mean.get("r2_model"),
             r2_clock=mean.get("r2_clock"),
             r2_model_over_clock=mean.get("r2_model_over_clock"),
@@ -561,12 +563,11 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                 meta = manifest.get("products", {}).get(product)
                 if not isinstance(meta, dict):
                     continue
-                _load_prepared_trace(
+                prepared = _load_prepared_trace(
                     entry, manifest, summary, summary_sha256, product, panel, rev, entry.name
                 )
                 study = manifest["study"]
-                folds = summary.get("folds", [])
-                test_years = [int(f["test_year"]) for f in folds if "test_year" in f]
+                test_years = list(_test_years(summary))
                 created_at = manifest.get("created_at", "")
                 if not isinstance(created_at, str):
                     continue
@@ -581,7 +582,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                         products=[p[0] for p in summary.get("panels", [])],
                         options=_finite(manifest.get("options", {})),
                         test_years=test_years,
-                        rows=int(meta.get("rows", 0)),
+                        rows=prepared["total"],
                         headline=_headline(study, summary, product),
                     )
                 )
@@ -592,6 +593,7 @@ def list_studies(charts, product: str, studies_root: Path, revision: str | None 
                 TypeError,
                 AttributeError,
                 IndexError,
+                OverflowError,
                 FileNotFoundError,
             ):
                 continue
@@ -676,6 +678,12 @@ def _load_prepared_trace(
     n_decisions = len(arrays["row"]) if np.asarray(arrays["row"]).ndim == 1 else -1
     if n_decisions < 0:
         raise ValueError(f"Trace {run_id!r} has non-1D row array")
+    meta_rows = _strict_int(meta.get("rows"), "rows")
+    if meta_rows != n_decisions:
+        raise ValueError(
+            f"Trace {run_id!r} manifest row count {meta_rows} does not match array length "
+            f"{n_decisions}"
+        )
     int_names = BRACKET_INT_ARRAYS if study == "bracket" else VOLATILITY_INT_ARRAYS
     bool_int_names = BRACKET_BOOL_INT_ARRAYS if study == "bracket" else ()
     float_names = BRACKET_FLOAT_ARRAYS if study == "bracket" else VOLATILITY_FLOAT_ARRAYS
@@ -908,7 +916,7 @@ def load_trace(
     return base | dict(
         count=len(idx),
         total=prepared["total"],
-        horizon=int(manifest.get("options", {}).get("horizon", 60)),
+        horizon=_strict_int(manifest.get("options", {}).get("horizon", 60), "horizon"),
         series=dict(
             t=ts[pick].tolist(),
             forecast=_finite_list(arrays["forecast"][pick], 4),

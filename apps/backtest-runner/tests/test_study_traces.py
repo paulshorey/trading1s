@@ -351,24 +351,27 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert not list(orphan_folder.glob(".trace-v*"))
     assert not (orphan_folder / study_traces.TRACE_MANIFEST).exists()
 
-    # 7. First-use `--out` retry after syncing `out.parent` fails: on retry, `out` already
-    #    exists on disk, yet `out.parent`, `out`, and `evidence/` must all be synced before
-    #    `_keep` reports success.
-    fresh_parent = tmp_path / "fresh_parent"
-    fresh_parent.mkdir()
+    # 7. First-use nested `--out` retry after syncing an existing ancestor fails: leave
+    #    `fresh_parent` absent under `fresh_root` (`--out fresh_root/fresh_parent/brand_new_out`),
+    #    fail `_fsync_dir` on `fresh_root`, and verify that retrying `_keep` reaches
+    #    `fresh_root`, `fresh_parent`, `fresh_out`, and `evidence/` before returning success.
+    fresh_root = tmp_path / "fresh_root"
+    fresh_root.mkdir()
+    fresh_parent = fresh_root / "fresh_parent"
     fresh_out = fresh_parent / "brand_new_out"
+    assert not fresh_parent.exists()
     fresh_id = studies._identity("bracket", [six[1]], dict(horizon=60, offset=0, seed=79))
 
-    def fail_on_fresh_parent(path):
-        if Path(path) == fresh_parent:
-            raise OSError("fresh parent dir sync failed")
+    def fail_on_fresh_root(path):
+        if Path(path) == fresh_root.resolve():
+            raise OSError("fresh ancestor dir sync failed")
         return real_fsync_dir(path)
 
     with monkeypatch.context() as cut:
-        cut.setattr(study_traces, "_fsync_dir", fail_on_fresh_parent)
-        with pytest.raises(OSError, match="fresh parent dir sync failed"):
+        cut.setattr(study_traces, "_fsync_dir", fail_on_fresh_root)
+        with pytest.raises(OSError, match="fresh ancestor dir sync failed"):
             studies._keep(fresh_id, dict(folds=[dict(test_year=2015)], rev=1), fresh_out)
-    assert fresh_out.is_dir()
+    assert fresh_parent.is_dir() and fresh_out.is_dir()
 
     fresh_synced: list[Path] = []
     with monkeypatch.context() as rec:
@@ -378,9 +381,10 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
             lambda p: (fresh_synced.append(Path(p)), real_fsync_dir(p))[1],
         )
         studies._keep(fresh_id, dict(folds=[dict(test_year=2015)], rev=1), fresh_out)
-    assert fresh_parent in fresh_synced
-    assert fresh_out in fresh_synced
-    assert (fresh_out / study_traces.EVIDENCE_DIR) in fresh_synced
+    assert fresh_root.resolve() in fresh_synced
+    assert fresh_parent.resolve() in fresh_synced
+    assert fresh_out.resolve() in fresh_synced
+    assert (fresh_out / study_traces.EVIDENCE_DIR).resolve() in fresh_synced
 
     # 8. `robustness.run` refuses to publish a verdict if a legacy unarchived evidence
     #    summary mutates between `check()` and publication, leaves no verdict on disk,
@@ -1087,6 +1091,62 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     )
     null_ledger_run = Path(null_ledger_kept["folder"]).name
 
+    # 10. A digest-valid trace whose manifest sets `products.GC.rows` to JSON `1e309`
+    #     (parsed as `inf`, which previously raised `OverflowError` during `int()`).
+    inf_rows_id = studies._identity("volatility", [gc], dict(horizon=15, seed=209))
+    inf_rows_kept = studies._keep(
+        inf_rows_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    inf_rows_folder = Path(inf_rows_kept["folder"])
+    raw_manifest_text = (inf_rows_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    (inf_rows_folder / study_traces.TRACE_MANIFEST).write_text(
+        raw_manifest_text.replace('"rows": 1', '"rows": 1e309'), encoding="utf-8"
+    )
+    inf_rows_run = inf_rows_folder.name
+
+    # 11. A digest-valid trace whose manifest `products.GC.rows` disagrees with `len(row)`.
+    mismatch_rows_id = studies._identity("volatility", [gc], dict(horizon=15, seed=210))
+    mismatch_rows_kept = studies._keep(
+        mismatch_rows_id,
+        dict(folds=[dict(test_year=2015)]),
+        out,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    mismatch_rows_folder = Path(mismatch_rows_kept["folder"])
+    mismatch_manifest = json.loads(
+        (mismatch_rows_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    )
+    mismatch_manifest["products"]["GC"]["rows"] = 99
+    (mismatch_rows_folder / study_traces.TRACE_MANIFEST).write_text(
+        json.dumps(mismatch_manifest), encoding="utf-8"
+    )
+    mismatch_rows_run = mismatch_rows_folder.name
+
     charts = PanelCharts(root)
     listed = study_traces.list_studies(charts, "GC", out)
     assert [s["id"] for s in listed["studies"]] == [healthy_id]
@@ -1110,3 +1170,7 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
         study_traces.load_trace(charts, "GC", bad_mean_run, t0, t1, out)
     with pytest.raises(ValueError, match="Expected mapping"):
         study_traces.load_trace(charts, "GC", null_ledger_run, t0, t1, out)
+    with pytest.raises(ValueError, match="Expected integer for 'rows'"):
+        study_traces.load_trace(charts, "GC", inf_rows_run, t0, t1, out)
+    with pytest.raises(ValueError, match="does not match array length"):
+        study_traces.load_trace(charts, "GC", mismatch_rows_run, t0, t1, out)
