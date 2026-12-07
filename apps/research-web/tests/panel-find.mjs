@@ -218,10 +218,13 @@ try {
 
   // A check with non-default settings (All products, Enter at the close) reloaded WHILE IN
   // FLIGHT (after the server logs it, before any error fires) keeps its recovery action
-  // even after completing another play read on ES; retrying replays All products + close
-  // entry + the original ID, survives a 500 across close/reopen, and recovers Look 2.
+  // even after completing another play read AND when it is the oldest of >24 unresolved
+  // failed reads; retrying replays All products + close entry + the original ID, survives
+  // a 500 across close/reopen, and recovers Look 2 with one check in the log.
   aborting = true;
   let checkAttempt = 0;
+  let firstCheckId = "";
+  let retryCheckId = "";
   let releaseFail;
   const failGate = new Promise((resolve) => (releaseFail = resolve));
   let serverLogged;
@@ -229,13 +232,15 @@ try {
   let releaseInflight;
   const inflightGate = new Promise((resolve) => (releaseInflight = resolve));
   await page.route("**/api/panel/outcomes*", async (route) => {
-    const isCheck = new URL(route.request().url()).searchParams.get("span") === "check";
+    const reqUrl = new URL(route.request().url());
+    const isCheck = reqUrl.searchParams.get("span") === "check";
     if (!isCheck) {
       await route.continue();
       return;
     }
     checkAttempt += 1;
     if (checkAttempt === 1) {
+      firstCheckId = reqUrl.searchParams.get("read") || "";
       await route.fetch(); // logged on server (Look 2), held in flight until reload
       serverLogged();
       await inflightGate;
@@ -247,7 +252,10 @@ try {
         contentType: "application/json",
         body: JSON.stringify({ error: "Research API failed" }),
       });
-    } else await route.continue();
+    } else {
+      retryCheckId = reqUrl.searchParams.get("read") || "";
+      await route.continue();
+    }
   });
   await sheet.getByLabel("Products").selectOption("all");
   await sheet.getByLabel("Entry").selectOption("close");
@@ -255,15 +263,41 @@ try {
   await sheet.getByText(/development comparison/).waitFor();
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await loggedGate;
+  // Seed 25 newer unresolved failed records so the real check is the oldest of 26
+  // unresolved reads; reload, then trigger a save via a play read and verify the real
+  // check is never evicted and still sends its exact original read ID.
+  await page.evaluate(() => {
+    const key = "trading1s.panel.reads.v1";
+    const list = JSON.parse(sessionStorage.getItem(key) || "[]");
+    for (let i = 0; i < 25; i++)
+      list.push({
+        key: `synthetic-failed-${i}`,
+        id: `synthetic-failed-${i}`,
+        request: {
+          chosen: ["NQ"],
+          scope: "one",
+          where: `mom_60 > ${i}`,
+          span: "play",
+          entry: "next_open",
+          revision: "other-rev",
+        },
+        status: "failed",
+        message: "synthetic failure",
+        updatedAt: Date.now() + 1000 + i,
+      });
+    sessionStorage.setItem(key, JSON.stringify(list));
+  });
   await page.reload();
   releaseInflight();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
   await sheet.getByText(/interrupted before its answer arrived/).waitFor();
-  // Complete a separate play read on ES (Look 3): the failed check's recovery must stay.
+  // Complete a separate play read on ES (Look 3): triggers saveRecords with 26 unresolved
+  // entries; the real failed check (oldest) must survive eviction.
   await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
   await card.getByText(/Look 3 in the log/).waitFor({ timeout: 20000 });
-  await page.keyboard.press("Escape");
+  await page.reload();
+  await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
   await sheet
     .getByRole("button", { name: "Retry failed 2019–2022 check" })
@@ -279,6 +313,10 @@ try {
   await card.getByText(/2019 to 2022/).waitFor({ timeout: 20000 });
   await card.getByText(/in ES NQ\. Entry at the close\./).waitFor();
   await page.unroute("**/api/panel/outcomes*");
+  if (!firstCheckId || retryCheckId !== firstCheckId)
+    failures.push(
+      `retried check changed read ID: ${firstCheckId} -> ${retryCheckId}`,
+    );
   // Retrying the logged check returns its original look number and counts at Look 2.
   await card.getByText(/Look 2 in the log/).waitFor();
   await card.getByText(/2 looks, 1 check\./).waitFor();
@@ -307,7 +345,8 @@ try {
   aborting = false;
 
   // A card that arrives after the sheet closed survives switching products AND a full
-  // page refresh before the user reopens Find.
+  // page refresh — even when sessionStorage quota rejects the full card payload and only
+  // the compact recovery metadata is saved, recovering Look 4 without logging a new look.
   let releaseCard;
   const cardGate = new Promise((resolve) => (releaseCard = resolve));
   let savedCardJson;
@@ -333,17 +372,33 @@ try {
   )
     failures.push("a second read was allowed while one was pending");
   await page.keyboard.press("Escape");
+  // Force the full sessionStorage write (holding the card payload) to hit quota while
+  // allowing the compact recovery fallback write to succeed.
+  await page.evaluate(() => {
+    const orig = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) {
+      if (k === "trading1s.panel.reads.v1" && v.includes('"horizons"'))
+        throw new DOMException("Quota exceeded", "QuotaExceededError");
+      return orig.call(this, k, v);
+    };
+  });
   releaseCard();
   await cardAnswered;
   await page.unroute("**/api/panel/outcomes*");
   await product.selectOption("ES");
   await page.getByText("Research panel · one minute").waitFor();
   await product.blur();
-  // Refresh BEFORE opening Find: the background-delivered card must still appear.
+  // Refresh BEFORE opening Find: quota stripped the card, so Retry recovers Look 4 under
+  // its original read ID with zero new log entries.
   await page.reload();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
-  await card.getByText(/Look 4 in the log/).waitFor();
+  await sheet.getByText(/could not be cached in this tab/).first().waitFor();
+  await sheet
+    .getByRole("button", { name: "Retry failed 2010–2018 read" })
+    .first()
+    .click();
+  await card.getByText(/Look 4 in the log/).waitFor({ timeout: 20000 });
   await card.getByText(/4 looks, 1 check\./).waitFor();
 
   // Changing the shaded condition hides the previous condition's card, and a late response
@@ -406,30 +461,6 @@ try {
   await sheet
     .getByRole("button", { name: "Retry failed 2019–2022 check" })
     .waitFor({ timeout: 20000 });
-  // Seed 26 completed records alongside the failed check so eviction runs without dropping it.
-  await page.evaluate(() => {
-    const key = "trading1s.panel.reads.v1";
-    const list = JSON.parse(sessionStorage.getItem(key) || "[]");
-    for (let i = 0; i < 26; i++)
-      list.push({
-        key: `synthetic-done-${i}`,
-        id: `synthetic-${i}`,
-        request: {
-          chosen: ["ES"],
-          scope: "one",
-          where: `mom_60 > ${i}`,
-          span: "play",
-          entry: "next_open",
-          revision: "old",
-        },
-        status: "done",
-        updatedAt: i + 1,
-      });
-    sessionStorage.setItem(key, JSON.stringify(list));
-  });
-  await page.reload();
-  await page.getByRole("button", { name: "Where ✓" }).waitFor();
-  await page.keyboard.press("w");
   await sheet
     .getByRole("button", { name: "Retry failed 2019–2022 check" })
     .click();

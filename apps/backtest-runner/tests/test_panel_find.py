@@ -193,12 +193,24 @@ def test_the_routes_serve_find_on_get_and_outcomes_on_post_only(tmp_path, monkey
         "find", dict(product=["ES"], where=["mom_60 < 0"], after=[str(ends[0])])
     )
     assert found["at"] == ends[10]
+    revision = charts._load("ES").revision
     params = dict(products=["ES"], where=["mom_60 > 0"])
     with pytest.raises(FileNotFoundError):
         bar_cli.panel_route("outcomes", params)
     with pytest.raises(FileNotFoundError):
         bar_cli.panel_route("find", params, "POST")
-    card = bar_cli.panel_route("outcomes", params, "POST")
+    # Omitting revision or read at the HTTP boundary is refused and logs nothing.
+    for incomplete in (
+        params,
+        params | dict(revision=[revision]),
+        params | dict(read=["page-read-0"]),
+    ):
+        with pytest.raises(ValueError, match="revision and read"):
+            bar_cli.panel_route("outcomes", incomplete, "POST")
+    assert not (tmp_path / "looks.jsonl").exists()
+    card = bar_cli.panel_route(
+        "outcomes", params | dict(revision=[revision], read=["page-read-0"]), "POST"
+    )
     assert card["look"]["number"] == 1 and (tmp_path / "looks.jsonl").exists()
     window = dict(
         product=["ES"],
@@ -215,7 +227,14 @@ def test_a_retry_after_a_lost_answer_is_the_same_look(tmp_path, monkeypatch):
     charts = PanelCharts(tmp_path / "panel")
     monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
     looks = tmp_path / "looks.jsonl"
-    params = dict(products=["ES"], where=["mom_60 > 0"], span=["check"], read=["page-read-1"])
+    revision = charts._load("ES").revision
+    params = dict(
+        products=["ES"],
+        where=["mom_60 > 0"],
+        span=["check"],
+        revision=[revision],
+        read=["page-read-1"],
+    )
     # The look is logged, then the answer is lost; the page retries with the same read.
     lost = bar_cli.panel_route("outcomes", params, "POST")
     retry = bar_cli.panel_route("outcomes", params | dict(where=["mom_60>0"]), "POST")
@@ -292,20 +311,29 @@ def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
     monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
     server = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{server.server_port}/api/panel/outcomes?products=ES&where=mom_60%3E0"
+    revision = charts._load("ES").revision
+    base_url = (
+        f"http://127.0.0.1:{server.server_port}/api/panel/outcomes?products=ES&where=mom_60%3E0"
+    )
+    url = f"{base_url}&revision={revision}"
     try:
+        header = {bar_cli.WRITE_HEADER: "research-web"}
         with pytest.raises(urllib.error.HTTPError) as refused:
-            urllib.request.urlopen(urllib.request.Request(url, method="POST"))
+            urllib.request.urlopen(urllib.request.Request(url + "&read=page-read-0", method="POST"))
         assert refused.value.code == 400
+        # Missing revision or read is rejected with 400 and logs nothing.
+        for missing in (base_url, url, base_url + "&read=page-read-0"):
+            with pytest.raises(urllib.error.HTTPError) as bad:
+                urllib.request.urlopen(
+                    urllib.request.Request(missing, method="POST", headers=header)
+                )
+            assert bad.value.code == 400
         assert not (tmp_path / "looks.jsonl").exists()
-        sent = urllib.request.Request(
-            url, method="POST", headers={bar_cli.WRITE_HEADER: "research-web"}
-        )
+        sent = urllib.request.Request(url + "&read=page-read-1", method="POST", headers=header)
         with urllib.request.urlopen(sent) as answer:
             assert json.load(answer)["look"]["number"] == 1
         # A read ID reused for another card is a conflict, which the page answers with a
         # new read; other refusals keep the ID.
-        header = {bar_cli.WRITE_HEADER: "research-web"}
         first = urllib.request.Request(url + "&read=page-read-9", method="POST", headers=header)
         urllib.request.urlopen(first).close()
         clash = urllib.request.Request(
@@ -315,7 +343,7 @@ def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
             urllib.request.urlopen(clash)
         assert conflict.value.code == 409
         rebuilt = urllib.request.Request(
-            url + "&revision=old-revision&read=page-read-9", method="POST", headers=header
+            base_url + "&revision=old-revision&read=page-read-9", method="POST", headers=header
         )
         with pytest.raises(urllib.error.HTTPError) as stale:
             urllib.request.urlopen(rebuilt)
@@ -353,7 +381,7 @@ def test_flat_moves_from_the_next_open_count_as_flat_and_serve_as_json(tmp_path,
         np.save(folder / "labels" / f"fwd_{h}.npy", np.full(n, 1 / 3 / np.sqrt(h), np.float32))
     charts = PanelCharts(tmp_path / "panel")
     monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
-    params = dict(products=["ES"], where=["mom_60 > 0"], span=["check"])
+    params = dict(products=["ES"], where=["mom_60 > 0"], span=["check"], read=["flat-read-1"])
     with pytest.raises(ValueError, match="rebuilt"):
         bar_cli.panel_route("outcomes", params | dict(revision=["old"]), "POST")
     assert not (tmp_path / "looks.jsonl").exists()  # a refused card is not a look

@@ -89,14 +89,17 @@ def panel_route(name, params, method="GET"):
     if name == "outcomes":
         from .panel_find import outcomes
 
+        revision, read = maybe("revision"), maybe("read")
+        if not revision or not read:
+            raise ValueError("Send revision and read to record a look")
         return outcomes(
             charts,
             names("products"),
             one("where"),
             params.get("span", ["play"])[0],
             params.get("entry", ["next_open"])[0],
-            revision=maybe("revision"),
-            read=maybe("read"),
+            revision=revision,
+            read=read,
         )
     if name not in ("timeline", "window", "events", "pivots", "find"):
         raise FileNotFoundError("Unknown panel route")

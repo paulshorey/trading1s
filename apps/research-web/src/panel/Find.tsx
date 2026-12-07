@@ -234,18 +234,26 @@ function loadRecords(): Map<string, ReadRecord> {
           typeof (item as ReadRecord).request?.where === "string"
         ) {
           const rec = item as ReadRecord;
-          // A reload found an in-flight read whose old fetch is gone: offer recovery.
-          result.set(
-            rec.key,
-            rec.status === "inflight"
-              ? {
-                  ...rec,
-                  status: "failed",
-                  message:
-                    "The previous read was interrupted before its answer arrived.",
-                }
-              : rec,
-          );
+          // A reload found an in-flight read whose old fetch is gone, or a completed read
+          // whose card payload was dropped by a quota fallback: offer recovery with the
+          // original ID so viewing it does not log a second look.
+          if (rec.status === "inflight") {
+            result.set(rec.key, {
+              ...rec,
+              status: "failed",
+              message:
+                "The previous read was interrupted before its answer arrived.",
+            });
+          } else if (rec.status === "done" && rec.card === undefined) {
+            result.set(rec.key, {
+              ...rec,
+              status: "failed",
+              message:
+                "The card could not be cached in this tab: retry to view it without logging a new look.",
+            });
+          } else {
+            result.set(rec.key, rec);
+          }
         }
       }
       return result;
@@ -273,10 +281,19 @@ function saveRecords(records: Map<string, ReadRecord>) {
   try {
     write([...records.values()]);
   } catch {
-    // If card payloads hit storage quota, keep the recovery metadata without older cards.
+    // If card payloads hit storage quota, drop the payloads and mark those completed
+    // reads recoverable so refreshing can still fetch them under their original read IDs.
     try {
-      const compact = [...records.values()].map((r) =>
-        r.status === "done" ? { ...r, card: undefined } : r,
+      const compact: ReadRecord[] = [...records.values()].map((r) =>
+        r.status === "done"
+          ? {
+              ...r,
+              status: "failed",
+              card: undefined,
+              message:
+                "The card could not be cached in this tab: retry to view it without logging a new look.",
+            }
+          : r,
       );
       write(compact);
     } catch {
