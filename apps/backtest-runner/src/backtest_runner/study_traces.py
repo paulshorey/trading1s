@@ -36,6 +36,7 @@ from . import periods
 
 TRACE_VERSION = 1
 TRACE_MANIFEST = "trace.json"
+GENERATION_META = "generation.json"
 EVIDENCE_DIR = "evidence"
 DEFAULT_DECISION_LIMIT = 1500
 DECISION_LIMIT = 2000
@@ -199,12 +200,27 @@ def stage_trace(folder: Path, study_id: str, summary_sha256: str, trace: dict):
         bound_digest = np.array(summary_sha256, dtype="U64")
         for product, arrays in sorted(trace["products"].items()):
             out_file = staging_dir / f"{product}.npz"
-            np.savez_compressed(out_file, **arrays, _summary_sha256=bound_digest)
+            bound_product = np.array(product, dtype="U32")
+            np.savez_compressed(
+                out_file, **arrays, _summary_sha256=bound_digest, _product=bound_product
+            )
             with open(out_file, "r+b") as npz_handle:
                 os.fsync(npz_handle.fileno())
                 digest = hashlib.sha256(npz_handle.read()).hexdigest()
             rows = len(arrays["row"]) if "row" in arrays else 0
             product_meta[product] = dict(file=out_file.name, rows=rows, sha256=digest)
+        gen_meta = dict(
+            trace_version=TRACE_VERSION,
+            study=trace["study"],
+            study_id=study_id,
+            summary_sha256=summary_sha256,
+            products=product_meta,
+        )
+        gen_meta_bytes = json.dumps(gen_meta, indent=1, allow_nan=False).encode("utf-8")
+        with open(staging_dir / GENERATION_META, "wb") as handle:
+            handle.write(gen_meta_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
         _fsync_dir(staging_dir)
         os.replace(staging_dir, final_dir)
         renamed = True
@@ -359,6 +375,13 @@ def _load_manifest_raw(folder: Path):
         return None
     if not isinstance(manifest.get("products"), dict):
         return None
+    for prod_name, prod_meta in manifest["products"].items():
+        if (
+            not isinstance(prod_name, str)
+            or not isinstance(prod_meta, dict)
+            or prod_meta.get("file") != f"{prod_name}.npz"
+        ):
+            return None
     options = manifest.get("options")
     if not isinstance(options, dict):
         return None
@@ -434,6 +457,22 @@ def _load_manifest_raw(folder: Path):
     ):
         return None
     if not (folder / gen).is_dir():
+        return None
+    gen_meta_path = folder / gen / GENERATION_META
+    if not gen_meta_path.is_file():
+        return None
+    try:
+        gen_meta = json.loads(gen_meta_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if (
+        not isinstance(gen_meta, dict)
+        or gen_meta.get("trace_version") != TRACE_VERSION
+        or gen_meta.get("study") != manifest["study"]
+        or gen_meta.get("study_id") != actual_study_id
+        or gen_meta.get("summary_sha256") != summary_sha256
+        or gen_meta.get("products") != manifest["products"]
+    ):
         return None
     return raw_summary, summary, manifest, summary_sha256
 
@@ -669,6 +708,10 @@ def _trace_cache_key(
     meta = manifest.get("products", {}).get(product)
     if not isinstance(meta, dict):
         raise FileNotFoundError(f"Product {product} is not in trace {folder.name}")
+    if meta.get("file") != f"{product}.npz":
+        raise ValueError(
+            f"Trace {run_id!r} product {product!r} points to unexpected file {meta.get('file')!r}"
+        )
     meta_rows = _strict_int(meta.get("rows"), "rows")
     if meta_rows < 0:
         raise ValueError(f"Trace {run_id!r} has negative manifest row count {meta_rows}")
@@ -714,6 +757,13 @@ def _validate_trace_arrays(
     bound = arrays["_summary_sha256"]
     if bound.ndim != 0 or str(bound.item()) != summary_sha256:
         raise ValueError(f"Trace {run_id!r} generation digest does not match summary_sha256")
+    if "_product" not in arrays:
+        raise ValueError(f"Trace {run_id!r} is missing bound product identity")
+    bound_prod = arrays["_product"]
+    if bound_prod.ndim != 0 or str(bound_prod.item()) != product:
+        raise ValueError(
+            f"Trace {run_id!r} product file belongs to {bound_prod.item()!r}, not {product!r}"
+        )
     end_ns = panel.base("end_ns")
     dates = np.asarray(panel.base("date"), dtype=np.int64)
     n_rows = len(end_ns)

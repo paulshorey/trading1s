@@ -1144,8 +1144,14 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     )
     inf_rows_folder = Path(inf_rows_kept["folder"])
     raw_manifest_text = (inf_rows_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    inf_gen = json.loads(raw_manifest_text)["generation"]
     (inf_rows_folder / study_traces.TRACE_MANIFEST).write_text(
         raw_manifest_text.replace('"rows": 1', '"rows": 1e309'), encoding="utf-8"
+    )
+    inf_gen_path = inf_rows_folder / inf_gen / study_traces.GENERATION_META
+    inf_gen_path.write_text(
+        inf_gen_path.read_text(encoding="utf-8").replace('"rows": 1', '"rows": 1e309'),
+        encoding="utf-8",
     )
     inf_rows_run = inf_rows_folder.name
 
@@ -1176,6 +1182,12 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     (mismatch_rows_folder / study_traces.TRACE_MANIFEST).write_text(
         json.dumps(mismatch_manifest), encoding="utf-8"
     )
+    mismatch_gen_path = (
+        mismatch_rows_folder / mismatch_manifest["generation"] / study_traces.GENERATION_META
+    )
+    mismatch_gen = json.loads(mismatch_gen_path.read_text(encoding="utf-8"))
+    mismatch_gen["products"]["GC"]["rows"] = 99
+    mismatch_gen_path.write_text(json.dumps(mismatch_gen), encoding="utf-8")
     mismatch_rows_run = mismatch_rows_folder.name
 
     # 12. Digest-valid volatility and bracket traces with `"horizon": 1e309`, deleted
@@ -1315,20 +1327,30 @@ def test_catalog_omits_malformed_manifest_and_incomplete_arrays_while_keeping_he
     with pytest.raises(ValueError, match="does not match array length"):
         study_traces.load_trace(charts, "GC", mismatch_rows_run, t0, t1, out)
 
-    # 13. Warm cache first on the healthy sibling, then mutate ONLY `products.GC.rows`
-    #     in `trace.json` (leaving `.npz` and summary unchanged) -> cache hit must NOT
-    #     bypass row-count validation on either `list_studies` or `load_trace`.
+    # 13. Warm cache first on the healthy sibling, then mutate `products.GC.rows`
+    #     (leaving `.npz` and summary unchanged) -> cache hit must NOT bypass row-count
+    #     validation on either `list_studies` or `load_trace`.
     healthy_folder = Path(healthy_kept["folder"])
     healthy_manifest_path = healthy_folder / study_traces.TRACE_MANIFEST
     healthy_manifest_orig = healthy_manifest_path.read_text(encoding="utf-8")
+    healthy_gen = json.loads(healthy_manifest_orig)["generation"]
+    healthy_gen_path = healthy_folder / healthy_gen / study_traces.GENERATION_META
+    healthy_gen_orig = healthy_gen_path.read_text(encoding="utf-8")
     tampered_manifest = json.loads(healthy_manifest_orig)
     tampered_manifest["products"]["GC"]["rows"] = 999999
     healthy_manifest_path.write_text(json.dumps(tampered_manifest), encoding="utf-8")
+    tampered_gen = json.loads(healthy_gen_orig)
+    tampered_gen["products"]["GC"]["rows"] = 999999
+    healthy_gen_path.write_text(json.dumps(tampered_gen), encoding="utf-8")
     assert study_traces.list_studies(charts, "GC", out)["studies"] == []
     with pytest.raises(ValueError, match="does not match array length"):
         study_traces.load_trace(charts, "GC", healthy_id, t0, t1, out)
     healthy_manifest_path.write_text(
         healthy_manifest_orig.replace(f'"rows": {served["total"]}', '"rows": 1e309'),
+        encoding="utf-8",
+    )
+    healthy_gen_path.write_text(
+        healthy_gen_orig.replace(f'"rows": {served["total"]}', '"rows": 1e309'),
         encoding="utf-8",
     )
     assert study_traces.list_studies(charts, "GC", out)["studies"] == []
@@ -1388,16 +1410,22 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
     with pytest.raises(FileNotFoundError):
         study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
     # Even if the generation directory were also renamed to match A's 12-char prefix,
-    # `_summary_sha256` embedded inside B's `.npz` still rejects the mismatch!
+    # `generation.json` inside the directory STILL rejects the mismatch for BOTH the
+    # chart endpoints AND the current-summary reader (`committed_summary_bytes` /
+    # `studies.stored`), while `_summary_sha256` inside `.npz` backs it up.
     forged_gen = f"trace-v1-{sha_a[:12]}-forged000001"
     shutil.copytree(folder / manifest_b["generation"], folder / forged_gen)
     (folder / study_traces.TRACE_MANIFEST).write_text(
         json.dumps(mismatched | dict(generation=forged_gen)), encoding="utf-8"
     )
     assert study_traces.list_studies(charts, "GC", out_swap)["studies"] == []
-    with pytest.raises(ValueError, match="generation digest does not match"):
+    with pytest.raises(FileNotFoundError):
         study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
-    # Restore B's valid manifest: both endpoints succeed again.
+    with pytest.raises(ValueError, match="invalid or unverified trace manifest"):
+        study_traces.committed_summary_bytes(folder)
+    with pytest.raises(ValueError, match="invalid or unverified trace manifest"):
+        studies.stored("bracket", [gc], out_swap, **opts)
+    # Restore B's valid manifest: chart endpoints AND current-summary reader succeed again.
     (folder / study_traces.TRACE_MANIFEST).write_text(manifest_b_raw, encoding="utf-8")
     assert [s["id"] for s in study_traces.list_studies(charts, "GC", out_swap)["studies"]] == [
         folder.name
@@ -1405,13 +1433,68 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
     restored = study_traces.load_trace(charts, "GC", folder.name, t0, t1, out_swap)
     assert restored["summary_sha256"] == manifest_b["summary_sha256"]
     assert restored["equity"]["net_usd"] == 250.0
+    assert (
+        hashlib.sha256(study_traces.committed_summary_bytes(folder)).hexdigest()
+        == manifest_b["summary_sha256"]
+    )
+    assert studies.stored("bracket", [gc], out_swap, **opts)["ledger"]["GC"]["net_usd"] == 250.0
+
+    # 1b. Pooled two-product run: swapping `products["GC"]` with `products["CL"]` in
+    #     `trace.json` must be rejected by both `list_studies` and `load_trace`, and
+    #     restoring the original mapping makes both succeed again.
+    cl = built[1]
+    cl_dates = np.asarray(cl.base("date"), dtype=np.int64)
+    cl_in_2015 = int(np.flatnonzero(cl_dates // 10000 == 2015)[0])
+    out_pooled = tmp_path / "pooled_swap"
+    pooled_id = studies._identity("volatility", [gc, cl], dict(horizon=15))
+    pooled_kept = studies._keep(
+        pooled_id,
+        dict(folds=[dict(test_year=2015)]),
+        out_pooled,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                ),
+                "CL": dict(
+                    row=np.array([cl_in_2015], dtype=np.int32),
+                    forecast=np.array([0.9], dtype=np.float32),
+                    clock=np.array([0.5], dtype=np.float32),
+                    actual=np.array([0.8], dtype=np.float32),
+                ),
+            },
+        ),
+    )
+    pooled_folder = Path(pooled_kept["folder"])
+    pooled_manifest_orig = (pooled_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    swapped_prod = json.loads(pooled_manifest_orig)
+    swapped_prod["products"]["GC"] = swapped_prod["products"]["CL"]
+    (pooled_folder / study_traces.TRACE_MANIFEST).write_text(
+        json.dumps(swapped_prod), encoding="utf-8"
+    )
+    assert study_traces.list_studies(charts, "GC", out_pooled)["studies"] == []
+    with pytest.raises(FileNotFoundError):
+        study_traces.load_trace(charts, "GC", pooled_folder.name, t0, t1, out_pooled)
+    (pooled_folder / study_traces.TRACE_MANIFEST).write_text(pooled_manifest_orig, encoding="utf-8")
+    assert [s["id"] for s in study_traces.list_studies(charts, "GC", out_pooled)["studies"]] == [
+        pooled_folder.name
+    ]
+    gc_restored = study_traces.load_trace(charts, "GC", pooled_folder.name, t0, t1, out_pooled)
+    assert gc_restored["series"]["forecast"][0] == pytest.approx(0.1, abs=1e-4)
 
     # 2. Listing 17 valid runs (> _TRACE_CACHE_MAX = 16) uses the lightweight catalog cache
-    #    so a second `list_studies` call performs zero `.npz` decompressions.
+    #    so a second `list_studies` call performs zero `.npz` decompressions AND never
+    #    evicts a previously warmed full trace from `_TRACE_CACHE`.
     out_many = tmp_path / "many_runs"
+    many_ids = []
     for seed in range(17):
         v_id = studies._identity("volatility", [gc], dict(horizon=15, seed=seed))
-        studies._keep(
+        kept_many = studies._keep(
             v_id,
             dict(folds=[dict(test_year=2015)]),
             out_many,
@@ -1428,6 +1511,9 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
                 },
             ),
         )
+        many_ids.append(Path(kept_many["folder"]).name)
+    # Warm one full trace in `_TRACE_CACHE` BEFORE listing all 17 runs.
+    study_traces.load_trace(charts, "GC", many_ids[0], t0, t1, out_many)
     first_list = study_traces.list_studies(charts, "GC", out_many)
     assert len(first_list["studies"]) == 17
     np_loads = 0
@@ -1441,5 +1527,7 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
     with monkeypatch.context() as ctx:
         ctx.setattr(study_traces.np, "load", counting_load)
         second_list = study_traces.list_studies(charts, "GC", out_many)
+        reloaded_warm = study_traces.load_trace(charts, "GC", many_ids[0], t0, t1, out_many)
     assert len(second_list["studies"]) == 17
+    assert reloaded_warm["study"] == "volatility"
     assert np_loads == 0
