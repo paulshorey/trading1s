@@ -291,14 +291,17 @@ function Workspace({
   const [studyRefresh, setStudyRefresh] = useState(0);
   const [studyListEpoch, setStudyListEpoch] = useState(0);
   const [studiesLoading, setStudiesLoading] = useState(false);
-  const [studiesError, setStudiesError] = useState<string>();
+  const [listError, setListError] = useState<string>();
+  const [bracketError, setBracketError] = useState<string>();
+  const [volError, setVolError] = useState<string>();
   const [bracketTrace, setBracketTrace] = useState<BracketTrace | null>(null);
   const [viewBracketTrace, setViewBracketTrace] = useState<BracketTrace | null>(
     null,
   );
   const [volTrace, setVolTrace] = useState<VolatilityTrace | null>(null);
   const [tradeNote, setTradeNote] = useState<string>();
-  const digestRetries = useRef(0);
+  const bracketRetries = useRef(0);
+  const volRetries = useRef(0);
   const [found, setFound] = useState<string>();
   /** The run start the view was last moved to, cleared on any separate navigation. */
   const anchor = useRef<number | null>(null);
@@ -627,7 +630,7 @@ function Workspace({
   useEffect(() => {
     const controller = new AbortController();
     setStudiesLoading(true);
-    setStudiesError(undefined);
+    setListError(undefined);
     panels
       .studies(product, timeline.revision, controller.signal)
       .then((next) => {
@@ -642,7 +645,7 @@ function Workspace({
       })
       .catch((e: Error) => {
         if (controller.signal.aborted) return;
-        setStudiesError(e.message);
+        setListError(e.message);
         setStudiesLoading(false);
       });
     return () => controller.abort();
@@ -666,6 +669,14 @@ function Workspace({
   const activeBracketDigest = activeBracketStudy?.summary_sha256 ?? "";
   const activeVol = activeVolStudy?.id ?? "";
   const activeVolDigest = activeVolStudy?.summary_sha256 ?? "";
+  useEffect(() => {
+    bracketRetries.current = 0;
+    setBracketError(undefined);
+  }, [activeBracket]);
+  useEffect(() => {
+    volRetries.current = 0;
+    setVolError(undefined);
+  }, [activeVol]);
   // Like outcome labels, study traces carry realized outcomes and are suspended while a
   // Find condition is shaded so conditional outcomes are read only through What followed.
   const studiesHidden = where !== "" && (activeBracket !== "" || activeVol !== "");
@@ -701,20 +712,20 @@ function Workspace({
           return;
         }
         if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
-          if (digestRetries.current < 2) {
-            digestRetries.current++;
+          if (bracketRetries.current < 2) {
+            bracketRetries.current++;
             setStudyRefresh((n) => n + 1);
           } else {
-            setStudiesError("Study run changed repeatedly while loading");
+            setBracketError("Bracket run changed repeatedly while loading");
           }
           return;
         }
-        digestRetries.current = 0;
-        setStudiesError(undefined);
+        bracketRetries.current = 0;
+        setBracketError(undefined);
         setBracketTrace(next);
       })
       .catch((e: Error) => {
-        if (!controller.signal.aborted) setStudiesError(e.message);
+        if (!controller.signal.aborted) setBracketError(e.message);
       });
     return () => controller.abort();
   }, [
@@ -766,9 +777,16 @@ function Workspace({
           return;
         }
         if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
-          setStudyRefresh((n) => n + 1);
+          if (bracketRetries.current < 2) {
+            bracketRetries.current++;
+            setStudyRefresh((n) => n + 1);
+          } else {
+            setBracketError("Bracket run changed repeatedly while loading");
+          }
           return;
         }
+        bracketRetries.current = 0;
+        setBracketError(undefined);
         setViewBracketTrace(next);
       })
       .catch(() => undefined);
@@ -778,6 +796,7 @@ function Workspace({
     product,
     activeBracket,
     activeBracketDigest,
+    studyListEpoch,
     traceViewStart,
     traceViewEnd,
     timeline.revision,
@@ -818,20 +837,20 @@ function Workspace({
           return;
         }
         if (next.digest_changed || next.summary_sha256 !== activeVolDigest) {
-          if (digestRetries.current < 2) {
-            digestRetries.current++;
+          if (volRetries.current < 2) {
+            volRetries.current++;
             setStudyRefresh((n) => n + 1);
           } else {
-            setStudiesError("Study run changed repeatedly while loading");
+            setVolError("Volatility run changed repeatedly while loading");
           }
           return;
         }
-        digestRetries.current = 0;
-        setStudiesError(undefined);
+        volRetries.current = 0;
+        setVolError(undefined);
         setVolTrace(next);
       })
       .catch((e: Error) => {
-        if (!controller.signal.aborted) setStudiesError(e.message);
+        if (!controller.signal.aborted) setVolError(e.message);
       });
     return () => controller.abort();
   }, [
@@ -846,6 +865,9 @@ function Workspace({
     onStale,
   ]);
   const shownVolTrace = where ? null : volTrace;
+  const studiesError =
+    [listError, bracketError, volError].filter(Boolean).join(" · ") ||
+    undefined;
 
   // Keep the address shareable.
   useEffect(() => {

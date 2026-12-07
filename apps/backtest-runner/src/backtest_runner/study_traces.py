@@ -207,6 +207,16 @@ def _summary_for_digest(folder: Path, digest: str):
     return None
 
 
+IDENTITY_KEYS = ("study", "panels", "peers", "options", "terms", "estimator", "code")
+
+
+def _summary_study_id(summary: dict):
+    if not all(k in summary for k in IDENTITY_KEYS):
+        return None
+    identity = {k: summary[k] for k in IDENTITY_KEYS}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+
 def load_manifest(folder: Path):
     """Load and verify a folder's `trace.json` single atomic pointer and its exact
     digest-matched summary (from `summary.json` or immutable `evidence/`), or None."""
@@ -230,6 +240,13 @@ def load_manifest(folder: Path):
     if manifest.get("study") not in ("bracket", "volatility"):
         return None
     if manifest.get("study") != summary.get("study"):
+        return None
+    actual_study_id = _summary_study_id(summary)
+    if (
+        actual_study_id is None
+        or manifest.get("study_id") != actual_study_id
+        or folder.name != f"{summary['study']}-{actual_study_id[:12]}"
+    ):
         return None
     if not _folds_in_development(summary):
         return None
@@ -432,15 +449,18 @@ def load_trace(
         decision_t = ts_of(rows)
         # `next_open` enters at the opening boundary of `entry_row` (`end_ns - 60s`),
         # not its close, so first-bar exits keep their full 60-second duration and
-        # post-closure entries sit at the reopen open. A `next_open` entry already beyond
-        # a bracket closes immediately at the open (`hit == 0` and `exit_row == entry_row`).
+        # post-closure entries sit at the reopen open. Both immediate beyond-bracket
+        # `next_open` exits (`hit == 0` and `exit_row == entry_row`) and gap-stop fills
+        # (`exit_at_open == 1`) happen at the exit bar's opening boundary.
         entry_t = ts_of(entry_rows, at_open=is_next_open)
-        raw_exit_t = ts_of(exit_rows)
+        exit_open = (
+            arrays["exit_at_open"].astype(bool)
+            if "exit_at_open" in arrays
+            else np.zeros(len(rows), dtype=bool)
+        )
         if is_next_open:
-            immediate = (arrays["hit"] == 0) & (exit_rows == entry_rows)
-            exit_t = np.where(immediate, entry_t, raw_exit_t)
-        else:
-            exit_t = raw_exit_t
+            exit_open = exit_open | ((arrays["hit"] == 0) & (exit_rows == entry_rows))
+        exit_t = np.where(exit_open, ts_of(exit_rows, at_open=True), ts_of(exit_rows))
         close_arr = np.asarray(panel.base("close"), dtype=np.float64)
         decision_price = close_arr[rows]
 

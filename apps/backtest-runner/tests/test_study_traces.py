@@ -404,10 +404,16 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
     with pytest.raises(ValueError, match="digest mismatch"):
         study_traces.load_trace(charts, "GC", v_folder.name, t0, t1, out, rev)
 
-    # Tampering trace.json's summary_sha256 (pointing to a missing/mismatched digest)
-    # invalidates the trace manifest cleanly.
-    bad_manifest = b_manifest | dict(summary_sha256="0" * 64)
-    (b_folder / study_traces.TRACE_MANIFEST).write_text(json.dumps(bad_manifest))
+    # Pointing trace.json at a REAL valid archived summary digest from a DIFFERENT run
+    # (different study_id / options) must also be rejected cleanly.
+    other_id = studies._identity("bracket", [gc, built[1]], dict(horizon=60, entry="next_open"))
+    other_kept = studies._keep(other_id, dict(folds=[dict(test_year=2015)]), out)
+    other_sha = hashlib.sha256(
+        (Path(other_kept["folder"]) / "summary.json").read_bytes()
+    ).hexdigest()
+    assert (out / study_traces.EVIDENCE_DIR / f"{other_sha}.json").is_file()
+    swapped_manifest = b_manifest | dict(summary_sha256=other_sha)
+    (b_folder / study_traces.TRACE_MANIFEST).write_text(json.dumps(swapped_manifest))
     assert study_traces.load_manifest(b_folder) is None
     after = bar_cli.panel_route("studies", {"product": ["GC"], "revision": [rev]})
     assert b_folder.name not in {s["id"] for s in after["studies"]}
@@ -472,23 +478,29 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
                 # Trade 0: consecutive bar, exits in the VERY FIRST bar (hit=+1 -> 60s duration).
                 # Trade 1: decision right before closure, enters at reopen bar's open.
                 # Trade 2: immediate beyond-bracket exit at open (hit=0, exit_row==entry_row).
-                row=np.array([consec, closure, consec + 2], dtype=np.int32),
-                entry_row=np.array([consec + 1, closure + 1, consec + 3], dtype=np.int32),
-                exit_row=np.array([consec + 1, closure + 2, consec + 3], dtype=np.int32),
-                side=np.array([1, -1, 1], dtype=np.int8),
-                take=np.array([1, 1, 1], dtype=np.uint8),
-                ledger=np.array([1, 1, 0], dtype=np.uint8),
-                hit=np.array([1, -1, 0], dtype=np.int8),
-                forecast=np.array([0.2, 0.2, 0.2], dtype=np.float32),
-                chance=np.array([0.6, 0.6, 0.6], dtype=np.float32),
-                cost=np.array([0.05, 0.05, 0.05], dtype=np.float32),
-                gross=np.array([2.0, -1.0, 0.0], dtype=np.float32),
-                net=np.array([1.95, -1.05, -0.05], dtype=np.float32),
-                usd=np.array([200.0, -100.0, -5.0], dtype=np.float32),
-                entry_price=np.array([1800.0, 1810.0, 1820.0], dtype=np.float64),
-                stop_price=np.array([1795.0, 1815.0, 1815.0], dtype=np.float64),
-                target_price=np.array([1810.0, 1800.0, 1830.0], dtype=np.float64),
-                exit_price=np.array([1810.0, 1815.0, 1820.0], dtype=np.float64),
+                # Trade 3: later-bar gap stop filled at bar open (hit=-1, exit_at_open=1).
+                row=np.array([consec, closure, consec + 2, consec + 5], dtype=np.int32),
+                entry_row=np.array(
+                    [consec + 1, closure + 1, consec + 3, consec + 6], dtype=np.int32
+                ),
+                exit_row=np.array(
+                    [consec + 1, closure + 2, consec + 3, consec + 9], dtype=np.int32
+                ),
+                side=np.array([1, -1, 1, 1], dtype=np.int8),
+                take=np.array([1, 1, 1, 1], dtype=np.uint8),
+                ledger=np.array([1, 1, 0, 1], dtype=np.uint8),
+                hit=np.array([1, -1, 0, -1], dtype=np.int8),
+                exit_at_open=np.array([0, 0, 0, 1], dtype=np.uint8),
+                forecast=np.array([0.2, 0.2, 0.2, 0.2], dtype=np.float32),
+                chance=np.array([0.6, 0.6, 0.6, 0.6], dtype=np.float32),
+                cost=np.array([0.05, 0.05, 0.05, 0.05], dtype=np.float32),
+                gross=np.array([2.0, -1.0, 0.0, -1.4], dtype=np.float32),
+                net=np.array([1.95, -1.05, -0.05, -1.45], dtype=np.float32),
+                usd=np.array([200.0, -100.0, -5.0, -145.0], dtype=np.float32),
+                entry_price=np.array([1800.0, 1810.0, 1820.0, 1830.0], dtype=np.float64),
+                stop_price=np.array([1795.0, 1815.0, 1815.0, 1825.0], dtype=np.float64),
+                target_price=np.array([1810.0, 1800.0, 1830.0, 1840.0], dtype=np.float64),
+                exit_price=np.array([1810.0, 1815.0, 1820.0, 1823.0], dtype=np.float64),
             )
         },
     )
@@ -516,9 +528,11 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
     # Immediate beyond-bracket exit: exit_t equals entry_t (opening boundary, zero duration).
     assert d["entry_t"][2] == int((ends_ns[consec + 3] - panel.MINUTE) // panel.NS)
     assert d["exit_t"][2] == d["entry_t"][2]
+    # Later-bar gap stop: exit_t is the stop bar's opening boundary (`end_ns - 60s`).
+    assert d["exit_t"][3] == int((ends_ns[consec + 9] - panel.MINUTE) // panel.NS)
 
 
-def test_combine_publish_archives_both_original_and_rewritten_summaries(dev_panels, tmp_path):
+def test_combine_publish_archives_legacy_overwritten_and_new_summaries(dev_panels, tmp_path):
     from backtest_runner import combine
 
     _, built = dev_panels
@@ -527,9 +541,13 @@ def test_combine_publish_archives_both_original_and_rewritten_summaries(dev_pane
     first = combine._publish(identity, dict(run=1), out)
     folder = Path(first["folder"])
     sha_first = hashlib.sha256((folder / "summary.json").read_bytes()).hexdigest()
+    # Remove evidence/ so the first summary is a legacy pre-archive summary.json.
+    shutil.rmtree(out / study_traces.EVIDENCE_DIR)
+    assert not (out / study_traces.EVIDENCE_DIR).exists()
     combine._publish(identity, dict(run=2), out)
     sha_second = hashlib.sha256((folder / "summary.json").read_bytes()).hexdigest()
     assert sha_first != sha_second
-    _, data1 = studies.evidence_by_digest(out, folder.name, sha_first)
-    _, data2 = studies.evidence_by_digest(out, folder.name, sha_second)
-    assert data1["run"] == 1 and data2["run"] == 2
+    # Read both directly from evidence/<sha>.json to prove both were archived.
+    ev = out / study_traces.EVIDENCE_DIR
+    assert json.loads((ev / f"{sha_first}.json").read_bytes())["run"] == 1
+    assert json.loads((ev / f"{sha_second}.json").read_bytes())["run"] == 2

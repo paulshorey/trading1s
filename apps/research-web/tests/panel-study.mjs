@@ -171,11 +171,45 @@ try {
   if (!recoveredBody?.equity) {
     failures.push("recovered trace missing equity payload");
   }
+  await page.waitForTimeout(100);
   if (await studyAgain.getByRole("alert").count()) {
     failures.push("Study sheet kept an error alert after successful digest recovery");
   }
   await page.unroute("**/api/panel/trace*");
   await page.unroute("**/api/panel/studies*");
+
+  // 5. Repeated bracket digest mismatches with a healthy sibling volatility run must
+  //    stop retrying and display the bracket error alert (never cleared by volatility).
+  await page.route("**/api/panel/trace*", async (route) => {
+    const url = route.request().url();
+    if (url.includes(`run=${bracketId}`)) {
+      const response = await route.fetch();
+      const body = await response.json();
+      await route
+        .fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            product: body.product,
+            run: bracketId,
+            revision: body.revision,
+            stale: true,
+            digest_changed: true,
+            summary_sha256: "e".repeat(64),
+          }),
+        })
+        .catch(() => {});
+      return;
+    }
+    await route.continue().catch(() => {});
+  });
+  await studyAgain.getByLabel("Bracket run").selectOption("");
+  await studyAgain.getByLabel("Bracket run").selectOption(bracketId);
+  await studyAgain
+    .getByRole("alert")
+    .filter({ hasText: "Bracket run changed repeatedly" })
+    .waitFor({ timeout: 10000 });
+  await page.unroute("**/api/panel/trace*");
 } finally {
   await browser.close();
 }

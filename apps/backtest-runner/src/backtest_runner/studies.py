@@ -556,6 +556,7 @@ def bracket_model(
                     stop_px_all[test],
                     target_px_all[test],
                     exit_px_all[test],
+                    ((hit[test] < 0) & (gap[test] > 0) & (stops == "gap")),
                 )
             )
     all_dates = np.concatenate([k[0] for k in kept])
@@ -644,6 +645,7 @@ def bracket_model(
     stop_p_all = np.concatenate([t[6] for t in traced])
     target_p_all = np.concatenate([t[7] for t in traced])
     exit_p_all = np.concatenate([t[8] for t in traced])
+    exit_open_all = np.concatenate([t[9] for t in traced])
     trace_products = {}
     for p in panels:
         mine = np.flatnonzero(names_of == p.product)
@@ -656,6 +658,7 @@ def bracket_model(
             take=take[order].astype(np.uint8),
             ledger=held[order].astype(np.uint8),
             hit=hit_all[order].astype(np.int8),
+            exit_at_open=exit_open_all[order].astype(np.uint8),
             forecast=forecast_all[order].astype(np.float32),
             chance=chance_all[order].astype(np.float32),
             cost=cost_all[order].astype(np.float32),

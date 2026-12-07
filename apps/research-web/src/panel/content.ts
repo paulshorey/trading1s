@@ -478,7 +478,7 @@ export function buildPanelContent(input: {
       legend: (index, cursorT) => {
         if (index === null) return [];
         const atT = cursorT ?? t[index];
-        const k = lowerBound(eq.t, atT + 1) - 1;
+        const k = upperBound(eq.t, atT) - 1;
         const cum = k < 0 ? 0 : (eq.cum_usd[k] ?? 0);
         return [
           { label: "closed", value: String(k + 1) },
@@ -724,9 +724,20 @@ function classText([, , side, , cls]: PanelPivot) {
   return (cls > 0 ? "H" : "L") + (side > 0 ? "H" : "L");
 }
 
+function upperBound(values: ArrayLike<number>, target: number): number {
+  let lo = 0;
+  let hi = values.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (values[mid] <= target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 function nearestAt(seriesT: number[], target: number): number {
   if (!seriesT.length) return -1;
-  const k = lowerBound(seriesT, target + 1) - 1;
+  const k = upperBound(seriesT, target) - 1;
   return k >= 0 ? k : -1;
 }
 
