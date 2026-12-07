@@ -147,6 +147,26 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     still_online = study_traces.load_manifest(target_folder)
     assert still_online is not None and still_online[2] == new_sha
 
+    # 3c. Writer paused/killed AFTER `trace.json` commits and BEFORE `summary.json` updates:
+    #     readers following the single `trace.json` pointer must STILL resolve the complete
+    #     new generation + archived summary with zero downtime or 404.
+    third_result = rewritten_result | dict(third_commit=True)
+    orig_write_atomic = study_traces._write_atomic
+
+    def crash_on_summary_compat(path, payload):
+        if Path(path) == target_folder / "summary.json":
+            raise OSError("writer exited after trace.json commit")
+        return orig_write_atomic(path, payload)
+
+    with monkeypatch.context() as cut:
+        cut.setattr(study_traces, "_write_atomic", crash_on_summary_compat)
+        with pytest.raises(OSError, match=r"writer exited after trace\.json commit"):
+            studies._keep(identity, third_result, tmp_path, trace=fake_trace)
+    after_crash = study_traces.load_manifest(target_folder)
+    assert after_crash is not None
+    assert after_crash[0].get("third_commit") is True
+    assert after_crash[2] == after_crash[1]["summary_sha256"]
+
     # 4. Read all 64 original summaries against their recorded digests with the failed
     #    verdict unchanged. The rewritten folder's original bytes come from evidence/.
     verified = studies.verify_verdict(verdict_path, out=tmp_path)
@@ -156,6 +176,31 @@ def test_failed_verdict_evidence_survives_interrupted_and_retried_trace_rewrite(
     assert Path(verified["resolved"][0]["source"]).parent.name == study_traces.EVIDENCE_DIR
     assert verified["resolved"][0]["sha256"] == original_sha
     assert "rewritten_for_trace" not in verified["resolved"][0]["summary_data"]
+
+
+def test_robustness_check_rejects_aba_rollback_interleaving(tmp_path, monkeypatch):
+    digest = hashlib.sha256("\n".join(SHARED).encode()).hexdigest()
+    monkeypatch.setattr(robustness, "INPUTS_DIGEST", digest)
+    six = fakes()
+    runs = robustness.declared_runs(studies._inputs(six))
+    store_all(tmp_path, six, runs)
+
+    # Simulate A -> B -> A: `summary.json` equals A before and after, while the middle
+    # `studies.stored` read observed B.
+    real_stored = studies.stored
+    tripped = False
+
+    def observe_b(name, panels, out, **options):
+        nonlocal tripped
+        found = real_stored(name, panels, out, **options)
+        if not tripped:
+            tripped = True
+            return found | dict(offset=99)
+        return found
+
+    monkeypatch.setattr(studies, "stored", observe_b)
+    with pytest.raises(ValueError, match="pooled run changed while it was read"):
+        robustness.check(six, out=tmp_path)
 
 
 def test_concurrent_trace_publications_serialize_and_retain_published_generations(
@@ -359,8 +404,10 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
     with pytest.raises(ValueError, match="digest mismatch"):
         study_traces.load_trace(charts, "GC", v_folder.name, t0, t1, out, rev)
 
-    # Tampering summary.json invalidates its trace manifest.
-    (b_folder / "summary.json").write_text((b_folder / "summary.json").read_text() + " ")
+    # Tampering trace.json's summary_sha256 (pointing to a missing/mismatched digest)
+    # invalidates the trace manifest cleanly.
+    bad_manifest = b_manifest | dict(summary_sha256="0" * 64)
+    (b_folder / study_traces.TRACE_MANIFEST).write_text(json.dumps(bad_manifest))
     assert study_traces.load_manifest(b_folder) is None
     after = bar_cli.panel_route("studies", {"product": ["GC"], "revision": [rev]})
     assert b_folder.name not in {s["id"] for s in after["studies"]}
@@ -422,25 +469,26 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
         options=dict(horizon=15, entry="next_open", stops="gap", cost_model="base"),
         products={
             "GC": dict(
-                # Trade 0: consecutive bar, exits in the VERY FIRST bar (exit_row == entry_row).
+                # Trade 0: consecutive bar, exits in the VERY FIRST bar (hit=+1 -> 60s duration).
                 # Trade 1: decision right before closure, enters at reopen bar's open.
-                row=np.array([consec, closure], dtype=np.int32),
-                entry_row=np.array([consec + 1, closure + 1], dtype=np.int32),
-                exit_row=np.array([consec + 1, closure + 2], dtype=np.int32),
-                side=np.array([1, -1], dtype=np.int8),
-                take=np.array([1, 1], dtype=np.uint8),
-                ledger=np.array([1, 1], dtype=np.uint8),
-                hit=np.array([1, -1], dtype=np.int8),
-                forecast=np.array([0.2, 0.2], dtype=np.float32),
-                chance=np.array([0.6, 0.6], dtype=np.float32),
-                cost=np.array([0.05, 0.05], dtype=np.float32),
-                gross=np.array([2.0, -1.0], dtype=np.float32),
-                net=np.array([1.95, -1.05], dtype=np.float32),
-                usd=np.array([200.0, -100.0], dtype=np.float32),
-                entry_price=np.array([1800.0, 1810.0], dtype=np.float64),
-                stop_price=np.array([1795.0, 1815.0], dtype=np.float64),
-                target_price=np.array([1810.0, 1800.0], dtype=np.float64),
-                exit_price=np.array([1810.0, 1815.0], dtype=np.float64),
+                # Trade 2: immediate beyond-bracket exit at open (hit=0, exit_row==entry_row).
+                row=np.array([consec, closure, consec + 2], dtype=np.int32),
+                entry_row=np.array([consec + 1, closure + 1, consec + 3], dtype=np.int32),
+                exit_row=np.array([consec + 1, closure + 2, consec + 3], dtype=np.int32),
+                side=np.array([1, -1, 1], dtype=np.int8),
+                take=np.array([1, 1, 1], dtype=np.uint8),
+                ledger=np.array([1, 1, 0], dtype=np.uint8),
+                hit=np.array([1, -1, 0], dtype=np.int8),
+                forecast=np.array([0.2, 0.2, 0.2], dtype=np.float32),
+                chance=np.array([0.6, 0.6, 0.6], dtype=np.float32),
+                cost=np.array([0.05, 0.05, 0.05], dtype=np.float32),
+                gross=np.array([2.0, -1.0, 0.0], dtype=np.float32),
+                net=np.array([1.95, -1.05, -0.05], dtype=np.float32),
+                usd=np.array([200.0, -100.0, -5.0], dtype=np.float32),
+                entry_price=np.array([1800.0, 1810.0, 1820.0], dtype=np.float64),
+                stop_price=np.array([1795.0, 1815.0, 1815.0], dtype=np.float64),
+                target_price=np.array([1810.0, 1800.0, 1830.0], dtype=np.float64),
+                exit_price=np.array([1810.0, 1815.0, 1820.0], dtype=np.float64),
             )
         },
     )
@@ -465,3 +513,23 @@ def test_next_open_entry_uses_bar_open_boundary_for_first_bar_exit_and_across_cl
     assert d["entry_t"][1] == int((ends_ns[closure + 1] - panel.MINUTE) // panel.NS)
     assert d["entry_t"][1] > d["t"][1]
     assert d["exit_t"][1] == int(ends_ns[closure + 2] // panel.NS)
+    # Immediate beyond-bracket exit: exit_t equals entry_t (opening boundary, zero duration).
+    assert d["entry_t"][2] == int((ends_ns[consec + 3] - panel.MINUTE) // panel.NS)
+    assert d["exit_t"][2] == d["entry_t"][2]
+
+
+def test_combine_publish_archives_both_original_and_rewritten_summaries(dev_panels, tmp_path):
+    from backtest_runner import combine
+
+    _, built = dev_panels
+    out = tmp_path / "studies"
+    identity = studies._identity("combine", built, dict(horizon=15))
+    first = combine._publish(identity, dict(run=1), out)
+    folder = Path(first["folder"])
+    sha_first = hashlib.sha256((folder / "summary.json").read_bytes()).hexdigest()
+    combine._publish(identity, dict(run=2), out)
+    sha_second = hashlib.sha256((folder / "summary.json").read_bytes()).hexdigest()
+    assert sha_first != sha_second
+    _, data1 = studies.evidence_by_digest(out, folder.name, sha_first)
+    _, data2 = studies.evidence_by_digest(out, folder.name, sha_second)
+    assert data1["run"] == 1 and data2["run"] == 2

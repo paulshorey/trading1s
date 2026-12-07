@@ -1022,10 +1022,13 @@ def verify_verdict(verdict_path, out=None):
 
 def _keep(identity, result, out=STUDIES, trace=None):
     """Store a summary atomically under its identity, archiving any overwritten bytes and
-    the new bytes by SHA-256 digest so prior verdicts stay verifiable. When `trace` is
-    provided, stage the immutable trace generation before replacing `summary.json` and
-    `trace.json` under the folder's publish lock, rolling back `summary.json` if
-    replacing `trace.json` fails so an existing working trace stays online."""
+    the new bytes by SHA-256 digest so prior verdicts stay verifiable.
+
+    When `trace` is provided, the immutable trace generation and its exact summary archive
+    under `<out>/evidence/<sha256>.json` are durable on disk before `trace.json` is
+    atomically replaced, followed by the compatibility `summary.json`. Readers following
+    `trace.json` therefore see either the complete previous version or the complete new
+    version even if a writer pauses or exits between the two replacements."""
     study_id = _study_id(identity)
     out = Path(out)
     folder = out / f"{identity['study']}-{study_id[:12]}"
@@ -1036,30 +1039,17 @@ def _keep(identity, result, out=STUDIES, trace=None):
         if old_bytes is not None:
             study_traces.archive_bytes(out, old_bytes)
         summary_sha256 = study_traces.archive_bytes(out, payload)
-        staged = (
-            study_traces.stage_trace(folder, study_id, summary_sha256, trace)
-            if trace is not None
-            else None
-        )
-        summary_replaced = False
-        try:
-            study_traces._write_atomic(summary_path, payload)
-            summary_replaced = True
-            if staged is not None:
-                _final_dir, staged_manifest, _manifest = staged
+        if trace is not None:
+            final_dir, staged_manifest, _manifest = study_traces.stage_trace(
+                folder, study_id, summary_sha256, trace
+            )
+            try:
                 os.replace(staged_manifest, folder / study_traces.TRACE_MANIFEST)
-        except BaseException:
-            if summary_replaced:
-                with suppress(OSError):
-                    if old_bytes is not None:
-                        study_traces._write_atomic(summary_path, old_bytes)
-                    else:
-                        summary_path.unlink(missing_ok=True)
-            if staged is not None:
-                final_dir, staged_manifest, _manifest = staged
+            except BaseException:
                 staged_manifest.unlink(missing_ok=True)
                 shutil.rmtree(final_dir, ignore_errors=True)
-            raise
+                raise
+        study_traces._write_atomic(summary_path, payload)
         for stale in folder.glob(".trace-v*"):
             if stale.is_dir():
                 with suppress(OSError):

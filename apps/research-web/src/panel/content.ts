@@ -155,11 +155,20 @@ export function buildPanelContent(input: {
   events: EventsData | null;
   bracketTrace?: BracketTrace | null;
   volTrace?: VolatilityTrace | null;
+  visibleRange?: [number, number] | null;
   inset: number;
   format(t: number, kind: "full" | "date"): string;
 }): { content: Content; notes: string[] } {
-  const { timeline, data, settings, events, pivots, bracketTrace, volTrace } =
-    input;
+  const {
+    timeline,
+    data,
+    settings,
+    events,
+    pivots,
+    bracketTrace,
+    volTrace,
+    visibleRange,
+  } = input;
   const notes: string[] = [];
   if (!data || !data.t.length)
     return {
@@ -201,7 +210,12 @@ export function buildPanelContent(input: {
           down: DOWN,
         },
         ...pivotLayers(pivots, settings.pivots, notes),
-        ...studyDecisionLayers(bracketTrace ?? null, settings.study, notes),
+        ...studyDecisionLayers(
+          bracketTrace ?? null,
+          settings.study,
+          notes,
+          visibleRange ?? null,
+        ),
       ],
       legend: (i) => {
         if (i === null) return [];
@@ -352,12 +366,13 @@ export function buildPanelContent(input: {
           gap: Infinity,
         },
       ],
-      legend: (index) => {
+      legend: (index, cursorT) => {
         if (index === null) return [];
-        const k = nearestAt(fs.t, t[index]);
+        const atT = cursorT ?? t[index];
+        const k = nearestAt(fs.t, atT);
         if (k < 0) return [];
         const items: LegendItem[] = [];
-        if (fs.t[k] !== t[index])
+        if (fs.t[k] !== atT)
           items.push({
             label: input.format(fs.t[k], step >= 86400 ? "date" : "full"),
           });
@@ -413,12 +428,13 @@ export function buildPanelContent(input: {
           gap: Infinity,
         },
       ],
-      legend: (index) => {
+      legend: (index, cursorT) => {
         if (index === null) return [];
-        const k = nearestAt(vs.t, t[index]);
+        const atT = cursorT ?? t[index];
+        const k = nearestAt(vs.t, atT);
         if (k < 0) return [];
         const items: LegendItem[] = [];
-        if (vs.t[k] !== t[index])
+        if (vs.t[k] !== atT)
           items.push({
             label: input.format(vs.t[k], step >= 86400 ? "date" : "full"),
           });
@@ -459,9 +475,10 @@ export function buildPanelContent(input: {
         { type: "hlines", items: [{ y: 0, color: GUIDE }] },
         { type: "line", t: steps.t, y: steps.y, color, width: 1.5 },
       ],
-      legend: (index) => {
+      legend: (index, cursorT) => {
         if (index === null) return [];
-        const k = lowerBound(eq.t, t[index] + 1) - 1;
+        const atT = cursorT ?? t[index];
+        const k = lowerBound(eq.t, atT + 1) - 1;
         const cum = k < 0 ? 0 : (eq.cum_usd[k] ?? 0);
         return [
           { label: "closed", value: String(k + 1) },
@@ -720,6 +737,7 @@ function studyDecisionLayers(
   trace: BracketTrace | null,
   study: StudySettings,
   notes: string[],
+  visibleRange: [number, number] | null,
 ): Layer[] {
   if (!trace || trace.stale || !study.decisions) return [];
   if (trace.decisions === null) {
@@ -730,8 +748,17 @@ function studyDecisionLayers(
   }
   const d = trace.decisions;
   if (!d || !d.t.length) return [];
+  // Count visible accepted trades (not the wider padded fetch) for the 160-trade box cap.
   let takenCount = 0;
-  for (let i = 0; i < d.take.length; i++) if (d.take[i]) takenCount++;
+  for (let i = 0; i < d.take.length; i++) {
+    if (!d.take[i]) continue;
+    if (
+      visibleRange &&
+      (d.exit_t[i] < visibleRange[0] || d.entry_t[i] > visibleRange[1])
+    )
+      continue;
+    takenCount++;
+  }
   const detailed = takenCount <= 160;
   const boxes: Box[] = [];
   const paths: Segment[] = [];

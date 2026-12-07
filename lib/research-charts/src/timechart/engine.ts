@@ -804,7 +804,7 @@ export class TimeChartEngine {
       ctx.fillRect(x0, 0, Math.max(1, x1 - x0), bottom);
     }
     for (const laid of this.laid) {
-      const items = laid.pane.legend?.(cursor?.index ?? null) ?? [];
+      const items = laid.pane.legend?.(cursor?.index ?? null, cursor?.t ?? null) ?? [];
       const { rect } = laid;
       ctx.save();
       ctx.beginPath();

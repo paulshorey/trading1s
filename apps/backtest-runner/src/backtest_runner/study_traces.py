@@ -187,22 +187,45 @@ def _folds_in_development(summary: dict) -> bool:
     return all(int(f.get("test_year", 0)) <= max_year for f in summary.get("folds", []))
 
 
+def _summary_for_digest(folder: Path, digest: str):
+    """Resolve the exact summary bytes matching `digest`, checking the compatibility
+    `summary.json` first and then the immutable `<out>/evidence/<digest>.json` archive."""
+    if not digest or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    live = folder / "summary.json"
+    if live.is_file():
+        with suppress(OSError):
+            raw = live.read_bytes()
+            if hashlib.sha256(raw).hexdigest() == digest:
+                return raw
+    archived = folder.parent / EVIDENCE_DIR / f"{digest}.json"
+    if archived.is_file():
+        with suppress(OSError):
+            raw = archived.read_bytes()
+            if hashlib.sha256(raw).hexdigest() == digest:
+                return raw
+    return None
+
+
 def load_manifest(folder: Path):
-    """Load and verify a folder's `summary.json` and `trace.json`, or return None."""
-    summary_path = folder / "summary.json"
+    """Load and verify a folder's `trace.json` single atomic pointer and its exact
+    digest-matched summary (from `summary.json` or immutable `evidence/`), or None."""
     trace_path = folder / TRACE_MANIFEST
-    if not summary_path.is_file() or not trace_path.is_file():
+    if not trace_path.is_file():
         return None
     try:
-        summary_bytes = summary_path.read_bytes()
-        summary_sha256 = hashlib.sha256(summary_bytes).hexdigest()
-        summary = json.loads(summary_bytes)
         manifest = json.loads(trace_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
     if manifest.get("trace_version") != TRACE_VERSION:
         return None
-    if manifest.get("summary_sha256") != summary_sha256:
+    summary_sha256 = manifest.get("summary_sha256", "")
+    raw_summary = _summary_for_digest(folder, summary_sha256)
+    if raw_summary is None:
+        return None
+    try:
+        summary = json.loads(raw_summary)
+    except json.JSONDecodeError:
         return None
     if manifest.get("study") not in ("bracket", "volatility"):
         return None
@@ -409,9 +432,15 @@ def load_trace(
         decision_t = ts_of(rows)
         # `next_open` enters at the opening boundary of `entry_row` (`end_ns - 60s`),
         # not its close, so first-bar exits keep their full 60-second duration and
-        # post-closure entries sit at the reopen open.
+        # post-closure entries sit at the reopen open. A `next_open` entry already beyond
+        # a bracket closes immediately at the open (`hit == 0` and `exit_row == entry_row`).
         entry_t = ts_of(entry_rows, at_open=is_next_open)
-        exit_t = ts_of(exit_rows)
+        raw_exit_t = ts_of(exit_rows)
+        if is_next_open:
+            immediate = (arrays["hit"] == 0) & (exit_rows == entry_rows)
+            exit_t = np.where(immediate, entry_t, raw_exit_t)
+        else:
+            exit_t = raw_exit_t
         close_arr = np.asarray(panel.base("close"), dtype=np.float64)
         decision_price = close_arr[rows]
 

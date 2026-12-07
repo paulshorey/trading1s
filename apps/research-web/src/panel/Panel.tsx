@@ -289,6 +289,7 @@ function Workspace({
   const [studyOpen, setStudyOpen] = useState(false);
   const [studyList, setStudyList] = useState<PanelStudy[]>([]);
   const [studyRefresh, setStudyRefresh] = useState(0);
+  const [studyListEpoch, setStudyListEpoch] = useState(0);
   const [studiesLoading, setStudiesLoading] = useState(false);
   const [studiesError, setStudiesError] = useState<string>();
   const [bracketTrace, setBracketTrace] = useState<BracketTrace | null>(null);
@@ -297,6 +298,7 @@ function Workspace({
   );
   const [volTrace, setVolTrace] = useState<VolatilityTrace | null>(null);
   const [tradeNote, setTradeNote] = useState<string>();
+  const digestRetries = useRef(0);
   const [found, setFound] = useState<string>();
   /** The run start the view was last moved to, cleared on any separate navigation. */
   const anchor = useRef<number | null>(null);
@@ -635,6 +637,7 @@ function Workspace({
           return;
         }
         setStudyList(next.studies);
+        setStudyListEpoch((n) => n + 1);
         setStudiesLoading(false);
       })
       .catch((e: Error) => {
@@ -698,9 +701,15 @@ function Workspace({
           return;
         }
         if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
-          setStudyRefresh((n) => n + 1);
+          if (digestRetries.current < 2) {
+            digestRetries.current++;
+            setStudyRefresh((n) => n + 1);
+          } else {
+            setStudiesError("Study run changed repeatedly while loading");
+          }
           return;
         }
+        digestRetries.current = 0;
         setStudiesError(undefined);
         setBracketTrace(next);
       })
@@ -713,6 +722,7 @@ function Workspace({
     product,
     activeBracket,
     activeBracketDigest,
+    studyListEpoch,
     loadedStart,
     loadedEnd,
     timeline.revision,
@@ -808,9 +818,15 @@ function Workspace({
           return;
         }
         if (next.digest_changed || next.summary_sha256 !== activeVolDigest) {
-          setStudyRefresh((n) => n + 1);
+          if (digestRetries.current < 2) {
+            digestRetries.current++;
+            setStudyRefresh((n) => n + 1);
+          } else {
+            setStudiesError("Study run changed repeatedly while loading");
+          }
           return;
         }
+        digestRetries.current = 0;
         setStudiesError(undefined);
         setVolTrace(next);
       })
@@ -823,6 +839,7 @@ function Workspace({
     product,
     activeVol,
     activeVolDigest,
+    studyListEpoch,
     loadedStart,
     loadedEnd,
     timeline.revision,
@@ -864,6 +881,13 @@ function Workspace({
   const otherEdition =
     events !== null && events.edition !== timeline.calendar_edition;
   const shownEvents = otherEdition ? null : events;
+  const visibleRange = useMemo<[number, number] | null>(
+    () =>
+      plan
+        ? [Math.floor(axis.toT(plan.u0)), Math.ceil(axis.toT(plan.u1))]
+        : null,
+    [axis, plan],
+  );
   const built = useMemo(
     () =>
       buildPanelContent({
@@ -879,6 +903,7 @@ function Workspace({
         events: shownEvents,
         bracketTrace: shownBracketTrace,
         volTrace: shownVolTrace,
+        visibleRange,
         inset: TOOLBAR,
         format,
       }),
@@ -896,6 +921,7 @@ function Workspace({
       shownEvents,
       shownBracketTrace,
       shownVolTrace,
+      visibleRange,
       format,
     ],
   );

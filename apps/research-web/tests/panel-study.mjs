@@ -94,15 +94,32 @@ try {
   await page.getByText("study traces hidden while shading").waitFor({
     timeout: 10000,
   });
-  await findAgain.getByRole("button", { name: "Clear" }).click();
-
   // 4. Digest mismatch between list and trace triggers a fresh /api/panel/studies fetch
-  //    and recovers cleanly with the matching digest.
+  //    and recovers with a non-stale trace carrying the selected digest (even when the
+  //    refreshed list returns the same digest as before, i.e., A -> B -> A).
+  const restoredAfterClear = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`run=${bracketId}`) &&
+      r.status() === 200,
+  );
+  await findAgain.getByRole("button", { name: "Clear" }).click();
+  await restoredAfterClear;
+
+  const events = [];
   let injectedMismatch = false;
+  let resolveRecovered;
+  const recovered = new Promise((resolve) => (resolveRecovered = resolve));
+  await page.route("**/api/panel/studies*", async (route) => {
+    const response = await route.fetch();
+    if (injectedMismatch) events.push("studies_refresh");
+    await route.fulfill({ response }).catch(() => {});
+  });
   await page.route("**/api/panel/trace*", async (route) => {
     const url = route.request().url();
     if (!injectedMismatch && url.includes(`run=${bracketId}`)) {
       injectedMismatch = true;
+      events.push("stale_trace");
       const response = await route.fetch();
       const body = await response.json();
       await route
@@ -121,28 +138,44 @@ try {
         .catch(() => {});
       return;
     }
-    await route.continue().catch(() => {});
+    const response = await route.fetch();
+    const body = await response.json();
+    if (
+      injectedMismatch &&
+      url.includes(`run=${bracketId}`) &&
+      !body.stale &&
+      url.includes(`digest=${body.summary_sha256}`)
+    ) {
+      events.push("recovered_trace");
+      resolveRecovered(body);
+    }
+    await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
   });
-  const studiesRefreshed = page.waitForResponse(
-    (r) => r.url().includes("/api/panel/studies") && r.status() === 200,
-  );
-  const traceRecovered = page.waitForResponse(
-    (r) =>
-      r.url().includes("/api/panel/trace") &&
-      r.url().includes(`run=${bracketId}`) &&
-      r.status() === 200 &&
-      injectedMismatch,
-  );
-  // Pan slightly (press ArrowLeft) or reload saved URL to trigger trace fetch.
-  await page.waitForFunction(
-    ([b, v]) =>
-      location.hash.includes(`br=${b}`) && location.hash.includes(`vl=${v}`),
-    [bracketId, volId],
-    { timeout: 10000 },
-  );
-  await page.goto(page.url());
-  await Promise.all([studiesRefreshed, traceRecovered]);
+  // Trigger a fresh trace fetch by switching bracket to None and back to bracketId.
+  await page.getByRole("button", { name: /Study/ }).click();
+  const studyAgain = page.getByRole("complementary", { name: "Rules and models" });
+  await studyAgain.getByLabel("Bracket run").selectOption("");
+  await studyAgain.getByLabel("Bracket run").selectOption(bracketId);
+  const recoveredBody = await Promise.race([
+    recovered,
+    new Promise((_, reject) =>
+      setTimeout(() => reject(new Error(`digest recovery timed out: ${events}`)), 15000),
+    ),
+  ]);
+  if (
+    events.slice(0, 3).join(",") !==
+    "stale_trace,studies_refresh,recovered_trace"
+  ) {
+    failures.push(`unexpected digest recovery order: ${events.join(",")}`);
+  }
+  if (!recoveredBody?.equity) {
+    failures.push("recovered trace missing equity payload");
+  }
+  if (await studyAgain.getByRole("alert").count()) {
+    failures.push("Study sheet kept an error alert after successful digest recovery");
+  }
   await page.unroute("**/api/panel/trace*");
+  await page.unroute("**/api/panel/studies*");
 } finally {
   await browser.close();
 }

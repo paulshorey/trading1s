@@ -5,6 +5,7 @@ correction here scores the same stored runs again.
 """
 
 import hashlib
+import json
 import shlex
 from pathlib import Path
 
@@ -178,9 +179,15 @@ def check(panels, root=research.PANELS, out=studies.STUDIES):
         if found is None:
             missing.append(_command(names, options, root, out))
             continue
-        # The digest names the exact summary scored: one replaced while it was read is
-        # refused, and one stored again later under the same ID shows as a change.
-        if before is None or path.read_bytes() != before:
+        # The digest names the exact summary scored: one replaced while it was read (even
+        # via an A -> B -> A rollback between reads) is refused, and one stored again
+        # later under the same ID shows as a change.
+        if (
+            before is None
+            or path.read_bytes() != before
+            or json.dumps(found, sort_keys=True, default=float)
+            != json.dumps(json.loads(before), sort_keys=True, default=float)
+        ):
             raise ValueError(f"A stored {label} run changed while it was read")
         if tuple(f["test_year"] for f in found["folds"]) != YEARS:
             raise ValueError(f"A stored {label} run does not hold the test years 2015 to 2022")
