@@ -18,6 +18,7 @@ behind the NQ robustness check) remain verifiable without refitting.
 
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -692,9 +693,10 @@ def _load_verified_npz(folder: Path, manifest: dict, product: str) -> dict[str, 
     npz_path = folder / manifest["generation"] / meta["file"]
     if not npz_path.is_file():
         raise FileNotFoundError(f"Trace file missing for {product} in {folder.name}")
-    if hashlib.sha256(npz_path.read_bytes()).hexdigest() != meta.get("sha256"):
+    raw = npz_path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
         raise ValueError(f"Trace file digest mismatch for {product} in {folder.name}")
-    with np.load(npz_path, allow_pickle=False) as data:
+    with np.load(io.BytesIO(raw), allow_pickle=False) as data:
         return {k: data[k] for k in data.files}
 
 

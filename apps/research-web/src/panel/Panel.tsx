@@ -76,12 +76,16 @@ function loadSettings(): PanelSettings {
     study: {
       ...STUDY_DEFAULTS,
       ...stored.study,
-      bracket: hash.has("c")
+      bracket: hash.has("br")
         ? (hash.get("br") ?? "")
-        : (stored.study?.bracket ?? ""),
-      volatility: hash.has("c")
+        : hash.has("c")
+          ? ""
+          : (stored.study?.bracket ?? ""),
+      volatility: hash.has("vl")
         ? (hash.get("vl") ?? "")
-        : (stored.study?.volatility ?? ""),
+        : hash.has("c")
+          ? ""
+          : (stored.study?.volatility ?? ""),
     },
   };
 }

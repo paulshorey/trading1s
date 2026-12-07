@@ -528,6 +528,34 @@ try {
   await navSheet.getByText(/Ledger trade 4 of 4:/).waitFor({ timeout: 5000 });
   await page.unroute("**/api/panel/trace*");
   await page.unroute("**/api/panel/studies*");
+
+  // 9. Explicit `br=` / `vl=` in URL hash WITHOUT `c=` must override locally stored
+  //    study selection rather than reverting to localStorage.
+  await page.evaluate(() => {
+    const saved = JSON.parse(
+      localStorage.getItem("trading1s.panel.settings.v1") || "{}",
+    );
+    saved.study = { ...(saved.study || {}), bracket: "stale-saved-bracket", volatility: "" };
+    localStorage.setItem("trading1s.panel.settings.v1", JSON.stringify(saved));
+  });
+  const directBrTrace = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`run=${bracketId}`) &&
+      r.status() === 200,
+  );
+  const directVlTrace = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/panel/trace") &&
+      r.url().includes(`run=${volId}`) &&
+      r.status() === 200,
+  );
+  await page.goto(`${base}/panel/#p=GC&br=${bracketId}&vl=${volId}`);
+  await Promise.all([directBrTrace, directVlTrace]);
+  const finalHash = await page.evaluate(() => location.hash);
+  if (!finalHash.includes(`br=${bracketId}`) || !finalHash.includes(`vl=${volId}`)) {
+    failures.push(`explicit study link without c= was overwritten: ${finalHash}`);
+  }
 } finally {
   await browser.close();
 }

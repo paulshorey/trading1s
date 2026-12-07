@@ -1521,6 +1521,53 @@ def test_same_id_digest_mismatch_rejected_and_catalog_cache_avoids_17_run_thrash
     gc_restored = study_traces.load_trace(charts, "GC", pooled_folder.name, t0, t1, out_pooled)
     assert gc_restored["series"]["forecast"][0] == pytest.approx(0.1, abs=1e-4)
 
+    # 1c. Single-read TOCTOU guard: replacing the `.npz` file on disk AFTER the checksum
+    #     `read_bytes()` call and BEFORE `np.load` must still decode the verified bytes
+    #     (returning the verified `0.1` forecast, not the unverified replacement).
+    out_toctou = tmp_path / "toctou_npz"
+    toctou_id = studies._identity("volatility", [gc], dict(horizon=15, seed=303))
+    toctou_kept = studies._keep(
+        toctou_id,
+        dict(folds=[dict(test_year=2015)]),
+        out_toctou,
+        trace=dict(
+            study="volatility",
+            options=dict(horizon=15),
+            products={
+                "GC": dict(
+                    row=np.array([in_2015], dtype=np.int32),
+                    forecast=np.array([0.1], dtype=np.float32),
+                    clock=np.array([0.1], dtype=np.float32),
+                    actual=np.array([0.2], dtype=np.float32),
+                )
+            },
+        ),
+    )
+    toctou_folder = Path(toctou_kept["folder"])
+    toctou_manifest = json.loads(
+        (toctou_folder / study_traces.TRACE_MANIFEST).read_text(encoding="utf-8")
+    )
+    toctou_npz = toctou_folder / toctou_manifest["generation"] / "GC.npz"
+    real_np_load_toctou = study_traces.np.load
+
+    def swap_file_before_decode(source, *args, **kwargs):
+        # Replace the file on disk with a different forecast (9.9) right as `np.load` runs.
+        np.savez_compressed(
+            toctou_npz,
+            row=np.array([in_2015], dtype=np.int32),
+            forecast=np.array([9.9], dtype=np.float32),
+            clock=np.array([0.1], dtype=np.float32),
+            actual=np.array([0.2], dtype=np.float32),
+            _summary_sha256=np.array(toctou_manifest["summary_sha256"], dtype="U64"),
+            _product=np.array("GC", dtype="U32"),
+        )
+        return real_np_load_toctou(source, *args, **kwargs)
+
+    with monkeypatch.context() as toctou_ctx:
+        toctou_ctx.setattr(study_traces.np, "load", swap_file_before_decode)
+        toctou_resp = study_traces.load_trace(charts, "GC", toctou_folder.name, t0, t1, out_toctou)
+    assert toctou_resp["series"]["forecast"][0] == pytest.approx(0.1, abs=1e-4)
+
     # 2. Listing 17 valid runs (> _TRACE_CACHE_MAX = 16) uses the lightweight catalog cache
     #    so a second `list_studies` call performs zero `.npz` decompressions AND never
     #    evicts a previously warmed full trace from `_TRACE_CACHE`.
