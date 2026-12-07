@@ -40,11 +40,11 @@ Sixteen panel side rules are `on`, in the families Paul chose:
 
 `uv run research study combine ES --list` prints them with their inputs. The product argument is required by the command and not read.
 
-A rule's side at a decision is +1, −1, 0, or missing when an input is unknown. The `form` decides how its inputs give the side:
+A rule's side at a decision is +1, −1, 0, or missing when its required inputs are unknown. The `form` decides how its inputs give the side:
 
 - `sign` takes the sign of one input less `centre`, such as `rsi_15` against 50.
 - `agree` is +1 when every input is above `centre`, −1 when every input is below, and 0 otherwise. The structure steps use it: both the high and the low stepped up.
-- `mean` takes the sign of the mean of every input a pattern names. `peer_*_mom_60` matches each peer's 60-minute momentum, so a product with fewer peers still has a side.
+- `mean` averages the matching inputs that are known at that minute and takes the sign (missing only when none are known). `peer_*_mom_60` matches each peer's 60-minute momentum, so a product with fewer peers, or a minute when one peer is closed, still has a side.
 
 ### Managing rules
 

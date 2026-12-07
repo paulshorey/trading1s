@@ -143,7 +143,12 @@ def _decisions(panels, chosen, options):
                 f"The {panel.product} panel does not cover the test years {first} to {last}"
                 f" (missing {missing_years})"
             )
-        rows = rows[(years >= first) & (years <= last)]
+        # Drop decisions whose full horizon reaches into a clearing date past `last_test`.
+        in_span = (years >= first) & (years <= last)
+        in_span &= (rows + h < len(all_dates)) & (
+            all_dates[np.minimum(rows + h, len(all_dates) - 1)] // 10000 <= last
+        )
+        rows = rows[in_span]
         sides = np.vstack([registry.sides(rule, panel, rows) for rule in chosen])
         net = []
         cost = studies.cost_ticks(panel, options["cost_model"])[rows] / (
@@ -280,6 +285,27 @@ def _options(options):
     return options
 
 
+def _declaration(options):
+    """Build the stored declaration from the effective options plus the fixed scoring
+    and lead-screen rules."""
+    entry_label = "the next minute's open" if options["entry"] == "next_open" else "the close"
+    stop_label = "level stops" if options["stops"] == "level" else "gap stops"
+    vote_label = ", plus majorities of three" if options["votes"] else ""
+    scoring = __doc__.split("Declared before reading:")[1].split("\n\n")[1].strip()
+    return (
+        f"Search switched-on side rules alone and in all-agree groups up to size "
+        f"{options['max_size']}{vote_label}. Exits use the bracket study's bracket "
+        f"(stop {research.STOP:g}, target {research.TARGET:g} in volatility units, "
+        f"{stop_label}, horizon {options['horizon']} scheduled minutes, entered at "
+        f"{entry_label}, less {options['cost_model']} round-trip cost). Decisions are "
+        f"every {options['every']} scheduled minutes on test years "
+        f"{options['first_test']} to {options['last_test']} whose full horizon stays "
+        f"within {options['last_test']}, scored on identical eligible rows across all "
+        f"combinations (noise band: {options['draws']} whole-date flips, quantile "
+        f"{options['quantile']:g}, seed {options['seed']}).\n\n{scoring}"
+    )
+
+
 def plan(rule_ids=None, catalog=None, **options):
     """The search a run would make, without reading any panel or outcome: the declared
     options, the rules with their inputs, and every combination's name."""
@@ -390,9 +416,7 @@ def combine(panels, rule_ids=None, catalog=None, **options):
     detailed = [detail(k) for k in shown]
     leads = [d["name"] for d in detailed if d["screen"] and d["clears_band"]]
     return dict(
-        declared="\n\n".join(
-            __doc__.split("Declared before reading:")[1].split("\n\n")[:2]
-        ).strip(),
+        declared=_declaration(options),
         rules=[r["id"] for r in chosen],
         combinations=len(search),
         eligible={

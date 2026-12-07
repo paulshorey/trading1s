@@ -549,6 +549,71 @@ def test_legacy_ledger_entries_without_scored_do_not_inflate_finite_score_count(
     assert count == dict(runs=2, attempted=5, scored=None, distinct=4, unreadable=0)
 
 
+def test_horizon_crossing_past_last_test_is_purged_and_declaration_reflects_options(panels):
+    _, built = panels
+    yrs = years_of(built)
+    # Pick a bounded last_test strictly before the panel's final year so the last rows of
+    # `cut_year` have a 15-minute horizon that crosses into `cut_year + 1`.
+    cut_year = yrs["last_test"] - 1
+    assert cut_year > yrs["first_test"]
+    p = built[0]
+    h, every = 15, 15
+    all_dates = np.asarray(p.base("date"))
+    rows = studies._rows(p, every)
+    years = all_dates[rows] // 10000
+    crossing = rows[
+        (years == cut_year)
+        & (all_dates[np.minimum(rows + h, len(all_dates) - 1)] // 10000 > cut_year)
+    ]
+    inside = rows[
+        (years == cut_year)
+        & (all_dates[np.minimum(rows + h, len(all_dates) - 1)] // 10000 == cut_year)
+    ]
+    assert len(crossing) > 0 and len(inside) > 0
+    # Verify _decisions never passes any crossing row to _bracket.
+    captured = []
+    orig_bracket = studies._bracket
+
+    def spy_bracket(panel_obj, r, direction, horizon, entry, stops):
+        captured.append(r.copy())
+        return orig_bracket(panel_obj, r, direction, horizon, entry, stops)
+
+    opts = combine._options(
+        dict(
+            horizon=h,
+            every=every,
+            entry="close",
+            first_test=yrs["first_test"],
+            last_test=cut_year,
+            draws=100,
+        )
+    )
+    chosen = combine.chosen_rules(["planted", "noise"], planted_catalog())
+    import unittest.mock
+
+    with unittest.mock.patch.object(studies, "_bracket", side_effect=spy_bracket):
+        combine._decisions([p], chosen, opts)
+    scored_rows = captured[0]
+    assert np.isin(inside[-1], scored_rows)
+    assert not np.isin(crossing, scored_rows).any()
+
+    # Nondefault entry and cadence are reflected in the stored declaration.
+    found = combine.combine(
+        built,
+        rule_ids=["planted", "noise"],
+        catalog=planted_catalog(),
+        horizon=h,
+        every=30,
+        entry="close",
+        first_test=yrs["first_test"],
+        last_test=cut_year,
+        draws=100,
+    )
+    assert "entered at the close" in found["declared"]
+    assert "every 30 scheduled minutes" in found["declared"]
+    assert f"test years {yrs['first_test']} to {cut_year}" in found["declared"]
+
+
 def test_combine_flags_never_start_another_study(monkeypatch):
     from backtest_runner import bar_cli, robustness
 
