@@ -59,3 +59,9 @@ The archived SQL training view and `research study` minute-panel commands remain
 The first annual build wrote 3,303,333,782 bytes including all delivery checkpoints and the selection manifest in 328 seconds. Among 252 clearing dates, 240 were active, five were outgoing roll exclusions, five were incoming exclusions, and two abstained. Of 21,264,300 scheduled seconds, the two roll exclusions accounted for 828,000. Feature readiness can exclude additional seconds for a particular strategy.
 
 On November 23, 24 and 26, both stored candle widths matched an independent second-by-second read of native bars across all 305,100 rows. All 78 delivery inputs matched after checkpoint restoration with single-second and differently sized chunks. The chart read the same RSI and momentum values as the study sample. The outgoing and incoming sessions yielded no training examples or entries in the fixture replay.
+
+### Planning history for daily inputs
+
+Choose a product and clearing date in the inventory to see the prior sessions available when its selected delivery opened, the earliest date its session count could be met with uninterrupted qualifying history, and the date to start a fresh backfill for that input. The chart cursor shows the same counts. These figures use the incoming delivery’s own checkpoint from the previous clearing date. The pinned calendar counts split and shortened clearing dates once. The actual value also needs its declared denominator, market data and any other dependencies. Pivot readiness depends on a confirmation and has no scheduled date.
+
+`GET /api/seconds/warmup?product=ES&day=2021-11-02` returns prior-session dependency counts and conditional dates. Supply the same `pins` as the chart to reproduce the read.

@@ -2,7 +2,9 @@
 
 import json
 import re
+from bisect import bisect_left
 from dataclasses import dataclass
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -47,6 +49,26 @@ def columns(root, product, meta, names):
     )
     with np.load(path, allow_pickle=False) as saved:
         return {k: saved[k] for k in names}
+
+
+# The volatility denominator used by daily price features needs two completed closes.
+SESSION_HISTORY = {
+    "volume_prior_20": ("volumes", 20),
+    "mom_d20": ("daily_bars", 20),
+    "mom_d5": ("daily_bars", 5),
+    **{key: ("daily_bars", 2) for key in ("mom_d1", "prev_high", "prev_low", "from_open")},
+}
+
+
+@lru_cache(maxsize=1024)
+def nearby_sessions(product, day):
+    center = date.fromisoformat(day)
+    margin = timedelta(days=90)
+    return tuple(
+        dict.fromkeys(
+            s.trade_date.isoformat() for s in rc.segments(product, center - margin, center + margin)
+        )
+    )
 
 
 @dataclass
@@ -135,6 +157,47 @@ class Dataset:
             ends, raw, values, meta, (raw[:, 5] == 0) & (meta["status"] == "active")
         )
 
+    def session_warmup(self, day, required):
+        """Explain prior-session dependencies using only the previous delivery checkpoint."""
+        keys = set(required).intersection(SESSION_HISTORY)
+        meta = self.spec["days"][day]
+        if not keys or not meta["delivery"]:
+            return {}
+        delivery = meta["delivery"]
+        dates = sorted(self.spec["days"])
+        index = bisect_left(dates, day)
+        previous = self.spec["days"][dates[index - 1]] if index else None
+        counts = {"daily_bars": 0, "volumes": 0}
+        if previous and previous["tick"] == meta["tick"] and delivery in previous["warmed"]:
+            path = self.root / self.product / previous["id"] / "state.npz"
+            stat = path.stat()
+            _verified(
+                path,
+                (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size),
+                previous["state_sha"],
+            )
+            with np.load(path, allow_pickle=False) as checkpoint:
+                for name in {SESSION_HISTORY[k][0] for k in keys}:
+                    counts[name] = len(checkpoint[f"{delivery}/{name}"])
+        # Calendar dates are conditional history bounds. Never inspect future coverage or selection.
+        sessions = (
+            nearby_sessions(self.product, day) if self.spec["edition"] == calendar_edition() else ()
+        )
+        today = bisect_left(sessions, day)
+        dated = today < len(sessions) and sessions[today] == day
+        result = {}
+        for key in sorted(keys):
+            name, total = SESSION_HISTORY[key]
+            available = min(total, counts[name])
+            earliest = today + total - available
+            result[key] = {
+                "available": available,
+                "required": total,
+                "history_from": sessions[today - total] if dated and today >= total else None,
+                "earliest": sessions[earliest] if dated and earliest < len(sessions) else None,
+            }
+        return result
+
     def window(self, start, end, step, required, candle="display"):
         if candle not in ("display", "1m", "1h"):
             raise ValueError("Choose display, 1m, or 1h candles")
@@ -146,6 +209,7 @@ class Dataset:
             if meta["segments"][0][0] >= end * SECOND or meta["segments"][-1][1] <= start * SECOND:
                 continue
             record = self.day(day, required)
+            warmup = self.session_warmup(day, required)
             rolling = None
             if candle != "display" and meta["symbol"]:
                 key = "candle_" + candle
@@ -191,6 +255,7 @@ class Dataset:
                         symbol=meta["symbol"],
                         status=meta["status"],
                         reason=meta.get("reason"),
+                        session_warmup=warmup,
                         previous=meta["previous"],
                         start=starts.tolist(),
                         t=edges.tolist(),
@@ -235,6 +300,8 @@ def route(action, query, root=STORE):
                 for meta in dataset.spec["days"].values()
             ],
         )
+    if action == "warmup":
+        return dataset.session_warmup(query["day"][0], SESSION_HISTORY)
     if action == "window":
         return dataset.window(
             int(query["start"][0]),
