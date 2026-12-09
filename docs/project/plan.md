@@ -36,7 +36,7 @@ Resolve calendar clocks using the dataset's [reference edition](reference-calend
 
 ## 5. Execution and policy experiments
 
-`uv run research second-replay` runs one position chronologically on the pinned decisions. The entry uses the immediately following second's open if that second is eligible, has a print and falls in the same segment. Otherwise the order expires. Replay charges the declared cost and retains the actual delivery for an outstanding exit. The final outgoing and first incoming clearing dates exclude new entries and training decisions. Keep modeled fills, assumptions and realized ledger entries distinct.
+`uv run research second-replay` simulates one position chronologically on the pinned decisions. It assumes a fill at the immediately following second's open if that second is eligible, has a print, falls in the same segment and leaves enough scheduled seconds in the clearing date for the holding horizon. Otherwise the order expires. Replay charges the declared cost and retains the actual delivery for an outstanding exit. The final outgoing and first incoming clearing dates exclude new entries and training decisions. The replay report records the assumptions and lists any outstanding position separately from the closed simulated trades.
 
 Future comparisons should use the same eligible decisions and equal risk. Predeclare the time horizon, bracket and break-even behavior. Specify latency, gaps, ambiguous OHLC excursion ordering, unfilled orders and costs before evaluating policy variants. Keep certification and any paper/live rollout separate.
 

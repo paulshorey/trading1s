@@ -15,7 +15,7 @@ Use Databento GLBX.MDP3 OHLCV-1s for 6B, 6E, 6J, 6L, 6S, CL, ES, GC, NG, NQ, PL,
 | 3. Indicators | RSI, ATR, momentum, participation and dated clocks | Delivery-local state produces features with individual readiness rules. Calendar clocks use a pinned edition. |
 | 4. Structure | Confirmed price and RSI pivots, trend and consolidation | The inventory includes close-confirmed classifications, support distance, current breach and persistent invalidation. |
 | 5. Agreement | Price, RSI, volume and named peer context | Same-side price and RSI agreement, volume-confirmed direction and selected peer momentum are available. Compare candidate inputs on identical eligible rows. |
-| 6. Models and policies | Frozen forecasts and chronological replay | The decision store supports rule-study exports, a development ridge baseline and a single-position replay using declared tick costs. Calibrated probabilities and portfolio comparison remain planned. |
+| 6. Models and policies | Frozen forecasts and chronological replay | The decision store supports rule-study exports, a development ridge baseline and a single-position simulation with assumed bar-open fills and declared tick costs. Calibrated probabilities and portfolio comparison remain planned. |
 
 The [one-second guide](one-second-decisions.md) documents the row, build, rollout, chart and command interfaces.
 

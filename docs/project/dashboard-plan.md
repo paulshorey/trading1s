@@ -2,7 +2,7 @@
 
 > Archived dashboard design for the minute panel and earlier signal explorer. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
 
-Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, with a switch to compare rule combinations. The minute-panel implementation shipped an [inventory and explorer](../../apps/research-web/README.md#panel-explorer) with find-where, study traces and panel pivots. The [rule registry and `combine` study](rules.md) were built. The combination study has no research results. The [inventory](inventory.md) records the earlier inputs, rules and results.
+Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, with a switch to compare rule combinations. The minute-panel implementation shipped an [inventory and explorer](../../apps/research-web/README.md#panel-explorer) with find-where, study traces and panel pivots. The [rule registry and `combine` study](rules.md) were built. The combination study has no research results. The [historical inventory section](inventory.md#earlier-three-frame-and-minute-panel-research) records the earlier inputs, rules and results.
 
 ## What the signal explorer already does
 
