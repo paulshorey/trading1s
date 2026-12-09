@@ -214,3 +214,28 @@ def test_same_rows_in_chart_study_replay_and_peer_blackout(tmp_path):
     assert trades[0]["decision_ns"] == block["t"][2] * 10**9
     assert trades[0]["net_ticks"] == 1
     assert run(tmp_path, config, tmp_path / "runs", replay=True) == replay
+
+
+def test_session_warmup_uses_prior_checkpoint_for_incoming_contract(tmp_path):
+    from backtest_runner.second_data import Dataset, calendar_edition
+    from backtest_runner.session_pilot import digest
+
+    ds = Dataset.__new__(Dataset)
+    ds.root, ds.product = tmp_path, "GC"
+    old = tmp_path / "GC" / "before"
+    old.mkdir(parents=True)
+    state = old / "state.npz"
+    np.savez(state, **{"2022-02/volumes": np.ones(17), "2022-02/daily_bars": np.ones((5, 4))})
+    prior = dict(
+        id="before", tick=1, delivery="2021-12", warmed=["2022-02"], state_sha=digest(state)
+    )
+    today = dict(id="after", tick=1, delivery="2022-02")
+    ds.spec = dict(edition=calendar_edition(), days={"2021-11-23": prior, "2021-11-24": today})
+    expected = ds.session_warmup("2021-11-24", ["volume_prior_20", "mom_d20", "rsi_15"])
+    assert expected["volume_prior_20"] == dict(
+        available=17, required=20, earliest="2021-11-30", history_from="2021-10-27"
+    )
+    assert expected["mom_d20"]["available"] == 5 and "rsi_15" not in expected
+    assert ds.session_warmup("2021-11-23", ["mom_d1"])["mom_d1"]["available"] == 0
+    today["tick"] = 2
+    assert ds.session_warmup("2021-11-24", ["volume_prior_20"])["volume_prior_20"]["available"] == 0

@@ -27,7 +27,14 @@ type Timeline = {
   features: Record<string, Feature>;
   sessions: Session[];
 };
+type SessionWarmup = {
+  available: number;
+  required: number;
+  history_from: string | null;
+  earliest: string | null;
+};
 type Block = {
+  session_warmup: Record<string, SessionWarmup>;
   day: string;
   symbol: string | null;
   previous: string | null;
@@ -74,6 +81,15 @@ function inputRequirement(name: string, timeline: Timeline) {
   return timeline.pins[peer]
     ? `Pinned ${peer} dataset · ${timeline.features[name].readiness}`
     : `${peer} dataset pin missing`;
+}
+function warmupDetail(progress: SessionWarmup | undefined) {
+  if (!progress) return "";
+  const count = `${progress.available} of ${progress.required} prior sessions`;
+  const earliest =
+    progress.available < progress.required && progress.earliest
+      ? ` · sufficient history possible ${progress.earliest} with continuous coverage`
+      : "";
+  return ` · ${count}${earliest}`;
 }
 function useData<T>(url: string | null) {
   const [result, setResult] = useState<{
@@ -201,6 +217,24 @@ function Workspace({
   ]);
   const [filter, setFilter] = useState("");
   const [picker, setPicker] = useState(false);
+  const [readinessDay, setReadinessDay] = useState(() => {
+    const center = axis.toT((initial.u0 + initial.u1) / 2);
+    return (
+      sessions.find((s) =>
+        s.segments.some(([a, b]) => a <= center && center <= b),
+      ) ?? sessions[0]
+    ).day;
+  });
+  const priorSessions = useData<Record<string, SessionWarmup>>(
+    inventory
+      ? "seconds/warmup?" +
+          new URLSearchParams({
+            product,
+            day: readinessDay,
+            pins: JSON.stringify(timeline.pins),
+          })
+      : null,
+  );
   const [cursor, setCursor] = useState<number | null>(null);
   const [candle, setCandle] = useState(hash.get("candle") ?? "1m");
   const [manual, setManual] = useState(0);
@@ -267,21 +301,33 @@ function Workspace({
     const session = sessions.find((s) => s.day === day);
     if (!session) return;
     const u0 = axis.toU(session.segments[0][0]);
-    chart.current?.setView(
-      {
-        u0,
-        u1: Math.min(
-          axis.total,
-          u0 + Math.min(3600, session.segments[0][1] - session.segments[0][0]),
-        ),
-      },
-      true,
-    );
+    const next = {
+      u0,
+      u1: Math.min(
+        axis.total,
+        u0 + Math.min(3600, session.segments[0][1] - session.segments[0][0]),
+      ),
+    };
+    if (inventory) {
+      setReadinessDay(day);
+      setView(next);
+    } else chart.current?.setView(next, true);
   }
   if (inventory)
     return (
       <main className="catalog">
         <h1>Training inputs</h1>
+        <label>
+          History at session open{" "}
+          <select value={readinessDay} onChange={(e) => move(e.target.value)}>
+            {sessions.map((s) => (
+              <option key={s.day} value={s.day}>
+                {s.day} · {s.symbol ?? "No selected delivery"}
+              </option>
+            ))}
+          </select>
+        </label>
+        {priorSessions?.error && <p role="alert">{priorSessions.error}</p>}
         <input
           aria-label="Filter inventory"
           placeholder="Find an input"
@@ -317,7 +363,16 @@ function Workspace({
                   </a>
                 </td>
                 <td>{f.description}</td>
-                <td>{f.readiness}</td>
+                <td>
+                  {f.readiness}
+                  {warmupDetail(priorSessions?.data?.[name])}
+                  {priorSessions?.data?.[name]?.history_from && (
+                    <div>
+                      For a fresh build, include history from{" "}
+                      {priorSessions.data[name].history_from}.
+                    </div>
+                  )}
+                </td>
                 <td>{f.unit}</td>
               </tr>
             ))}
@@ -459,6 +514,7 @@ function Workspace({
                 {k}{" "}
                 {point.b.columns[k][point.i]?.toFixed(4) ??
                   "— " + inputRequirement(k, timeline)}
+                {warmupDetail(point.b.session_warmup?.[k])}
               </span>
             ))}
           </>
