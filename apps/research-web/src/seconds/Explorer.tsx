@@ -415,18 +415,17 @@ function Workspace({
           </strong>
           <span>{decisionStatus(point.b, point.i)}</span>
           {selected.map((k) => {
-            const value = point.b.columns[k][point.i];
+            const value = point.b.columns[k][point.i]?.toFixed(4);
+            const unavailable = value === undefined;
             const detail = warmupDetail(point.b.session_warmup?.[k]);
             return (
               <div className="decision-input" key={k}>
                 <span>{k}</span>
-                <span className="decision-value">
-                  {value?.toFixed(4) ?? "—"}
-                </span>
-                {(value === null || detail) && (
+                <span className="decision-value">{value ?? "—"}</span>
+                {(unavailable || detail) && (
                   <small>
-                    {value === null ? inputRequirement(k, timeline) : ""}
-                    {value === null ? detail : detail.replace(/^ · /, "")}
+                    {unavailable ? inputRequirement(k, timeline) : ""}
+                    {unavailable ? detail : detail.replace(/^ · /, "")}
                   </small>
                 )}
               </div>

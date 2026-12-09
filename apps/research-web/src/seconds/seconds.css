@@ -96,11 +96,11 @@ a {
 .selected-input {
   display: flex;
   align-items: stretch;
-  gap: 0.25rem;
 }
 .selected-input label {
   flex: 1;
   min-width: 0;
+  padding-inline-end: 0.25rem;
 }
 .selected-input[data-drop="before"] {
   box-shadow: inset 0 2px #a3dcca;
