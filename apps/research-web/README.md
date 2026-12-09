@@ -2,7 +2,7 @@
 
 `/signals/` and `/panel/` open the same one-second chart. `/inventory/` opens the feature and warm-up view in the same client, with links to the chart. The [one-second guide](../../docs/project/one-second-decisions.md#build-and-inspect) covers both views and their API. To open the historical screens below, add `?archive=1`.
 
-The left sidebar holds navigation and product selection. In the one-second chart it also holds the input filter, checkboxes and cursor readout. Collapse the sidebar to widen the chart or use the top-right menu to navigate and change products.
+The one-second explorer has a collapsible left sidebar for its input lists and cursor readout. Drag the divider between Selected inputs and All inputs to resize them. The chart controls start with the sidebar toggle, navigation menu and product picker. Inventory has its own product picker beside History at session open and a floating navigation menu.
 
 Run `pnpm dev` or `npm run dev` at the workspace root to start this app and its API. `pnpm start` serves a production build. The catalog page at `/` lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
 

@@ -57,12 +57,13 @@ dd {
   overflow: hidden;
   background: var(--surface);
 }
+.workspace .page-controls {
+  background: transparent;
+}
 .toolbar {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  right: 70px;
   display: flex;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   min-height: 34px;

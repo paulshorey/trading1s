@@ -1,3 +1,4 @@
+import { ChartLayout } from "@/ChartLayout";
 import { PageLayout } from "@/PageLayout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -1177,15 +1178,6 @@ function Workspace({
       <a className="site-brand" href="/" title="Data catalog">
         Trading1s
       </a>
-      <select
-        aria-label="Product"
-        value={product}
-        onChange={(e) => onProduct(e.target.value)}
-      >
-        {products.map((p) => (
-          <option key={p}>{p}</option>
-        ))}
-      </select>
       <a href="/inventory/?archive=1">Inventory</a>
       <a href="/signals/?archive=1">Signals</a>
     </>
@@ -1236,10 +1228,141 @@ function Workspace({
     </div>
   );
   return (
-    <PageLayout
+    <ChartLayout
       className="workspace panel-view"
       navigation={navigation}
       notice={notice}
+      controls={
+        <div className="toolbar" role="toolbar" aria-label="Chart controls">
+          <select
+            aria-label="Product"
+            value={product}
+            onChange={(e) => onProduct(e.target.value)}
+          >
+            {products.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
+          <span className="group">
+            <button
+              className="icon"
+              aria-label="Previous date"
+              title="Previous date  ["
+              onClick={() => stepDay(-1)}
+            >
+              ‹
+            </button>
+            <input
+              type="date"
+              aria-label="Clearing date"
+              value={today.day}
+              min={days[0].day}
+              max={days.at(-1)!.day}
+              onChange={(e) => {
+                const index = days.findIndex((d) => d.day >= e.target.value);
+                if (e.target.value)
+                  go(dayView(index < 0 ? days.length - 1 : index));
+              }}
+            />
+            <button
+              className="icon"
+              aria-label="Next date"
+              title="Next date  ]"
+              onClick={() => stepDay(1)}
+            >
+              ›
+            </button>
+          </span>
+          <span className="group ranges">
+            {RANGES.map(([label, size]) => (
+              <button key={label} onClick={() => preset(size)}>
+                {label}
+              </button>
+            ))}
+          </span>
+          <select
+            aria-label="Bucket resolution"
+            title="Bucket resolution"
+            value={settings.resolution}
+            onChange={(e) =>
+              change({
+                resolution:
+                  e.target.value === "auto" ? "auto" : Number(e.target.value),
+              })
+            }
+          >
+            <option value="auto">
+              Auto{usedStep ? ` · ${levelName(usedStep)}` : ""}
+            </option>
+            {timeline.levels.map((step) => (
+              <option key={step} value={step}>
+                {levelName(step)} buckets
+              </option>
+            ))}
+          </select>
+          <span className="spacer" />
+          <span className="group">
+            <button
+              aria-pressed={studyOpen}
+              title="Show rules, forecasts and ledger from a stored study  S"
+              onClick={() => {
+                setPicker(false);
+                setFinder(false);
+                setStudyOpen(!studyOpen);
+              }}
+            >
+              {activeBracket || activeVol
+                ? "Study ✓"
+                : studyList.length
+                  ? `Study · ${studyList.length}`
+                  : "Study"}
+            </button>
+            <button
+              aria-pressed={finder}
+              title="Find where a condition held  W"
+              onClick={() => {
+                setPicker(false);
+                setStudyOpen(false);
+                setFinder(!finder);
+              }}
+            >
+              {settings.where ? "Where ✓" : "Find where"}
+            </button>
+            {settings.where && (
+              <>
+                <button
+                  className="icon"
+                  aria-label="Previous stretch"
+                  title="Previous stretch where it held  ,"
+                  onClick={() => jump(-1)}
+                >
+                  ◀
+                </button>
+                <button
+                  className="icon"
+                  aria-label="Next stretch"
+                  title="Next stretch where it held  ."
+                  onClick={() => jump(1)}
+                >
+                  ▶
+                </button>
+              </>
+            )}
+            <button
+              aria-pressed={picker}
+              title="Choose inputs, ladders and outcomes  I"
+              onClick={() => {
+                setFinder(false);
+                setStudyOpen(false);
+                setPicker(!picker);
+              }}
+            >
+              Inputs · {columns.length}
+              {labels.length > 0 && ` · outcomes ${labels.length}`}
+            </button>
+          </span>
+        </div>
+      }
     >
       <TimeChart
         ref={chart}
@@ -1262,127 +1385,6 @@ function Workspace({
         onWeights={setWeights}
         onDoubleClick={(at) => go(dayView(dayAt(axis.toU(at.t))))}
       />
-
-      <div className="toolbar" role="toolbar" aria-label="Chart controls">
-        <span className="group">
-          <button
-            className="icon"
-            aria-label="Previous date"
-            title="Previous date  ["
-            onClick={() => stepDay(-1)}
-          >
-            ‹
-          </button>
-          <input
-            type="date"
-            aria-label="Clearing date"
-            value={today.day}
-            min={days[0].day}
-            max={days.at(-1)!.day}
-            onChange={(e) => {
-              const index = days.findIndex((d) => d.day >= e.target.value);
-              if (e.target.value)
-                go(dayView(index < 0 ? days.length - 1 : index));
-            }}
-          />
-          <button
-            className="icon"
-            aria-label="Next date"
-            title="Next date  ]"
-            onClick={() => stepDay(1)}
-          >
-            ›
-          </button>
-        </span>
-        <span className="group ranges">
-          {RANGES.map(([label, size]) => (
-            <button key={label} onClick={() => preset(size)}>
-              {label}
-            </button>
-          ))}
-        </span>
-        <select
-          aria-label="Bucket resolution"
-          title="Bucket resolution"
-          value={settings.resolution}
-          onChange={(e) =>
-            change({
-              resolution:
-                e.target.value === "auto" ? "auto" : Number(e.target.value),
-            })
-          }
-        >
-          <option value="auto">
-            Auto{usedStep ? ` · ${levelName(usedStep)}` : ""}
-          </option>
-          {timeline.levels.map((step) => (
-            <option key={step} value={step}>
-              {levelName(step)} buckets
-            </option>
-          ))}
-        </select>
-        <span className="spacer" />
-        <span className="group">
-          <button
-            aria-pressed={studyOpen}
-            title="Show rules, forecasts and ledger from a stored study  S"
-            onClick={() => {
-              setPicker(false);
-              setFinder(false);
-              setStudyOpen(!studyOpen);
-            }}
-          >
-            {activeBracket || activeVol
-              ? "Study ✓"
-              : studyList.length
-                ? `Study · ${studyList.length}`
-                : "Study"}
-          </button>
-          <button
-            aria-pressed={finder}
-            title="Find where a condition held  W"
-            onClick={() => {
-              setPicker(false);
-              setStudyOpen(false);
-              setFinder(!finder);
-            }}
-          >
-            {settings.where ? "Where ✓" : "Find where"}
-          </button>
-          {settings.where && (
-            <>
-              <button
-                className="icon"
-                aria-label="Previous stretch"
-                title="Previous stretch where it held  ,"
-                onClick={() => jump(-1)}
-              >
-                ◀
-              </button>
-              <button
-                className="icon"
-                aria-label="Next stretch"
-                title="Next stretch where it held  ."
-                onClick={() => jump(1)}
-              >
-                ▶
-              </button>
-            </>
-          )}
-          <button
-            aria-pressed={picker}
-            title="Choose inputs, ladders and outcomes  I"
-            onClick={() => {
-              setFinder(false);
-              setStudyOpen(false);
-              setPicker(!picker);
-            }}
-          >
-            Inputs · {columns.length}
-            {labels.length > 0 && ` · outcomes ${labels.length}`}
-          </button>
-        </span>
-      </div>
 
       {picker && (
         <Picker
@@ -1420,7 +1422,7 @@ function Workspace({
           onClose={() => setStudyOpen(false)}
         />
       )}
-    </PageLayout>
+    </ChartLayout>
   );
 }
 

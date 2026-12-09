@@ -1,6 +1,5 @@
 .page-layout {
   --sidebar-width: 15rem;
-  --sidebar-rail: 2.5rem;
   --sidebar-surface: #151f26;
   --sidebar-line: #ffffff17;
   --sidebar-accent: #a3dcca;
@@ -11,8 +10,9 @@
 }
 
 .page-sidebar {
+  --drawer-width: clamp(10rem, 100vw - 13rem, var(--sidebar-width));
   flex: none;
-  width: var(--sidebar-width);
+  width: var(--drawer-width);
   overflow: hidden;
   background: var(--sidebar-surface);
   box-shadow: inset -1px 0 var(--sidebar-line);
@@ -20,23 +20,15 @@
 }
 
 .page-sidebar[data-collapsed="true"] {
-  width: var(--sidebar-rail);
+  width: 0;
 }
 
 .sidebar-fixed {
   position: relative;
   display: flex;
   flex-direction: column;
-  width: var(--sidebar-width);
+  width: var(--drawer-width);
   height: 100%;
-}
-
-.sidebar-toggle-row {
-  display: flex;
-  align-items: center;
-  height: 2.75rem;
-  flex: none;
-  padding-inline: 0.4rem;
 }
 
 .sidebar-content {
@@ -78,11 +70,6 @@
   color: #e2faef;
 }
 
-.site-navigation select {
-  width: 100%;
-  margin-top: 0.25rem;
-}
-
 .sidebar-readout {
   flex: none;
   margin-top: auto;
@@ -94,7 +81,8 @@
   font-size: 0.75rem;
 }
 
-.sidebar-notice {
+.sidebar-notice,
+.page-notice {
   position: absolute;
   bottom: 0;
   left: 0;
@@ -112,11 +100,17 @@
   overflow-wrap: anywhere;
 }
 
-.sidebar-notice p {
+.page-notice {
+  left: auto;
+  right: 0;
+  width: min(var(--sidebar-width), 100%);
+}
+
+:is(.sidebar-notice, .page-notice) p {
   margin: 0;
 }
 
-.sidebar-notice [role="alert"] {
+:is(.sidebar-notice, .page-notice) [role="alert"] {
   color: #ffb2a1;
 }
 
@@ -125,13 +119,37 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  scroll-padding-top: 3rem;
+}
+
+.plain-main {
+  padding-top: 2.75rem;
+}
+
+.floating-menu {
+  position: absolute;
+  z-index: 20;
+  top: 0.45rem;
+  left: 0.65rem;
+}
+
+.page-controls {
+  container-type: inline-size;
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 0.65rem;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.65rem;
+  background: #10161b;
 }
 
 .site-menu {
-  position: absolute;
-  top: 0.55rem;
-  right: 0.65rem;
-  z-index: 20;
+  position: relative;
+  flex: none;
 }
 
 .page-layout
@@ -157,10 +175,15 @@
   place-items: center;
   width: 1.7rem;
   height: 1.7rem;
+  margin-block: 0.15rem;
   padding: 0;
   background: var(--sidebar-surface);
   color: #ecf5f1;
   cursor: pointer;
+}
+
+.sidebar-toggle {
+  flex: none;
 }
 
 .sidebar-toggle span {
@@ -178,7 +201,7 @@
 
 .site-menu .menu-panel {
   position: absolute;
-  inset: calc(100% + 0.45rem) 0 auto auto;
+  inset: calc(100% + 0.45rem) auto auto 0;
   width: min(var(--sidebar-width), calc(100vw - 2rem));
   max-height: calc(100dvh - 3.5rem);
   overflow: auto;
@@ -186,6 +209,11 @@
   border-radius: 0.6rem;
   background: var(--sidebar-surface);
   box-shadow: 0 8px 30px #0007;
+}
+
+.page-controls .menu-panel {
+  max-width: calc(100cqw - 2.65rem);
+  overflow-wrap: anywhere;
 }
 
 .menu-panel[hidden] {
