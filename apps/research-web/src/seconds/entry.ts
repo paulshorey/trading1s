@@ -1,4 +1,4 @@
-// Old study bookmarks can explicitly select their published archive.
+// All three routes default to the one-second explorer. The archive flag opens historical studies.
 if (new URLSearchParams(location.search).get("archive") === "1") {
   if (location.pathname.startsWith("/inventory"))
     void import("@/inventory/Inventory");

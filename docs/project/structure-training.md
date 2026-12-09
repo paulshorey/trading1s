@@ -22,7 +22,7 @@ All 33 columns are missing on an ineligible decision. Files use NaN and PostgreS
 
 On the 116,343 GC 2021 minute closes that had an observed print and eligible source windows, RSI change was available on 115,346 fast, 116,324 middle and 116,099 slow closes. Signed pivot distance was available on 66,535 fast, 73,184 middle and 77,701 slow closes. Distance requires a directional price trend and a supporting pivot. A distance of zero means the close touched the pivot. Preserve NULL for an unavailable distance. Filtering out every NULL distance changes the population even in experiments that only need RSI change.
 
-A future fourth timeframe needs a new dataset edition with an explicit window and step, ordinal/phase and warm-up tests, separate feature names and a new numbered migration. Compare its incremental effect on matching decisions while retaining the original three-frame control. Before extending across years, carry the RSI history and invalidation state with the delivery checkpoint or require fresh pivot confirmations after a declared reset.
+This SQL edition fixes those three frame names and their meanings. Use the [one-second registry](one-second-decisions.md#which-rows-qualify) for new feature work.
 
 ## Build, load and query
 

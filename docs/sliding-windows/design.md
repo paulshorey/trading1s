@@ -1,11 +1,6 @@
 # Sliding-window engineering design
 
-Status: sections 1–8 are implemented in `lib/strategy-core` (`bars.py`, `windows.py`,
-`kernels.py`, `features.py`, `engine.py`); see the [engine](../project/engine.md).
-Stored `1m@1s` candles (section 10) are implemented ([ingestion](../project/ingestion.md));
-stored `1h@1m` candles and the research comparison (section 11.7) are next.
-Window specifications, metrics, and parameters are defined in Python code; the UI
-only displays results.
+> Historical implementation design for the earlier rolling stages. The [one-second decision guide](../project/one-second-decisions.md) defines the current windows and readiness rules.
 
 `1m@1s` is the primary decision timeframe: it times entries every second. `1h@1m`
 supplies the direction bias, read as of the latest completed minute.

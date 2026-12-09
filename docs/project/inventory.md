@@ -17,7 +17,7 @@ The following results describe the earlier three-frame engine and minute panel. 
 | Model | A fitted forecast of a label |
 | Policy | A rule, optionally filtered by a model, with a cost assumption |
 
-There are two layers, and they do not hold the same inputs.
+The archived engine and research panel exposed different input sets.
 
 | | Engine layer | Research panel |
 | --- | --- | --- |

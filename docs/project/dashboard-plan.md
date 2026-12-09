@@ -1,5 +1,7 @@
 # Dashboard plan: see every input, signal and rule
 
+> Archived dashboard design for the minute panel and earlier signal explorer. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+
 Paul asked on December 4, 2026 for a dashboard that shows every input, trend signal and rule, so that he can decide what to change and what to try, and for each rule to have a switch so that combinations can be compared. This plan advances Step 6 of the [conversion plan](plan.md#6-storage-ui-and-retirement) and item 4 of the [research loop](plan.md#4-research-loop). Steps 1 through 5 and step 6's panel pivots are built: the [inventory page and panel explorer](../../apps/research-web/README.md#panel-explorer) with find-where and study traces, and step 5's [rule registry and `combine` study](rules.md) (built and not run). Step 6's certified rollout is not. The [inventory](inventory.md) lists what there is to show.
 
 ## What the signal explorer already does
@@ -30,13 +32,13 @@ Each step is one PR and is useful without the next. Calculations stay in Python 
 
 ### 1. Inventory page
 
-**Built**, at `/inventory/`. Panel inputs carry their screen results and open in the panel explorer. Rules and models come from a hand-kept record in `backtest_runner/inventory.py` until step 5 gives them a registry. Engine inputs and signals are listed without a link to the signal explorer. The tables in [inventory.md](inventory.md) remain as the written record with its readings. The plan was:
+**Built** at `/inventory/?archive=1`. Panel inputs carry their screen results and open in the panel explorer. Rules and models come from a hand-kept record in `backtest_runner/inventory.py` until step 5 gives them a registry. Engine inputs and signals are listed without a link to the signal explorer. The tables in [inventory.md](inventory.md) remain as the written record with its readings. The plan was:
 
 `GET /api/inventory` assembles one read-only list from the panel manifests, the engine's declared features and pinned study summaries. The page shows, for every input, signal, rule and model: name, kind, layer, unit, description, the products and dates it covers, its screen results (direction and volatility at four horizons, by era and by product) and its state. A row opens the chart where the explorer already draws that item; other links and the rules of step 5 are added as their sources land. The tables in [inventory.md](inventory.md) then shrink to a pointer.
 
 ### 2. The research panel in the chart
 
-**Built**, as its own page at `/panel/` with its own routes under `/api/panel/`, leaving the signal explorer's window route alone. The server declares each input's display form, a flag or a sign is a strip row, and the ladders show the panel pivots of step 6. An event clock is still a line and not drawn beside its events. The plan was:
+**Built** at `/panel/?archive=1` with routes under `/api/panel/`. The server declares each input's display form, a flag or a sign is a strip row, and the ladders show the panel pivots of step 6. An event clock is still a line and not drawn beside its events. The plan was:
 
 Add the panel as a second source of the window route: ES, NQ, CL, GC, ZN and 6E from 2010 to 2022 at one minute and coarser. Columns are memory-mapped files, so a window is cheap to serve.
 

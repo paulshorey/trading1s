@@ -1,6 +1,6 @@
 # Sliding-window candles
 
-Status: implemented for historical runs and rehearsals; see [Status](#status).
+> Historical sliding-window explainer for the earlier minute/hour implementation. The [current decision dataset](../project/one-second-decisions.md) uses 60, 900 or 3,600 scheduled seconds and updates every second.
 
 At every refresh, build a **complete** candle from the most recent full duration,
 instead of a partial candle that began at the top of the hour. Indicators then
@@ -183,7 +183,7 @@ early close intervenes, and whole-session and second-by-second runs agree exactl
 On the sample day, RSI over consecutive rolling candles (the archived approach)
 correlated only 0.12 with the correct per-phase hourly RSI. `1m@1s` candles and their
 features are stored per second ([ingestion](../project/ingestion.md)); stored `1h@1m`
-candles and the research comparison are next.
+candles and the research comparison were follow-up work at the time.
 
 ## Further reading
 

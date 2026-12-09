@@ -2,7 +2,7 @@
 
 This page records where the [concept](README.md) came from, what the archived
 implementation did, and outside research that supports or limits it. Everything
-under `archive/` is reference only; the [design](design.md) is the current plan.
+under `archive/` is reference only; the [earlier design](design.md) records the original implementation. See the [one-second guide](../project/one-second-decisions.md) for the current architecture.
 
 ## Origin
 

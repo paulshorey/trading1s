@@ -1,6 +1,6 @@
 # Research storage
 
-The native OHLCV training store uses the [structure publication and SQL guide](../../docs/project/structure-training.md). The stage tables, workflows and commands below document the archived MBP-1 implementation.
+The [one-second decision store](../../docs/project/one-second-decisions.md#physical-layout-and-transition) uses file partitions. PostgreSQL supports the reference-calendar copy, database tests and archived workflows. The [GC structure guide](../../docs/project/structure-training.md) documents the archived OHLCV SQL publication. The stage schema below documents the archived MBP-1 implementation.
 
 Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:
@@ -31,7 +31,6 @@ price units that the swing stages freeze; `0015_swing_atr_snapshot` records that
 the swing variants' registered parameters; `0016_series_swings` adds the swing tables of RSI
 and of CVD, `market.pivot_rsi_<rows>` and `market.pivot_cvd_<rows>` for each timeframe (one
 row per step row and scale; the fast ones at ten-second ends), and their views.
-Runs and ML rows come next.
 
 ## PostgreSQL test setup
 
@@ -59,7 +58,7 @@ file once, in order, in a transaction, and records its SHA-256 in `meta.schema_m
 Use new migration files for the bar pipeline and preserve applied migrations. See the
 [workspace storage rules](../../AGENTS.md#research-and-storage).
 
-## One-second and one-minute rows
+## Archived stage rows
 
 `market.bar_1s` and `market.bar_1m` (with `market.candle_1m_1s` and `market.candle_1h_1m`,
 their rolling `1m@1s` and `1h@1m` candles and features, `market.stats_1h_1m`, the hourly

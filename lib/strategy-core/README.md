@@ -1,24 +1,11 @@
 # Strategy core
 
-> Inherited implementation reference. See the [OHLCV-1s conversion plan](../../docs/project/plan.md) for the active pipeline.
+Pure Python calculation and state for one-second decisions. The runner handles files, dataset publication and CLI/API access.
 
+- `second_features.py` registers each delivery-local feature with its unit and readiness rule. At completed ordinal o, a width-W window ends at o and its previous same-phase window ends at o−W. The minute, 15-minute and hourly widths are 60, 900 and 3,600 scheduled seconds.
+- `reference_calendar` resolves trade dates, segments, contract dates and events. Its edition is pinned with the dataset.
+- `state.py` exports and restores the delivery checkpoints. Use bulk, arbitrary-chunk and single-second parity checks for feature changes.
 
-Pure Python logic shared by backtests, rehearsals, and future live sessions: MBP-1
-trade arrays, base bars, rolling windows, per-phase indicators, normalized features,
-strategies, simulated execution, the engine, and ML labels. No file, network, or
-database access; adapters live in `apps/backtest-runner`.
+To add an input, declare its unit, normalization, missing-data behavior and readiness in the [one-second feature workflow](../../docs/project/one-second-decisions.md). Keep raw prices for source and execution logic. Update the project inventory in the same change.
 
-Features and signals use only normalized units (`features.Unit`); raw prices appear
-only in execution and P&L. Windows and phases count rows through each slot's index
-counter (`SessionCalendar.slot_ordinals`), never clock time: a candle is the last 60
-rows, its phase is the index mod 60, and indicators read candles 60 rows apart. Read the [engine design](../../docs/project/engine.md)
-before changing timing or fills, and the [sliding-window design](../../docs/sliding-windows/design.md)
-before changing candles or indicators.
-
-To add a metric: compute it per phase in `features.py` (compiled loops in
-`kernels.py` if it is recursive), declare its `Unit`, and extend the tests. The
-scale-invariance and whole-session versus second-by-second tests must pass.
-
-```sh
-uv run pytest lib/strategy-core/tests
-```
+The [earlier stage graph and MBP-1 engine](../../docs/project/engine.md) remain historical references.

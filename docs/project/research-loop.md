@@ -1,6 +1,8 @@
 # Research loop: explore on the panel, certify survivors
 
-This guide covers the exploration path of the [plan's research loop](plan.md#4-research-loop): the minute-level research panel and the studies that read it. Exploration ranks ideas in minutes. It uses no fills and is not evidence of an executable edge. A candidate that passes its declared screen is then rebuilt through the verified engine (Steps 1 to 3 of the plan) and read once on the confirmation period.
+> Archived minute-panel build and study recipes. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+
+This guide records the minute-level research panel and the studies that read it. Exploration ranks ideas in minutes. It uses no fills and is not evidence of an executable edge. A candidate that passes its declared screen is then rebuilt through the verified engine (Steps 1 to 3 of the plan) and read once on the confirmation period.
 
 ## The research panel
 

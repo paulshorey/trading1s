@@ -10,7 +10,7 @@ Estimate futures direction from completed OHLCV-1s bars, price and RSI pivot str
 
 Keep the 15 parent products separate and resolve the outright by date. Use the manifest and embedded DBN metadata. Validate records and coverage before derived features or models. Preserve absent/degraded data, instrument identity, timestamps and source provenance. Never infer the aggressor, trade sequence, order book or a fill from an OHLC bar.
 
-The active [one-second decision dataset](docs/project/one-second-decisions.md) emits one row per completed scheduled second. Minute, 15-minute and hourly windows end at every second. For a width W seconds the previous same-phase window ends at o−W and the preceding decision is o−1. Carry delivery-local state across closures. Each strategy waits for its declared inputs. Exclude the final outgoing and first incoming clearing dates of a scheduled roll. Test bulk, restart and single-second parity, early closes and roll boundaries. The previous three-frame engine is available for archived studies.
+The active [one-second decision dataset](docs/project/one-second-decisions.md) emits one row per completed scheduled second. Minute, 15-minute and hourly windows end at every second. For a width W seconds the previous same-phase window ends at o−W and the preceding decision is o−1. Carry delivery-local state across closures. Each strategy waits for its declared inputs. Exclude the final outgoing and first incoming clearing dates of a scheduled roll. Test bulk, restart and single-second parity, early closes and roll boundaries.
 
 Declare normalized model inputs with strategy_core.features.Unit. Test invariance to price and size scaling. Track tick-size floors and denominator behavior explicitly. Keep raw prices in data and execution. Measure RSI structure in its own units. Confirm pivots causally and keep confirmation time distinct from extreme time.
 
@@ -28,11 +28,11 @@ Take every session boundary, event time, contract expiry and tick size from the 
 
 ## Research and storage
 
-Follow the [evaluation rules](docs/project/roadmap.md#how-results-are-judged) and the [research loop](docs/project/plan.md#4-research-loop): explore on the fast research panel, and certify only a candidate that passes its declared screen. The [research-loop guide](docs/project/research-loop.md) covers `uv run research panel` and `uv run research study`, their inputs, labels and results. An exploration result has no fills: never report it as a tradable result. The [inventory](docs/project/inventory.md) lists every input, signal, rule and model with its result and state: update it in the PR that adds or retires one. Rules and their on/off switches live in the registry described in the [rules guide](docs/project/rules.md), with the `combine` study that compares them. Changing `studies.py` changes the identity of every stored study. Changing `panel.py` or `research_panel.py` changes the panel ID, and a rebuild takes about seven minutes a product. Screen inputs and choose models on the development period (June 7, 2010 to December 31, 2022). Read the confirmation period once per frozen candidate, with a stated purpose. The September 2026 holdout is reserved. Keep dated splits, purging, feature availability and provenance enforceable in code. Historical MBP results belong to the source project. Archived modules and migrations are references for conversion, and the active bar CLI exposes supported operations.
+Follow the [evaluation rules](docs/project/roadmap.md#how-results-are-judged) and [research loop](docs/project/plan.md#4-research-loop). Use `research second-study`, `second-fit` and `second-replay` with frozen dataset pins and inputs, and keep outcome labels separate. An exploration result has no executable fills. Update the [inventory](docs/project/inventory.md) and applicable registry in the PR that adds or retires an input, rule or model. Use the development period (June 7, 2010 to December 31, 2022) for screens and model selection. Read confirmation once per frozen candidate with a stated purpose. Reserve the September 2026 holdout. Keep dated splits, purging, feature availability and provenance enforceable in code. See the [one-second guide](docs/project/one-second-decisions.md) for the file store and commands.
 
 Keep calculations in Python in lib/strategy-core, file access and CLI/API in apps/backtest-runner, presentation in apps/research-web and reusable charts in lib/research-charts. Use @/ for same-app frontend imports and relative imports inside libraries. Database changes use new numbered files in lib/db-research/migrations. Target trading1s through TRADING1S_DATABASE_URL. Ask before destructive database operations. Keep credentials, raw data, generated sets and model artifacts out of git.
 
-For native SQL training features and RSI policy experiments, use the [structure guide](docs/project/structure-training.md). Pin the dataset ID and preserve the separate current breach and persistent invalidation fields.
+Preserve separate current breach and persistent invalidation features. Use the [archived structure guide](docs/project/structure-training.md) to reproduce its SQL benchmark.
 
 ## Workspace
 
@@ -60,8 +60,7 @@ build. The slow tests, which replay long sessions second by second and rebuild a
 database, run on the developer's machine, which is faster and holds the market data. So
 before a PR that changes Python code is marked ready, the agent responsible for it runs
 `pnpm test` (everything) on that machine, and when the engine, a stage, or execution changed
-verify bulk and incremental replay against the same source fixture. The public bar replay
-command returns when the new engine boundary passes the gates in the working plan.
+verify bulk and incremental replay against the same source fixture.
 Write on the PR the commit tested, the counts passed and skipped, and why anything was
 skipped; a later push needs the run again unless it changed only documentation. A PR that
 changes only documentation or comments needs neither. Mark a new test `@pytest.mark.slow`

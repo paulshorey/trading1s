@@ -1,5 +1,7 @@
 # GC 2021 price, RSI and volume simulator
 
+> Archived fixed-rule GC replay on the three-frame decision data. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+
 This development benchmark advances Step 5. It replays fixed rules on the verified GC 2021 delivery selections and OHLCV-1s partitions. Each policy starts flat and can hold one long or one short GC contract. There is no training or event-calendar input.
 
 ## Frozen comparison
