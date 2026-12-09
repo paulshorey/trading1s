@@ -1,6 +1,6 @@
 # Historical times and events: research plan and checklist
 
-This plan lists the dated times and events the backtest needs for each of the 15 products, where to find them and the order to gather them. It advances Step 1 of the [conversion plan](plan.md#1-archive-to-per-contract-sessions) (exchange calendars, hours and contract terms) and Step 3 (clocks to opens, closes and scheduled releases). It is the reference work named as the [remaining rollout dependency](status.md). The [reference calendar](reference-calendar.md) now stores most of it, and its known gaps list what remains. The coverage table below describes the older clock files only.
+This checklist records the original calendar research and source leads for all 15 products. Use the [reference calendar guide](reference-calendar.md) for current storage rules, event features and known gaps. Follow the [rollout plan](plan.md#before-expanding-to-the-full-archive) to validate product-periods. The format instructions, coverage snapshot and publication-time checks below describe the earlier clock implementation.
 
 ## How a time is recorded
 
@@ -35,7 +35,7 @@ Rules for every record:
 
 The US and Europe change on different Sundays. For two or three weeks in March and one week in October–November, London and Frankfurt events fall one hour earlier or later in Chicago time than in the rest of the year. Brazil's old summer time ran opposite to the northern one, so the São Paulo–Chicago gap took three values in a year. Every transition in these zones falls on a weekend while Globex is closed, so no futures segment contains a clock change. Tests still cover both transition weekends for each zone pair in use.
 
-## Current coverage
+## Coverage of the earlier clock files
 
 | Input | Implemented | Missing |
 | --- | --- | --- |

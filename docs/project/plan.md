@@ -22,7 +22,8 @@ Resolve calendar clocks using the dataset's [reference edition](reference-calend
 
 ### Before expanding to the full archive
 
-- Reconcile each additional product-period against native bars. Use the [historical activity audit](contract-continuity.md#auditing-historical-session-boundaries-from-bars) and [calendar research checklist](event-calendar-plan.md) where coverage, listings or dates need evidence.
+- Reconcile each additional product-period against native bars. Use the [historical activity audit](contract-continuity.md#auditing-historical-session-boundaries-from-bars) and the [reference calendar](reference-calendar.md) where coverage, listings or dates need evidence.
+- Join consecutive clearing dates from the reference edition. Each shard must start at the preceding shard's first ordinal plus its scheduled seconds. Keep degraded or unknown seconds in the count.
 - Retain regressions for cross-year restart, rolls, early closes, degraded intervals, CL negative prices, ZN fractional ticks and DST, and RTY's listing boundary.
 - Use the [GC benchmark and pilot coverage](one-second-decisions.md#gc-2021-benchmark) to size batches. Publish verified product-periods individually. Keep the [research splits](roadmap.md#how-results-are-judged) frozen.
 
@@ -35,11 +36,11 @@ Resolve calendar clocks using the dataset's [reference edition](reference-calend
 
 ## 5. Execution and policy experiments
 
-`uv run research second-replay` runs one position chronologically on the pinned decisions. It models a one-second entry order and fills it at the next eligible observed open when available within the segment. It charges the declared cost and retains the actual delivery for an outstanding exit. The final outgoing and first incoming clearing dates exclude new entries and training decisions. Keep modeled fills, assumptions and realized ledger entries distinct.
+`uv run research second-replay` runs one position chronologically on the pinned decisions. The entry uses the immediately following second's open if that second is eligible, has a print and falls in the same segment. Otherwise the order expires. Replay charges the declared cost and retains the actual delivery for an outstanding exit. The final outgoing and first incoming clearing dates exclude new entries and training decisions. Keep modeled fills, assumptions and realized ledger entries distinct.
 
 Future comparisons should use the same eligible decisions and equal risk. Predeclare the time horizon, bracket and break-even behavior. Specify latency, gaps, ambiguous OHLC excursion ordering, unfilled orders and costs before evaluating policy variants. Keep certification and any paper/live rollout separate.
 
-## 6. Storage, UI and retirement
+## 6. Storage and UI
 
 Store decision rows in checksummed file partitions by product and clearing date, with delivery checkpoints and versioned product manifests. Verify resumed outputs and atomic publication. Keep raw DBN immutable and generated artifacts out of version control.
 

@@ -5,7 +5,7 @@
 At every refresh, build a **complete** candle from the most recent full duration,
 instead of a partial candle that began at the top of the hour. Indicators then
 compare a full current candle with full earlier candles, and hourly signals can
-update every minute. The project uses two windows:
+update every minute. The historical implementation used two windows.
 
 | Name    | Each candle covers          | New candle every | Built from           | Role                          |
 | ------- | --------------------------- | ---------------- | -------------------- | ----------------------------- |

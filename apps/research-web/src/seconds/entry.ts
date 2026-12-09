@@ -1,4 +1,4 @@
-// All three routes default to the one-second explorer. The archive flag opens historical studies.
+// The explorer and inventory share the one-second client. The archive flag loads an earlier screen.
 if (new URLSearchParams(location.search).get("archive") === "1") {
   if (location.pathname.startsWith("/inventory"))
     void import("@/inventory/Inventory");
