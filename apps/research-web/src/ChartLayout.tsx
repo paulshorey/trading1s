@@ -47,11 +47,7 @@ export function ChartLayout({
         </div>
       </aside>
       <main className={`page-main ${className}`}>
-        <div
-          className="page-controls controls"
-          role="group"
-          aria-label="Chart controls"
-        >
+        <div className="page-controls controls">
           <button
             type="button"
             className="sidebar-toggle"

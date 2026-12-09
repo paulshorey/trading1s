@@ -53,13 +53,26 @@ a {
   flex: 1;
 }
 .input-picker {
+  --selected-min-height: 3.5rem;
+  --all-min-height: 6.25rem;
+  --divider-height: 0.85rem;
+  --picker-gap: 0.3rem;
+  --adjustable-height: calc(
+    100% - var(--selected-min-height) - var(--all-min-height) -
+      var(--divider-height) - 2 * var(--picker-gap)
+  );
   display: grid;
-  grid-template-rows: minmax(0, var(--selected-height)) 0.85rem minmax(0, 1fr);
+  grid-template-rows:
+    calc(
+      var(--selected-min-height) + var(--adjustable-height) *
+        var(--selected-share)
+    )
+    var(--divider-height) minmax(0, 1fr);
   flex: 1;
   min-height: 16rem;
   border-top: 1px solid var(--sidebar-line);
   padding: 0.7rem 0.85rem 0.45rem;
-  gap: 0.3rem;
+  gap: var(--picker-gap);
 }
 .input-picker h2 {
   margin: 0;
@@ -72,7 +85,12 @@ a {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-  min-height: 0;
+}
+.selected-inputs {
+  min-height: var(--selected-min-height);
+}
+.all-inputs {
+  min-height: var(--all-min-height);
 }
 :is(.selected-inputs, .all-inputs) > :is(h2, input) {
   flex: none;

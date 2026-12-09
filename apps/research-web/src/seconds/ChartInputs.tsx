@@ -39,7 +39,7 @@ export function ChartInputs({
   onToggle: (name: string) => void;
   onReorder: (order: string[]) => void;
 }) {
-  const picker = useRef<HTMLDivElement>(null);
+  const selectedPane = useRef<HTMLElement>(null);
   const resize = useRef<{ y: number; split: number; height: number }>();
   const [split, setSplit] = useState(DEFAULT_SPLIT);
   const [filter, setFilter] = useState("");
@@ -96,11 +96,11 @@ export function ChartInputs({
   const query = filter.trim().toLowerCase();
   return (
     <div
-      ref={picker}
       className="input-picker"
-      style={{ "--selected-height": `${split}%` } as CSSProperties}
+      style={{ "--selected-share": split / 100 } as CSSProperties}
     >
       <section
+        ref={selectedPane}
         id="selected-inputs"
         className="selected-inputs"
         aria-labelledby="selected-input-heading"
@@ -197,13 +197,19 @@ export function ChartInputs({
         aria-valuemin={MIN_SPLIT}
         aria-valuemax={MAX_SPLIT}
         aria-valuenow={split}
-        aria-valuetext={`${split}% for selected inputs`}
+        aria-valuetext={`${split}% of adjustable space for selected inputs`}
         onPointerDown={(event) => {
-          if (event.button !== 0 || !event.isPrimary || !picker.current) return;
+          const pane = selectedPane.current;
+          if (event.button !== 0 || !event.isPrimary || !pane) return;
+          // The measured row includes its minimum and its share of the adjustable space.
+          const minimum = Number.parseFloat(getComputedStyle(pane).minHeight);
+          const height =
+            (pane.getBoundingClientRect().height - minimum) / (split / 100);
+          if (!(height > 0)) return;
           resize.current = {
             y: event.clientY,
             split,
-            height: picker.current.clientHeight,
+            height,
           };
           event.currentTarget.setPointerCapture(event.pointerId);
         }}
