@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   TimeChart,
@@ -200,8 +200,9 @@ function Workspace({
     () => content(blocks, selected, step, sessions),
     [blocks, selected, step, sessions],
   );
-  useEffect(() => {
+  useLayoutEffect(() => {
     chart.current?.setView(initial);
+    if (chart.current) setView(chart.current.getView());
   }, [initial]);
   useEffect(() => {
     history.replaceState(

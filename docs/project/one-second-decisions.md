@@ -50,3 +50,9 @@ The decision table uses compressed, column-selectable NPZ partitions by product 
 | Longer minute-panel ranges, 240-minute pivot models, minute-panel ladders, historical screens, fits and ledgers | Historical study definitions. Their older results are accessible through the archive interface. The new registry lists only implemented second-resolution inputs. |
 
 The database's older numbered migrations and datasets can coexist with this layout. The one-second build does not read their indicator rows. Disk forecasts should use measured compressed bytes, build throughput and eligible-row counts for each product-period.
+
+### GC 2021 benchmark
+
+The first annual build wrote 3,303,333,782 bytes including all delivery checkpoints and the selection manifest in 328 seconds. Among 252 clearing dates, 240 were active, five were outgoing roll exclusions, five were incoming exclusions, and two abstained. Of 21,264,300 scheduled seconds, the two roll exclusions accounted for 828,000. Feature readiness can exclude additional seconds for a particular strategy.
+
+On November 23, 24 and 26, both stored candle widths matched an independent second-by-second read of native bars across all 305,100 rows. All 78 delivery inputs matched after checkpoint restoration with single-second and differently sized chunks. The chart read the same RSI and momentum values as the study sample. The outgoing and incoming sessions yielded no training examples or entries in the fixture replay.
