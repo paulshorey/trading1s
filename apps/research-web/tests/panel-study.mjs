@@ -37,7 +37,7 @@ try {
     (r) => r.url().includes("/api/panel/studies") && r.status() === 200,
   );
   await page.goto(
-    `${base}/panel/#p=GC&c=mom_60&w=mom_60+%3C+0&br=${bracketId}&vl=${volId}`,
+    `${base}/panel/?archive=1#p=GC&c=mom_60&w=mom_60+%3C+0&br=${bracketId}&vl=${volId}`,
   );
   await Promise.all([shadedOpen, studiesOpen]);
   await page.getByText("study traces hidden while shading").waitFor({
@@ -441,7 +441,7 @@ try {
       .fulfill({ response, body: JSON.stringify({ ...body, studies }) })
       .catch(() => {});
   });
-  await page.goto(`${base}/panel/#p=GC&c=mom_60&br=${bracketId}`);
+  await page.goto(`${base}/panel/?archive=1#p=GC&c=mom_60&br=${bracketId}`);
   await page.getByRole("button", { name: /Study/ }).click();
   const spreadSheet = page.getByRole("complementary", {
     name: "Rules and models",
@@ -538,12 +538,20 @@ try {
       r.url().includes(`digest=${digestV1}`) &&
       r.status() === 200,
   );
-  await page.goto(`${base}/panel/#p=GC&c=mom_60&br=${bracketId}`);
-  await v1Trace;
-  // Reset view to All (midpoint ~50%).
+  await page.goto(`${base}/panel/?archive=1#p=GC&c=mom_60&br=${bracketId}`);
+  await (await v1Trace).finished();
+  // Wait for the All animation to publish the full range before using its midpoint.
   const allBtn = page.getByRole("button", { name: "All", exact: true });
-  await allBtn.click();
-  await page.waitForTimeout(300);
+  const fullRange = [segs[0][0], segs.at(-1)[1]];
+  const goAll = async () => {
+    await allBtn.click();
+    await page.waitForFunction(([first, last]) => {
+      const hash = new URLSearchParams(location.hash.slice(1));
+      return Number(hash.get("a")) === first && Number(hash.get("b")) === last;
+    }, fullRange);
+    await page.locator(".busy").waitFor({ state: "detached", timeout: 10000 });
+  };
+  await goAll();
   await page.getByRole("button", { name: /Study/ }).click();
   const navSheet = page.getByRole("complementary", { name: "Rules and models" });
   const prevBtn = navSheet.getByRole("button", { name: /Prev ledger trade/ });
@@ -554,13 +562,17 @@ try {
   await navSheet.getByText(/Ledger trade 2 of 4:/).waitFor({ timeout: 5000 });
   await prevBtn.click();
   await navSheet.getByText(/Ledger trade 1 of 4:/).waitFor({ timeout: 5000 });
-  await page.waitForTimeout(300);
+  await page.waitForFunction(([first, target, last]) => {
+    const hash = new URLSearchParams(location.hash.slice(1));
+    const start = Number(hash.get("a"));
+    const end = Number(hash.get("b"));
+    return start > first && end < last && start <= target && target <= end;
+  }, [fullRange[0], ledgerEntries[0], fullRange[1]]);
 
   // Independent navigation back to All (~50%) must clear tradeIndex so Next lands on Trade 3 (80%),
   // NOT Trade 2 (which a stale cursor from Trade 1 would have selected), and the trade note
   // must stay visible after the cross-window trace refresh settles.
-  await allBtn.click();
-  await page.waitForTimeout(300);
+  await goAll();
   const trade3Trace = page.waitForResponse(
     (r) =>
       r.url().includes("/api/panel/trace") &&
@@ -615,7 +627,7 @@ try {
       r.url().includes(`run=${volId}`) &&
       r.status() === 200,
   );
-  await page.goto(`${base}/panel/#p=GC&br=${bracketId}&vl=${volId}`);
+  await page.goto(`${base}/panel/?archive=1#p=GC&br=${bracketId}&vl=${volId}`);
   await Promise.all([directBrTrace, directVlTrace]);
   const finalHash = await page.evaluate(() => location.hash);
   if (!finalHash.includes(`br=${bracketId}`) || !finalHash.includes(`vl=${volId}`)) {

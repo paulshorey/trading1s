@@ -246,7 +246,7 @@ function Inputs({ data }: { data: InventoryData }) {
                       <th>
                         {has ? (
                           <a
-                            href={`/panel/#p=${product}&c=${input.name}`}
+                            href={`/panel/?archive=1#p=${product}&c=${input.name}`}
                             title="Open in the chart"
                           >
                             {input.name}
@@ -312,10 +312,10 @@ function App() {
           <a href="#models">Models</a>
           <a href="#engine">Engine signals</a>
           <a href="#labels">Outcomes</a>
-          <a className="go" href="/panel/">
+          <a className="go" href="/panel/?archive=1">
             Panel explorer →
           </a>
-          <a className="go" href="/signals/">
+          <a className="go" href="/signals/?archive=1">
             Signal explorer →
           </a>
         </nav>
@@ -486,7 +486,8 @@ function App() {
             <p className="lede">
               Computed every second on each delivery, for the timeframes{" "}
               {data.frames.join(", ")}. Published for GC 2021 and a few fixture
-              dates, and drawn in the <a href="/signals/">signal explorer</a>.
+              dates, and drawn in the{" "}
+              <a href="/signals/?archive=1">signal explorer</a>.
               They have been tested only as the fixed rules above. No model has
               been fitted on them.
             </p>

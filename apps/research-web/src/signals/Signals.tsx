@@ -605,10 +605,10 @@ function Workspace({
           >
             ?
           </button>
-          <a className="link" href="/panel/">
+          <a className="link" href="/panel/?archive=1">
             Panel
           </a>
-          <a className="link" href="/inventory/">
+          <a className="link" href="/inventory/?archive=1">
             Inventory
           </a>
         </span>

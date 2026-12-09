@@ -164,6 +164,10 @@ class BarHandler(JsonHandler):
             return jobs()
         if self.command == "GET" and path == "/api/health":
             return {"status": "ok", "schema": "ohlcv-1s"}
+        if self.command == "GET" and path.startswith("/api/seconds/"):
+            from .second_data import route
+
+            return route(path.removeprefix("/api/seconds/"), parse_qs(url.query, max_num_fields=8))
         if self.command == "GET" and path.startswith("/api/signals/"):
             return signals_route(
                 path.removeprefix("/api/signals/"), parse_qs(url.query, max_num_fields=8)
@@ -190,6 +194,21 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     catalog = sub.add_parser("catalog", help="List bar jobs and requested UTC ranges")
     catalog.add_argument("--verify", action="store_true", help="Verify manifest SHA-256 digests")
+    seconds = sub.add_parser("seconds", help="Build the canonical one-second dataset")
+    seconds.add_argument("sources", nargs="+", type=Path)
+    seconds.add_argument("--output", type=Path, default=ROOT / "data/research/seconds")
+    seconds.add_argument("--through", type=date.fromisoformat)
+    for name, help_text in (
+        ("second-study", "Export pinned canonical examples and outcomes"),
+        ("second-fit", "Fit and evaluate a model on pinned canonical examples"),
+        ("second-replay", "Replay a frozen rule on pinned canonical decisions"),
+    ):
+        run = sub.add_parser(name, help=help_text)
+        run.add_argument("spec", type=Path)
+        run.add_argument("output", type=Path)
+        run.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
+        if name == "second-fit":
+            run.add_argument("--test-start", type=date.fromisoformat, required=True)
     audit = sub.add_parser("audit-day", help="Check native records for one outright and UTC day")
     audit.add_argument("product")
     audit.add_argument("contract")
@@ -253,7 +272,7 @@ def main() -> None:
         help="Replay the fixed price, RSI and volume policies on verified GC bars",
     )
     structure = sub.add_parser(
-        "structure-gc-2021", help="Publish confirmed structure and trend inputs"
+        "structure-gc-2021", help="Publish structure inputs for the historical three-frame GC study"
     )
     structure.add_argument("output", type=Path)
     structure.add_argument("--data-root", type=Path, default=ROOT / "data/research")
@@ -310,16 +329,14 @@ def main() -> None:
         "--end", type=date.fromisoformat, help="Last trade date (default: the files' last)"
     )
     calendar.add_argument("--event", action="append", default=[], help="Limit events by name")
-    panel = sub.add_parser(
-        "panel", help="Build the minute-level research panel used for exploration"
-    )
+    panel = sub.add_parser("panel", help="Build the historical minute-resolution research panel")
     panel.add_argument("products", nargs="+")
     panel.add_argument("--period", choices=("development", "confirmation"), default="development")
     panel.add_argument("--start", type=date.fromisoformat)
     panel.add_argument("--end", type=date.fromisoformat)
     panel.add_argument("--out", type=Path)
     panel.add_argument("--purpose", default="", help="Required for a confirmation-period read")
-    study = sub.add_parser("study", help="Run an exploration study on the research panels")
+    study = sub.add_parser("study", help="Run an exploration study on the historical minute panel")
     study.add_argument(
         "name",
         choices=(
@@ -368,6 +385,21 @@ def main() -> None:
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
     try:
+        if args.command == "seconds":
+            from .second_archive import build
+
+            print(build(args.sources, args.output, str(args.through) if args.through else None))
+            return
+        if args.command == "second-fit":
+            from .second_fit import run
+
+            print(run(args.store, args.spec, args.output, test_start=args.test_start))
+            return
+        if args.command in ("second-study", "second-replay"):
+            from .second_study import run
+
+            print(run(args.store, args.spec, args.output, replay=args.command == "second-replay"))
+            return
         if args.command == "audit-activity":
             from .activity_audit import activity_report
 
