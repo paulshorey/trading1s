@@ -8,7 +8,7 @@ Run setup and the trade inspector return after bar-native execution and model pr
 
 ## Historical signal explorer
 
-Open [Signal explorer](http://localhost:4400/signals/) or follow its link in the catalog. This separate client entry advances conversion Step 6. The chart fills the window. Controls, layer switches, the trade ledger, session details and help open as panels over it, and the address keeps the product, contract, range and selected run.
+Open the [archived signal explorer](http://localhost:4400/signals/?archive=1). This separate client entry advances conversion Step 6. The chart fills the window. Controls, layer switches, the trade ledger, session details and help open as panels over it, and the address keeps the product, contract, range and selected run.
 
 **Moving around.** Drag to pan, scroll to zoom at the cursor and hold Shift while dragging to zoom to a range. The range buttons, the trade-date field and the keyboard (listed under **?**) jump between sessions and trades. The time axis counts scheduled trading seconds, so closures take no room and one view can span any number of trade dates, including the whole published history. `Front` follows each session's selected front contract and marks every roll. Prices are each contract's own, with no back-adjustment. A named outright shows that delivery alone. A session without a selected front offers its outrights.
 
@@ -36,7 +36,7 @@ All ranges are UTC seconds. `symbol` is an outright or `front`.
 
 ## Panel explorer
 
-Open [Panel explorer](http://localhost:4400/panel/). It draws the [research panel](../../docs/project/research-loop.md#the-research-panel) on the same chart: the front contract of ES, NQ, CL, GC, ZN and 6E at one minute and coarser, from June 2010 to December 2022 in one view. It advances step 2 of the dashboard plan. Like the panel itself, it is a view of exploration data without fills.
+Open the [archived panel explorer](http://localhost:4400/panel/?archive=1). It draws the [research panel](../../docs/project/research-loop.md#the-research-panel) on the same chart: the front contract of ES, NQ, CL, GC, ZN and 6E at one minute and coarser, from June 2010 to December 2022 in one view. It advances step 2 of the dashboard plan. Like the panel itself, it is a view of exploration data without fills.
 
 - **Inputs** (`I`) chooses up to 24 of the panel's 95 to 97 inputs. A sign (−1, 0 or +1) or a 0/1 flag, such as a pivot trend or a breach, is a colored row in a **Signals** strip; any other input is its own pane, drawn by the display form the server declares for it. A value is the one known at the bucket's last minute, which is the value a study reads there. As in the panel, which minutes count as unknown is decided in hindsight for a whole degraded day or silent segment. The address keeps the product, range, chosen inputs and outcomes.
 - **Timeframe ladders** stack the sign of each lookback as colored rows: momentum over 5 minutes to 20 dates, RSI above or below 50 at 1, 15 and 60 minutes, the half of the 60-, 240- and 1,380-minute range the close is in, the trend of the 15-minute, one-hour and four-hour price pivots and RSI pivots, and whether a window's high and low both stepped up or down. Green is up, red is down and grey is neither. The server computes the signs from stored inputs.
@@ -64,7 +64,7 @@ The server reads the latest development panel of each product under `data/resear
 
 ## Inventory
 
-Open [Inventory](http://localhost:4400/inventory/). One page lists every panel input with its unit, description and, where a matching one is stored, its screen result, every rule tried with its result and state, the models, the engine's inputs and signals, and the labels. It advances step 1 of the dashboard plan. An input's name opens it in the panel explorer.
+Open the [archived inventory](http://localhost:4400/inventory/?archive=1). One page lists every panel input with its unit, description and, where a matching one is stored, its screen result, every rule tried with its result and state, the models, the engine's inputs and signals, and the labels. It advances step 1 of the dashboard plan. An input's name opens it in the archived panel explorer.
 
 A screen cell is the rank correlation of the input with the move or the volatility over the next 5, 15, 60 and 240 minutes. An outlined cell passed the screen that was declared before it was read. The screen reads the inputs that all six panels share, so an input that only some products have has no cell. The page shows only a `screen` summary stored by the current code on the current panels of the six research products, and none until all six have a panel: after a panel or study change, run `uv run research study screen ES NQ CL GC ZN 6E --entry next_open` again (about half an hour).
 

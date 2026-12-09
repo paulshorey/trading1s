@@ -13,6 +13,8 @@ pnpm dev
 
 Open [the explorer](http://localhost:4400/signals/) or [the inventory](http://localhost:4400/inventory/). Both chart addresses, `/signals/` and `/panel/`, use the same reader. The chart opens with **Rolling 1m @ 1s** candles. Select **Rolling 1h @ 1s** for the hour or **Display OHLC** to aggregate observed bars at the current zoom. Use **Inspect seconds** to zoom around the center. Chart buckets end inside a single contract and session segment. The cursor shows the last decision in each bucket. Shading marks whole excluded sessions. The roll line names both contracts. Archived panel, simulator and inventory screens remain accessible with `?archive=1`.
 
+Hover over a decision to see the delivery, any session exclusion or coverage gap, and the readiness requirement for each unavailable input. Peer inputs identify the dataset pin they require.
+
 `GET /api/seconds/catalog` returns each product's current dataset fingerprint. Pin that mapping for a reproducible read. `GET /api/seconds/timeline?product=GC` returns definitions, readiness requirements, segments, contracts and exclusions. `GET /api/seconds/window` takes product, start and end in UTC seconds, display step, comma-separated columns and optionally candle (`display`, `1m`, `1h`) and pins (a JSON object). The interval is open on the left and closed on the right.
 
 ## Which rows qualify

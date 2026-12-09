@@ -172,6 +172,7 @@ def test_same_rows_in_chart_study_replay_and_peer_blackout(tmp_path):
             symbol=product + "Z1",
             delivery="2021-12",
             status=status,
+            reason="roll" if status == "pre_roll" else "retain",
             previous=None,
             pending=None,
             first_other_opens={},
@@ -191,6 +192,7 @@ def test_same_rows_in_chart_study_replay_and_peer_blackout(tmp_path):
     assert record.ready(["mom_60"]).all()
     assert not record.ready(["peer_ZN_mom_60"]).any()
     block = dataset.window(0, 12, 1, ["mom_60"])["blocks"][0]
+    assert block["reason"] == "retain"
     np.testing.assert_equal(block["columns"]["mom_60"], record.values["mom_60"])
     spec = dict(
         product="GC",

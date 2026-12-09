@@ -190,6 +190,7 @@ class Dataset:
                         day=day,
                         symbol=meta["symbol"],
                         status=meta["status"],
+                        reason=meta.get("reason"),
                         previous=meta["previous"],
                         start=starts.tolist(),
                         t=edges.tolist(),

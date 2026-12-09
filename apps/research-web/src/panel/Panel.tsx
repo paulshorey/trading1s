@@ -131,7 +131,7 @@ function Picker({
       <p className="hint">
         {chosen} of {timeline.column_limit} drawn. An input is the value known
         at the bucket's last minute. An outcome is measured after it.{" "}
-        <a href="/inventory/">What each input has shown</a>
+        <a href="/inventory/?archive=1">What each input has shown</a>
       </p>
       <h3>Timeframe ladders</h3>
       {timeline.ladders.map((ladder) => (
@@ -1318,10 +1318,10 @@ function Workspace({
             Inputs · {columns.length}
             {labels.length > 0 && ` · outcomes ${labels.length}`}
           </button>
-          <a className="link" href="/inventory/">
+          <a className="link" href="/inventory/?archive=1">
             Inventory
           </a>
-          <a className="link" href="/signals/">
+          <a className="link" href="/signals/?archive=1">
             Signals
           </a>
         </span>

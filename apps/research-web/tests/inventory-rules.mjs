@@ -21,6 +21,10 @@ try {
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
   await page.goto(`${base}/inventory/?archive=1`);
+  const panel = await page.getByRole("link", { name: "Panel explorer →" }).getAttribute("href");
+  if (panel !== "/panel/?archive=1") {
+    failures.push(`archive panel link points to ${JSON.stringify(panel)}`);
+  }
   const row = page.locator("table.sides tbody tr", {
     has: page.locator("th code", { hasText: /^pivot_60$/ }),
   });

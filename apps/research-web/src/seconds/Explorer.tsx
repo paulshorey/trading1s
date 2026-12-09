@@ -32,6 +32,7 @@ type Block = {
   symbol: string | null;
   previous: string | null;
   status: string;
+  reason: string | null;
   start: number[];
   t: number[];
   ohlc: (number | null)[][];
@@ -47,6 +48,33 @@ const statusName: Record<string, string> = {
   post_roll: "Post-roll exclusion",
   abstain: "No eligible delivery",
 };
+const abstentionReason: Record<string, string> = {
+  no_prior_session: "Prior clearing session unavailable",
+  unverified_trade_date: "Trade date unverified",
+  incomplete_prior_coverage: "Prior clearing session coverage incomplete",
+  incomplete_prior_mapping: "Prior delivery mappings incomplete",
+  no_eligible_prior_volume:
+    "Prior session has no eligible delivery with volume",
+};
+function decisionStatus(block: Block, index: number) {
+  if (block.status === "pre_roll") return "Outgoing clearing session excluded";
+  if (block.status === "post_roll") return "Incoming clearing session excluded";
+  if (block.status === "abstain") {
+    const detail = block.reason && abstentionReason[block.reason];
+    return detail ? `No eligible delivery · ${detail}` : "No eligible delivery";
+  }
+  if (!block.coverage[index]) return "Coverage unavailable for this second";
+  return block.eligible[index]
+    ? "Decision eligible"
+    : "Selected inputs unavailable";
+}
+function inputRequirement(name: string, timeline: Timeline) {
+  const peer = /^peer_([^_]+)_/.exec(name)?.[1];
+  if (!peer) return timeline.features[name].readiness;
+  return timeline.pins[peer]
+    ? `Pinned ${peer} dataset · ${timeline.features[name].readiness}`
+    : `${peer} dataset pin missing`;
+}
 function useData<T>(url: string | null) {
   const [result, setResult] = useState<{
     url: string;
@@ -425,19 +453,12 @@ function Workspace({
               {format(point.b.t[point.i], "full")} ·{" "}
               {point.b.symbol ?? "No contract"}
             </strong>
-            <span>
-              {statusName[point.b.status]} ·{" "}
-              {point.b.eligible[point.i]
-                ? "Selected inputs ready"
-                : !point.b.coverage[point.i]
-                  ? "Coverage unavailable"
-                  : "Excluded or awaiting inputs"}
-            </span>
+            <span>{decisionStatus(point.b, point.i)}</span>
             {selected.map((k) => (
               <span key={k}>
                 {k}{" "}
                 {point.b.columns[k][point.i]?.toFixed(4) ??
-                  "— " + timeline.features[k].readiness}
+                  "— " + inputRequirement(k, timeline)}
               </span>
             ))}
           </>
