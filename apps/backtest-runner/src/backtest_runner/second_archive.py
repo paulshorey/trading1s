@@ -89,8 +89,7 @@ def roll_day(row, incumbent, pending, cutoffs, following):
     if pending in eligible:
         return pending, None, pending, "post_roll"
     if incumbent is None:
-        symbol = preferred["symbol"]
-        return symbol, None, symbol, "active"
+        incumbent = preferred["symbol"]
     if incumbent not in eligible:
         # No late hold of a delivery after its cutoff. Block this entire session
         # before selecting the replacement, even after an unexpected loss of evidence.

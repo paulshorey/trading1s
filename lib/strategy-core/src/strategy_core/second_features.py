@@ -41,22 +41,14 @@ def inventory():
             Unit.ATR, f"{candle} range in ATRs", "14 valid same-phase ranges"
         )
         for name, unit, description in (
-            ("rsi_trend", Unit.RATIO, "Direction of confirmed RSI highs and lows"),
-            ("rsi_change", Unit.RSI_POINTS, "Change in same-phase RSI"),
-            ("close_above_high", Unit.FLAG, "Observed close above the confirmed high"),
-            ("close_below_low", Unit.FLAG, "Observed close below the confirmed low"),
             ("price_high_class", Unit.RATIO, "Classification of the confirmed price high"),
             ("price_low_class", Unit.RATIO, "Classification of the confirmed price low"),
-            ("rsi_high_class", Unit.RATIO, "Classification of the confirmed RSI high"),
-            ("rsi_low_class", Unit.RATIO, "Classification of the confirmed RSI low"),
             ("consolidating", Unit.FLAG, "A lower price high and higher price low"),
             (
                 "pivot_scale_ratio",
                 Unit.RATIO,
                 "Newest price pivot threshold over the opposite threshold",
             ),
-            ("high_agreement", Unit.RATIO, "Price and RSI high classification product"),
-            ("low_agreement", Unit.RATIO, "Price and RSI low classification product"),
             ("price_trend", Unit.RATIO, "Direction of confirmed highs and lows"),
             ("opposing_breach", Unit.FLAG, "Observed close breached the opposing level"),
             ("trend_invalidated", Unit.FLAG, "Persistent invalidation of the active trend"),
@@ -64,6 +56,28 @@ def inventory():
         ):
             features[f"{name}_{minutes}"] = Input(
                 unit, description + f" on the {candle} frame", "Confirmed classified price pivots"
+            )
+        for name, description in (
+            ("rsi_trend", "Direction of confirmed RSI highs and lows"),
+            ("rsi_high_class", "Classification of the confirmed RSI high"),
+            ("rsi_low_class", "Classification of the confirmed RSI low"),
+        ):
+            features[f"{name}_{minutes}"] = Input(
+                Unit.RATIO,
+                f"{description} on the {candle} frame",
+                "Confirmed classified RSI pivots",
+            )
+        for side in ("high", "low"):
+            features[f"{side}_agreement_{minutes}"] = Input(
+                Unit.RATIO,
+                f"Price and RSI {side} classification product on the {candle} frame",
+                f"Confirmed classified price and RSI {side}s",
+            )
+        for comparison, side in (("above", "high"), ("below", "low")):
+            features[f"close_{comparison}_{side}_{minutes}"] = Input(
+                Unit.FLAG,
+                f"Observed close {comparison} the confirmed {side} on the {candle} frame",
+                f"Valid candle, observed close and a confirmed {side}",
             )
         features[f"relative_volume_{minutes}"] = Input(
             Unit.RATIO,
@@ -327,10 +341,10 @@ class Frame:
             relative_volume=rel,
             volume_confirmed_direction=np.where(np.isfinite(rel), direction * (rel > 1), np.nan),
             close_above_high=np.where(
-                printed & np.isfinite(high["level"]), close > high["level"] * PX, np.nan
+                valid & printed & np.isfinite(high["level"]), close > high["level"] * PX, np.nan
             ),
             close_below_low=np.where(
-                printed & np.isfinite(low["level"]), close < low["level"] * PX, np.nan
+                valid & printed & np.isfinite(low["level"]), close < low["level"] * PX, np.nan
             ),
             price_trend=direction,
             opposing_breach=breach,
