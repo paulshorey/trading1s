@@ -1,41 +1,27 @@
 import type { ReactNode } from "react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { createRoot } from "react-dom/client";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   TimeChart,
-  TradingAxis,
   type Content,
   type Layer,
   type TimeChartHandle,
   type View,
 } from "@lib/research-charts";
-import { api } from "@/api";
 import { ChartInputs } from "@/seconds/ChartInputs";
-import { PageLayout } from "@/PageLayout";
+import { ChartLayout } from "@/ChartLayout";
 import { timeFormatter } from "@/signals/format";
-import "@/seconds/seconds.css";
+import {
+  sessionOpenView,
+  useData,
+  useLocation,
+  useTimelineView,
+  viewBounds,
+  warmupDetail,
+  type Session,
+  type SessionWarmup,
+  type Timeline,
+} from "@/seconds/data";
 
-type Pins = Record<string, string>;
-type Feature = { description: string; readiness: string; unit: string };
-type Session = {
-  day: string;
-  symbol: string | null;
-  previous: string | null;
-  pending: string | null;
-  status: string;
-  segments: [number, number][];
-};
-type Timeline = {
-  pins: Pins;
-  features: Record<string, Feature>;
-  sessions: Session[];
-};
-type SessionWarmup = {
-  available: number;
-  required: number;
-  history_from: string | null;
-  earliest: string | null;
-};
 type Block = {
   session_warmup: Record<string, SessionWarmup>;
   day: string;
@@ -84,33 +70,6 @@ function inputRequirement(name: string, timeline: Timeline) {
   return timeline.pins[peer]
     ? `Pinned ${peer} dataset · ${timeline.features[name].readiness}`
     : `${peer} dataset pin missing`;
-}
-function warmupDetail(progress: SessionWarmup | undefined) {
-  if (!progress) return "";
-  const count = `${progress.available} of ${progress.required} prior sessions`;
-  const earliest =
-    progress.available < progress.required && progress.earliest
-      ? ` · sufficient history possible ${progress.earliest} with continuous coverage`
-      : "";
-  return ` · ${count}${earliest}`;
-}
-function useData<T>(url: string | null) {
-  const [result, setResult] = useState<{
-    url: string;
-    data?: T;
-    error?: string;
-  }>();
-  useEffect(() => {
-    if (!url) return;
-    const controller = new AbortController();
-    api<T>(url, { signal: controller.signal })
-      .then((data) => setResult({ url, data }))
-      .catch((e) => {
-        if (!controller.signal.aborted) setResult({ url, error: String(e) });
-      });
-    return () => controller.abort();
-  }, [url]);
-  return result?.url === url ? result : undefined;
 }
 function content(
   blocks: Block[],
@@ -176,46 +135,20 @@ function content(
     ],
   };
 }
-function Workspace({
+export function Explorer({
   timeline,
   product,
-  inventory,
+  productPicker,
   navigation,
 }: {
   timeline: Timeline;
   product: string;
-  inventory: boolean;
+  productPicker: ReactNode;
   navigation: ReactNode;
 }) {
   const chart = useRef<TimeChartHandle>(null);
-  const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
   const sessions = timeline.sessions;
-  const axis = useMemo(
-    () =>
-      new TradingAxis(
-        sessions.flatMap((s) =>
-          s.segments.map(([start, end]) => ({ start, end, label: s.day })),
-        ),
-      ),
-    [sessions],
-  );
-  const initial = useMemo(() => {
-    const t = Number(hash.get("a")),
-      end = Number(hash.get("b"));
-    if (
-      t &&
-      end > t &&
-      end > axis.spans[0].start &&
-      t < axis.spans[axis.spans.length - 1].end
-    )
-      return { u0: axis.toU(t), u1: axis.toU(end) };
-    const session =
-      sessions.find((s) => s.status === "post_roll") ??
-      sessions.find((s) => s.status === "active") ??
-      sessions[0];
-    const mid = axis.toU(session.segments[0][0]);
-    return { u0: Math.max(0, mid - 450), u1: Math.min(axis.total, mid + 450) };
-  }, [sessions, axis, hash]);
+  const { axis, hash, initial } = useTimelineView(sessions);
   const [view, setView] = useState<View>(initial);
   const [selected, setSelected] = useState(() => [
     ...new Set(
@@ -224,25 +157,6 @@ function Workspace({
         .filter((k) => k in timeline.features),
     ),
   ]);
-  const [filter, setFilter] = useState("");
-  const [readinessDay, setReadinessDay] = useState(() => {
-    const center = axis.toT((initial.u0 + initial.u1) / 2);
-    return (
-      sessions.find((s) =>
-        s.segments.some(([a, b]) => a <= center && center <= b),
-      ) ?? sessions[0]
-    ).day;
-  });
-  const priorSessions = useData<Record<string, SessionWarmup>>(
-    inventory
-      ? "seconds/warmup?" +
-          new URLSearchParams({
-            product,
-            day: readinessDay,
-            pins: JSON.stringify(timeline.pins),
-          })
-      : null,
-  );
   const [cursor, setCursor] = useState<number | null>(null);
   const [candle, setCandle] = useState(hash.get("candle") ?? "1m");
   const [manual, setManual] = useState(0);
@@ -251,8 +165,7 @@ function Workspace({
     levels.find(
       (v) => v >= Math.max(minStep, manual || (view.u1 - view.u0) / 1200),
     ) ?? 86400;
-  const start = Math.floor(axis.toT(view.u0)),
-    end = Math.ceil(axis.toT(Math.max(view.u0, view.u1 - 1)) + 1);
+  const { start, end } = viewBounds(axis, view);
   const params = new URLSearchParams({
     product,
     start: String(start),
@@ -262,9 +175,7 @@ function Workspace({
     columns: [...selected].sort().join(","),
     pins: JSON.stringify(timeline.pins),
   });
-  const result = useData<{ blocks: Block[] }>(
-    inventory ? null : "seconds/window?" + params,
-  );
+  const result = useData<{ blocks: Block[] }>("seconds/window?" + params);
   const blocks = useMemo(() => result?.data?.blocks ?? [], [result]);
   const model = useMemo(
     () => content(blocks, selected, step, sessions),
@@ -274,21 +185,7 @@ function Workspace({
     chart.current?.setView(initial);
     if (chart.current) setView(chart.current.getView());
   }, [initial]);
-  useEffect(() => {
-    history.replaceState(
-      null,
-      "",
-      "#" +
-        new URLSearchParams({
-          p: product,
-          a: String(start),
-          b: String(end),
-          c: selected.join(","),
-          candle,
-          pins: JSON.stringify(timeline.pins),
-        }),
-    );
-  }, [start, end, product, selected, candle, timeline.pins]);
+  useLocation({ product, start, end, selected, candle, pins: timeline.pins });
   const lookup = useMemo(
     () => blocks.flatMap((b) => b.t.map((_, i) => ({ b, i }))),
     [blocks],
@@ -302,101 +199,10 @@ function Workspace({
           ? [...s, name]
           : s,
     );
-  const items = Object.entries(timeline.features).filter(([k, v]) =>
-    (k + " " + v.description).toLowerCase().includes(filter.toLowerCase()),
-  );
   function move(day: string) {
     const session = sessions.find((s) => s.day === day);
-    if (!session) return;
-    const u0 = axis.toU(session.segments[0][0]);
-    const next = {
-      u0,
-      u1: Math.min(
-        axis.total,
-        u0 + Math.min(3600, session.segments[0][1] - session.segments[0][0]),
-      ),
-    };
-    if (inventory) {
-      setReadinessDay(day);
-      setView(next);
-    } else chart.current?.setView(next, true);
+    if (session) chart.current?.setView(sessionOpenView(axis, session), true);
   }
-  if (inventory)
-    return (
-      <PageLayout
-        navigation={navigation}
-        className="inventory-main"
-        notice={
-          priorSessions?.error && <p role="alert">{priorSessions.error}</p>
-        }
-      >
-        <div className="catalog">
-          <h1>Training inputs</h1>
-          <label>
-            History at session open{" "}
-            <select value={readinessDay} onChange={(e) => move(e.target.value)}>
-              {sessions.map((s) => (
-                <option key={s.day} value={s.day}>
-                  {s.day} · {s.symbol ?? "No selected delivery"}
-                </option>
-              ))}
-            </select>
-          </label>
-          <input
-            aria-label="Filter inventory"
-            placeholder="Find an input"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          <div className="catalog-table">
-            <table>
-              <thead>
-                <tr>
-                  <th>Input</th>
-                  <th>Definition</th>
-                  <th>Ready when</th>
-                  <th>Unit</th>
-                </tr>
-              </thead>
-              <tbody>
-                {items.map(([name, f]) => (
-                  <tr key={name}>
-                    <td>
-                      <a
-                        href={
-                          "/signals/#" +
-                          new URLSearchParams({
-                            p: product,
-                            c: name,
-                            pins: JSON.stringify(timeline.pins),
-                            a: String(start),
-                            b: String(end),
-                          })
-                        }
-                      >
-                        {name}
-                      </a>
-                    </td>
-                    <td>{f.description}</td>
-                    <td>
-                      {f.readiness}
-                      {warmupDetail(priorSessions?.data?.[name])}
-                      {priorSessions?.data?.[name]?.history_from && (
-                        <div>
-                          For a fresh build, include history from{" "}
-                          {priorSessions.data[name].history_from}.
-                        </div>
-                      )}
-                    </td>
-                    <td>{f.unit}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </PageLayout>
-    );
   const inputOptions = (
     <ChartInputs
       features={timeline.features}
@@ -438,12 +244,13 @@ function Workspace({
     </div>
   );
   return (
-    <PageLayout
+    <ChartLayout
       navigation={navigation}
       className="explorer"
       options={inputOptions}
       controls={
-        <section className="controls">
+        <>
+          {productPicker}
           <label>
             Session{" "}
             <select
@@ -494,16 +301,7 @@ function Workspace({
                 ))}
             </select>
           </label>
-          <button
-            onClick={() => {
-              const mid = (view.u0 + view.u1) / 2;
-              chart.current?.setView({ u0: mid - 60, u1: mid + 60 }, true);
-            }}
-          >
-            Inspect seconds
-          </button>
-          {result?.data && <small>{step}s buckets · UTC</small>}
-        </section>
+        </>
       }
       readout={readout}
       notice={
@@ -528,83 +326,6 @@ function Workspace({
           label="One-second decision chart"
         />
       </div>
-    </PageLayout>
+    </ChartLayout>
   );
 }
-function App() {
-  const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
-  const catalog = useData<{ products: string[]; pins: Pins }>(
-    "seconds/catalog",
-  );
-  const products = catalog?.data?.products ?? [];
-  const [choice, choose] = useState(hash.get("p") ?? "GC");
-  const product = products.includes(choice) ? choice : products[0];
-  const data = useData<Timeline>(
-    product
-      ? "seconds/timeline?" +
-          new URLSearchParams({
-            product,
-            pins:
-              product === hash.get("p") && hash.has("pins")
-                ? hash.get("pins")!
-                : JSON.stringify(catalog!.data!.pins),
-          })
-      : null,
-  );
-  const inventory = location.pathname.startsWith("/inventory");
-  const navigation = (
-    <>
-      <a className="site-brand" href="/">
-        Trading1s
-      </a>
-      <a
-        href={"/signals/" + location.hash}
-        onClick={(e) => (e.currentTarget.hash = location.hash)}
-        aria-current={!inventory ? "page" : undefined}
-      >
-        Explorer
-      </a>
-      <a
-        href={"/inventory/" + location.hash}
-        onClick={(e) => (e.currentTarget.hash = location.hash)}
-        aria-current={inventory ? "page" : undefined}
-      >
-        Inventory
-      </a>
-      <select
-        aria-label="Product"
-        value={product ?? ""}
-        onChange={(e) => choose(e.target.value)}
-      >
-        {products.map((p) => (
-          <option key={p}>{p}</option>
-        ))}
-      </select>
-    </>
-  );
-  if (data?.data)
-    return (
-      <Workspace
-        key={product}
-        timeline={data.data}
-        product={product}
-        inventory={inventory}
-        navigation={navigation}
-      />
-    );
-  const error = catalog?.error ?? data?.error;
-  return (
-    <PageLayout
-      navigation={navigation}
-      notice={
-        <p role={error ? "alert" : "status"}>
-          {error ??
-            (catalog?.data && !products.length
-              ? "No published one-second datasets. Build one with research seconds."
-              : "Loading decision data…")}
-        </p>
-      }
-    />
-  );
-}
-createRoot(document.getElementById("root")!).render(<App />);

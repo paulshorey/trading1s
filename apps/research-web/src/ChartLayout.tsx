@@ -1,0 +1,79 @@
+import { useId, useState, type ReactNode } from "react";
+import { PageMenu } from "@/PageMenu";
+
+type Props = {
+  navigation: ReactNode;
+  controls: ReactNode;
+  options?: ReactNode;
+  readout?: ReactNode;
+  notice?: ReactNode;
+  className: string;
+  children: ReactNode;
+};
+
+export function ChartLayout({
+  navigation,
+  controls,
+  options,
+  readout,
+  notice,
+  className,
+  children,
+}: Props) {
+  const [collapsed, setCollapsed] = useState(() => {
+    const preference = sessionStorage.getItem("trading1s.sidebar");
+    return preference === null
+      ? window.matchMedia("(max-width: 700px)").matches
+      : preference === "collapsed";
+  });
+  const sidebarId = useId();
+  return (
+    <div className="page-layout">
+      <aside
+        id={sidebarId}
+        className="page-sidebar"
+        aria-label="Sidebar"
+        data-collapsed={collapsed}
+        {...(collapsed ? { inert: "" } : {})}
+      >
+        <div className="sidebar-fixed">
+          <div className="sidebar-content">
+            {options}
+            {readout && <div className="sidebar-readout">{readout}</div>}
+          </div>
+          {!collapsed && notice && (
+            <div className="sidebar-notice">{notice}</div>
+          )}
+        </div>
+      </aside>
+      <main className={`page-main ${className}`}>
+        <div
+          className="page-controls controls"
+          role="group"
+          aria-label="Chart controls"
+        >
+          <button
+            type="button"
+            className="sidebar-toggle"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
+            aria-controls={sidebarId}
+            onClick={() => {
+              sessionStorage.setItem(
+                "trading1s.sidebar",
+                collapsed ? "expanded" : "collapsed",
+              );
+              setCollapsed(!collapsed);
+            }}
+          >
+            <span aria-hidden="true">{collapsed ? "›" : "‹"}</span>
+          </button>
+          <PageMenu navigation={navigation} />
+          {controls}
+        </div>
+        {children}
+        {collapsed && notice && <div className="page-notice">{notice}</div>}
+      </main>
+    </div>
+  );
+}

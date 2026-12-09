@@ -1,3 +1,4 @@
+import { ChartLayout } from "@/ChartLayout";
 import { PageLayout } from "@/PageLayout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -1177,15 +1178,6 @@ function Workspace({
       <a className="site-brand" href="/" title="Data catalog">
         Trading1s
       </a>
-      <select
-        aria-label="Product"
-        value={product}
-        onChange={(e) => onProduct(e.target.value)}
-      >
-        {products.map((p) => (
-          <option key={p}>{p}</option>
-        ))}
-      </select>
       <a href="/inventory/?archive=1">Inventory</a>
       <a href="/signals/?archive=1">Signals</a>
     </>
@@ -1236,12 +1228,21 @@ function Workspace({
     </div>
   );
   return (
-    <PageLayout
+    <ChartLayout
       className="workspace panel-view"
       navigation={navigation}
       notice={notice}
       controls={
         <div className="toolbar" role="toolbar" aria-label="Chart controls">
+          <select
+            aria-label="Product"
+            value={product}
+            onChange={(e) => onProduct(e.target.value)}
+          >
+            {products.map((p) => (
+              <option key={p}>{p}</option>
+            ))}
+          </select>
           <span className="group">
             <button
               className="icon"
@@ -1421,7 +1422,7 @@ function Workspace({
           onClose={() => setStudyOpen(false)}
         />
       )}
-    </PageLayout>
+    </ChartLayout>
   );
 }
 
