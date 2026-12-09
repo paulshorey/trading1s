@@ -2,7 +2,7 @@
 
 This page records where the [concept](README.md) came from, what the archived
 implementation did, and outside research that supports or limits it. Everything
-under `archive/` is reference only; the [design](design.md) is the current plan.
+under `archive/` is reference only; the [earlier design](design.md) records the original implementation. See the [one-second guide](../project/one-second-decisions.md) for the current architecture.
 
 ## Origin
 
@@ -21,15 +21,15 @@ git show 'd9727fd^:apps/market-write-node/AGENTS.md'
 That revision's `minute_index` and `second_index` are this design's phase:
 `slot_ordinal mod 60`, an index counter that increases by one per row. Its examples
 equated the index with the clock minute (10:31 → 31), which holds only until a closure
-that is not a whole hour; the current design counts rows.
+that is not a whole hour. The Python design counted rows.
 It also contains `docs/data-indicators/example/calculate-indicator-values.md` and
 its `.ts` example, which stream one phase at a time through a Wilder RSI, and
 `docs/data-backtesting/optimization.md`, which proposes in-memory lookbacks. Their
 performance figures were never measured on this platform.
 
-## Archived implementation compared with the plan
+## Archived writer compared with the earlier Python design
 
-| Topic             | Archived behavior                                                                                                       | Current plan                                                                                                   |
+| Topic             | Archived behavior                                                                                                       | Earlier Python design                                                                                          |
 | ----------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | Rolling candles   | The writer built `1m@1s` and `1h@1m` ([minute engine][rw], [hourly engine][rcw]).                                       | Keep the idea; reimplement in Python.                                                                          |
 | Hourly inputs     | Selected non-overlapping minute-boundary rows ([hourly selector][sel]).                                                 | Build from 1-minute base bars.                                                                                 |

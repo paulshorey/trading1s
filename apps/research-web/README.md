@@ -1,14 +1,12 @@
 # Research web
 
-The default signal and panel routes open the same [one-second explorer](../../docs/project/one-second-decisions.md). Inventory entries link directly to it. The earlier screens documented below use `?archive=1`.
+`/signals/` and `/panel/` open the same one-second chart. `/inventory/` opens the feature and warm-up view in the same client, with links to the chart. The [one-second guide](../../docs/project/one-second-decisions.md#build-and-inspect) covers both views and their API. To open the historical screens below, add `?archive=1`.
 
-Run `pnpm dev` or `npm run dev` at the workspace root to start this app and the API it reads; `pnpm start` serves a production build. The terminal prints the address of each page: the signal explorer, the [panel explorer](#panel-explorer) and the [inventory](#inventory). The catalog page at `/` lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
-
-Run setup and the trade inspector return after bar-native execution and model provenance pass the [conversion gates](../../docs/project/plan.md).
+Run `pnpm dev` or `npm run dev` at the workspace root to start this app and its API. `pnpm start` serves a production build. The catalog page at `/` lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
 
 ## Historical signal explorer
 
-Open the [archived signal explorer](http://localhost:4400/signals/?archive=1). This separate client entry advances conversion Step 6. The chart fills the window. Controls, layer switches, the trade ledger, session details and help open as panels over it, and the address keeps the product, contract, range and selected run.
+Open the [archived signal explorer](http://localhost:4400/signals/?archive=1). This route renders the archived delivery-feature view. The chart fills the window. Controls, layer switches, the trade ledger, session details and help open as panels over it, and the address keeps the product, contract, range and selected run.
 
 **Moving around.** Drag to pan, scroll to zoom at the cursor and hold Shift while dragging to zoom to a range. The range buttons, the trade-date field and the keyboard (listed under **?**) jump between sessions and trades. The time axis counts scheduled trading seconds, so closures take no room and one view can span any number of trade dates, including the whole published history. `Front` follows each session's selected front contract and marks every roll. Prices are each contract's own, with no back-adjustment. A named outright shows that delivery alone. A session without a selected front offers its outrights.
 

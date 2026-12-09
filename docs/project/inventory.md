@@ -2,11 +2,15 @@
 
 The [one-second decision dataset](one-second-decisions.md) supplies the current explorer, input inventory, rule-study export, model fitting and replay.
 
+The explorer's input list comes from the active feature definitions described in the [strategy core guide](../../lib/strategy-core/README.md). Update this page and the applicable registry in the same PR that adds or retires an input, rule or model.
+
 | Canonical model | Goal and state |
 | --- | --- |
 | [Standardized ridge](one-second-decisions.md#freeze-a-strategy) | Forecast side-adjusted close-to-close ticks from the ordered strategy inputs. Available for development-period evaluation against the training-mean baseline. |
 
-The following results describe the earlier three-frame engine and minute panel. Update this page and the applicable registry in the same PR that adds or retires an input, a rule or a model.
+## Earlier three-frame and minute-panel research
+
+The following definitions, inputs and results describe the earlier engine and minute panel.
 
 | Term | Meaning here |
 | --- | --- |
@@ -17,7 +21,7 @@ The following results describe the earlier three-frame engine and minute panel. 
 | Model | A fitted forecast of a label |
 | Policy | A rule, optionally filtered by a model, with a cost assumption |
 
-There are two layers, and they do not hold the same inputs.
+The archived engine and research panel exposed different input sets.
 
 | | Engine layer | Research panel |
 | --- | --- | --- |

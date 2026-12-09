@@ -1,5 +1,7 @@
 # Native delivery features and bounded rollout
 
+> Archived three-frame feature archive and bounded benchmarks. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+
 The feature archive computes Step 2 indicators and Step 3 structure on each outright, including contracts that never become the front. Each day records the separate front decision, its evidence, and a checkpoint for each continuing delivery. The model-facing reader returns a scheduled-second clock and 40 ordered, normalized columns. The source, schema, units, calendar, code and cost assumption are fingerprinted. Execution costs are unmodeled.
 
 ## Reproduce a bounded run

@@ -1,5 +1,7 @@
 # Reference calendar in the OHLCV engine
 
+The source-shard recipe below feeds the [one-second publisher](one-second-decisions.md#build-and-inspect). The GC entry filter and its results describe the archived calendar comparison.
+
 ## Source partitions (Step 1)
 
 `uv run research reference-sessions PRODUCT START END OUTPUT` builds monthly native shards, splitting again at a tick change. Dates are inclusive clearing dates. The builder reads the reference edition for each segment, delivery month, expiry, first notice, tick and multiplier. A shard records its edition, first ordinal and previous clearing date and close. GC's ordinal is anchored to the verified January 4, 2021 benchmark. Other products start at their first reference segment. Use the reference shards together in chronological order; some older exploratory shards used a local ordinal of one.

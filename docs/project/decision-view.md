@@ -1,5 +1,7 @@
 # Selected-contract decisions for GC 2021
 
+> Archived GC three-frame decision view and sidecars. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+
 From the primary checkout, run the annual [session benchmark](gc-calendar-benchmark.md) once, then build its decision view.
 
 ```sh

@@ -1,5 +1,7 @@
 # GC pivot distance and RSI change
 
+> Archived GC development experiment using the three-frame feature archive. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+
 ## Frozen comparison
 
 Use all GC trade dates in 2020 and 2022 as separate development replications around the previously examined 2021 benchmark. Cold-start each year, with no initial position or prior volume, and require new price pivots and indicator history within that year. Warm each delivery independently before front selection. Rank standard even-month GC deliveries using completed prior-session volume, retain the existing seven-calendar-day pre-delivery exclusion and require dated mapping, notice and expiry evidence. Take scheduled segments and tick regimes from a pinned reference calendar edition. Vendor coverage is a retrospective screen.

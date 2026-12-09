@@ -168,6 +168,7 @@ class BarHandler(JsonHandler):
             from .second_data import route
 
             return route(path.removeprefix("/api/seconds/"), parse_qs(url.query, max_num_fields=8))
+        # Historical explorer endpoints serve the explicit archive routes.
         if self.command == "GET" and path.startswith("/api/signals/"):
             return signals_route(
                 path.removeprefix("/api/signals/"), parse_qs(url.query, max_num_fields=8)
