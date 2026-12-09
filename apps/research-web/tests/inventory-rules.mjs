@@ -23,7 +23,10 @@ try {
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
   await page.goto(`${base}/inventory/?archive=1`);
-  const panel = await page
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  const navigation = page.getByRole("navigation", { name: "Page navigation" });
+  await menu.click();
+  const panel = await navigation
     .getByRole("link", { name: "Panel explorer →" })
     .getAttribute("href");
   if (panel !== "/panel/?archive=1") {
@@ -45,17 +48,13 @@ try {
       );
     }
   }
-  await page.getByRole("link", { name: "Rules", exact: true }).click();
+  if (!(await navigation.isVisible())) await menu.click();
+  await navigation.getByRole("link", { name: "Rules", exact: true }).click();
   await page.waitForFunction(
     () => document.querySelector("main").scrollTop > 0,
   );
-  const sidebarHeight = await page
-    .getByRole("complementary", { name: "Sidebar", exact: true })
-    .evaluate((sidebar) => sidebar.clientHeight);
-  if (sidebarHeight !== page.viewportSize().height) {
-    failures.push(
-      `sidebar height is ${sidebarHeight}px at ${page.viewportSize().height}px`,
-    );
+  if (await navigation.isVisible()) {
+    failures.push("navigation must close after following the Rules link");
   }
 } finally {
   await browser.close();

@@ -442,6 +442,69 @@ function Workspace({
       navigation={navigation}
       className="explorer"
       options={inputOptions}
+      controls={
+        <section className="controls">
+          <label>
+            Session{" "}
+            <select
+              aria-label="Jump to session"
+              value=""
+              onChange={(e) => move(e.target.value)}
+            >
+              <option value="">{format(start, "date")}</option>
+              {sessions.map((s) => (
+                <option key={s.day} value={s.day}>
+                  {s.day} · {s.symbol ?? "—"} · {statusName[s.status]}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Candles{" "}
+            <select value={candle} onChange={(e) => setCandle(e.target.value)}>
+              <option value="display">Display OHLC</option>
+              <option value="1m">Rolling 1m @ 1s</option>
+              <option value="1h">Rolling 1h @ 1s</option>
+            </select>
+          </label>
+          <label>
+            Display{" "}
+            <select
+              value={manual}
+              onChange={(e) => setManual(Number(e.target.value))}
+            >
+              <option value={0}>Auto · {step}s</option>
+              {levels.map((l) => (
+                <option key={l} value={l}>
+                  {l}s
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Rolls{" "}
+            <select value="" onChange={(e) => move(e.target.value)}>
+              <option value="">Jump to roll</option>
+              {sessions
+                .filter((s) => s.status === "post_roll")
+                .map((s) => (
+                  <option key={s.day} value={s.day}>
+                    {s.day} · {s.previous} → {s.symbol}
+                  </option>
+                ))}
+            </select>
+          </label>
+          <button
+            onClick={() => {
+              const mid = (view.u0 + view.u1) / 2;
+              chart.current?.setView({ u0: mid - 60, u1: mid + 60 }, true);
+            }}
+          >
+            Inspect seconds
+          </button>
+          {result?.data && <small>{step}s buckets · UTC</small>}
+        </section>
+      }
       readout={readout}
       notice={
         result?.error ? (
@@ -451,67 +514,6 @@ function Workspace({
         ) : null
       }
     >
-      <section className="controls">
-        <label>
-          Session{" "}
-          <select
-            aria-label="Jump to session"
-            value=""
-            onChange={(e) => move(e.target.value)}
-          >
-            <option value="">{format(start, "date")}</option>
-            {sessions.map((s) => (
-              <option key={s.day} value={s.day}>
-                {s.day} · {s.symbol ?? "—"} · {statusName[s.status]}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Candles{" "}
-          <select value={candle} onChange={(e) => setCandle(e.target.value)}>
-            <option value="display">Display OHLC</option>
-            <option value="1m">Rolling 1m @ 1s</option>
-            <option value="1h">Rolling 1h @ 1s</option>
-          </select>
-        </label>
-        <label>
-          Display{" "}
-          <select
-            value={manual}
-            onChange={(e) => setManual(Number(e.target.value))}
-          >
-            <option value={0}>Auto · {step}s</option>
-            {levels.map((l) => (
-              <option key={l} value={l}>
-                {l}s
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Rolls{" "}
-          <select value="" onChange={(e) => move(e.target.value)}>
-            <option value="">Jump to roll</option>
-            {sessions
-              .filter((s) => s.status === "post_roll")
-              .map((s) => (
-                <option key={s.day} value={s.day}>
-                  {s.day} · {s.previous} → {s.symbol}
-                </option>
-              ))}
-          </select>
-        </label>
-        <button
-          onClick={() => {
-            const mid = (view.u0 + view.u1) / 2;
-            chart.current?.setView({ u0: mid - 60, u1: mid + 60 }, true);
-          }}
-        >
-          Inspect seconds
-        </button>
-        {result?.data && <small>{step}s buckets · UTC</small>}
-      </section>
       <div className="plot">
         <TimeChart
           ref={chart}

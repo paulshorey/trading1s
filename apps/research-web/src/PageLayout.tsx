@@ -3,6 +3,7 @@ import "@/layout.css";
 
 type Props = {
   navigation: ReactNode;
+  controls?: ReactNode;
   options?: ReactNode;
   readout?: ReactNode;
   notice?: ReactNode;
@@ -12,6 +13,7 @@ type Props = {
 
 export function PageLayout({
   navigation,
+  controls,
   options,
   readout,
   notice,
@@ -51,88 +53,91 @@ export function PageLayout({
     };
   }, [menuOpen]);
 
+  const hasSidebar = Boolean(controls || options || readout);
+  const sidebarOpen = hasSidebar && !collapsed;
   return (
     <div className="page-layout">
-      <div
-        ref={menu}
-        className="site-menu"
-        onBlur={(event) => {
-          if (
-            event.relatedTarget instanceof Node &&
-            !event.currentTarget.contains(event.relatedTarget)
-          )
-            setMenuOpen(false);
-        }}
-      >
-        <button
-          ref={trigger}
-          type="button"
-          aria-label="Menu"
-          aria-expanded={menuOpen}
-          aria-controls={menuId}
-          onClick={() => setMenuOpen((value) => !value)}
-        >
-          <span className="hamburger" aria-hidden="true" />
-        </button>
-        <nav
-          id={menuId}
-          className="site-navigation menu-panel"
-          aria-label="Page navigation"
-          hidden={!menuOpen}
-          onClick={(event) => {
-            if (event.target instanceof Element && event.target.closest("a"))
-              setMenuOpen(false);
-          }}
-        >
-          {menuOpen && navigation}
-        </nav>
-      </div>
-      <aside
-        className="page-sidebar"
-        aria-label="Sidebar"
-        data-collapsed={collapsed}
-      >
-        <div className="sidebar-fixed">
-          <div className="sidebar-toggle-row">
+      <main className={`page-main ${className}`}>
+        <div className="page-controls">
+          <div
+            ref={menu}
+            className="site-menu"
+            onBlur={(event) => {
+              if (
+                event.relatedTarget instanceof Node &&
+                !event.currentTarget.contains(event.relatedTarget)
+              )
+                setMenuOpen(false);
+            }}
+          >
+            <button
+              ref={trigger}
+              type="button"
+              aria-label="Menu"
+              aria-expanded={menuOpen}
+              aria-controls={menuId}
+              onClick={() => setMenuOpen((value) => !value)}
+            >
+              <span className="hamburger" aria-hidden="true" />
+            </button>
+            <nav
+              id={menuId}
+              className="site-navigation menu-panel"
+              aria-label="Page navigation"
+              hidden={!menuOpen}
+              onClick={(event) => {
+                if (
+                  event.target instanceof Element &&
+                  event.target.closest("a")
+                )
+                  setMenuOpen(false);
+              }}
+            >
+              {menuOpen && navigation}
+            </nav>
+          </div>
+          {controls}
+          {hasSidebar && (
             <button
               type="button"
               className="sidebar-toggle"
-              aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
-              aria-expanded={!collapsed}
+              aria-label={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
+              aria-expanded={sidebarOpen}
               aria-controls={sidebarId}
               onClick={() => {
                 sessionStorage.setItem(
                   "trading1s.sidebar",
-                  collapsed ? "expanded" : "collapsed",
+                  sidebarOpen ? "collapsed" : "expanded",
                 );
-                setCollapsed(!collapsed);
+                setCollapsed(sidebarOpen);
               }}
             >
-              <span aria-hidden="true">{collapsed ? "›" : "‹"}</span>
+              <span aria-hidden="true">{sidebarOpen ? "›" : "‹"}</span>
             </button>
-          </div>
-          <div
-            id={sidebarId}
-            className="sidebar-content"
-            {...(collapsed ? { inert: "" } : {})}
-          >
-            <nav className="site-navigation" aria-label="Sidebar navigation">
-              {navigation}
-            </nav>
-            {options}
-            {readout && <div className="sidebar-readout">{readout}</div>}
-          </div>
-          {notice && (
-            <div
-              className="sidebar-notice"
-              {...(collapsed ? { inert: "" } : {})}
-            >
-              {notice}
-            </div>
           )}
         </div>
-      </aside>
-      <main className={`page-main ${className}`}>{children}</main>
+        {children}
+        {!sidebarOpen && notice && <div className="page-notice">{notice}</div>}
+      </main>
+      {hasSidebar && (
+        <aside
+          id={sidebarId}
+          className="page-sidebar"
+          aria-label="Sidebar"
+          data-collapsed={!sidebarOpen}
+          {...(!sidebarOpen ? { inert: "" } : {})}
+        >
+          <div className="sidebar-fixed">
+            <div className="sidebar-content">
+              {options}
+              {readout && <div className="sidebar-readout">{readout}</div>}
+            </div>
+            {sidebarOpen && notice && (
+              <div className="sidebar-notice">{notice}</div>
+            )}
+          </div>
+        </aside>
+      )}
     </div>
   );
 }

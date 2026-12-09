@@ -24,10 +24,7 @@ try {
     failures.push(`page error: ${error.message}`),
   );
   page.on("console", (message) => {
-    if (
-      aborting &&
-      /net::ERR_FAILED|status of (409|500)/.test(message.text())
-    )
+    if (aborting && /net::ERR_FAILED|status of (409|500)/.test(message.text()))
       return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
@@ -69,13 +66,10 @@ try {
   const step = async (name, settle = true) => {
     const before = await status.innerText();
     await page.getByRole("button", { name }).click();
-    await page.waitForFunction(
-      (text) => {
-        const readout = document.querySelector(".archive-status");
-        return readout && readout.innerText !== text;
-      },
-      before,
-    );
+    await page.waitForFunction((text) => {
+      const readout = document.querySelector(".archive-status");
+      return readout && readout.innerText !== text;
+    }, before);
     await status.getByText(/held 10 scheduled min/).waitFor({ timeout: 10000 });
     if (settle) await page.waitForTimeout(600); // the view animates, then the address follows
     const stop = (await status.innerText()).match(
@@ -256,7 +250,9 @@ try {
   await sheet.getByRole("button", { name: "Read 2019–2022" }).click();
   await sheet.getByText(/Could not save read recovery state/).waitFor();
   if (blockedPosts !== 0)
-    failures.push(`sent ${blockedPosts} POST(s) after sessionStorage write failed`);
+    failures.push(
+      `sent ${blockedPosts} POST(s) after sessionStorage write failed`,
+    );
   await page.unroute("**/api/panel/outcomes*");
   await page.evaluate(() => {
     Storage.prototype.setItem = window.__origSetItem;
@@ -371,10 +367,13 @@ try {
   await sheet.getByRole("button", { name: "Show 2010–2018" }).click();
   await page.keyboard.press("Escape");
   // On another product, the pending read still allows no second one.
-  const product = page.getByLabel("Product");
+  const menu = page.getByRole("button", { name: "Menu", exact: true });
+  const product = page
+    .getByRole("navigation", { name: "Page navigation" })
+    .getByLabel("Product");
+  await menu.click();
   await product.selectOption("NQ");
   await page.getByText("Research panel · one minute").waitFor();
-  await product.blur(); // keys typed into a focused select would pick a product
   await page.keyboard.press("w");
   if (
     !(await sheet.getByRole("button", { name: "Show 2010–2018" }).isDisabled())
@@ -394,13 +393,16 @@ try {
   releaseCard();
   await cardAnswered;
   await page.unroute("**/api/panel/outcomes*");
+  await menu.click();
   await product.selectOption("ES");
   await page.getByText("Research panel · one minute").waitFor();
-  await product.blur();
   await page.reload();
   await page.getByRole("button", { name: "Where ✓" }).waitFor();
   await page.keyboard.press("w");
-  await sheet.getByText(/could not be cached in this tab/).first().waitFor();
+  await sheet
+    .getByText(/could not be cached in this tab/)
+    .first()
+    .waitFor();
   const savedIds = await page.evaluate(() =>
     JSON.parse(sessionStorage.getItem("trading1s.panel.reads.v1") || "[]").map(
       (r) => ({ id: r.id, status: r.status, span: r.request.span }),
@@ -443,7 +445,8 @@ try {
   // real server with a NEW ID and logs Look 5 (2nd check).
   let freshCheckId = "";
   await page.route("**/api/panel/outcomes*", async (route) => {
-    freshCheckId = new URL(route.request().url()).searchParams.get("read") || "";
+    freshCheckId =
+      new URL(route.request().url()).searchParams.get("read") || "";
     await route.continue();
   });
   await sheet.getByLabel("Products").selectOption("all");
@@ -555,7 +558,6 @@ try {
   await page.keyboard.press("Escape");
   await product.selectOption("NQ");
   await page.getByText("Research panel · one minute").waitFor();
-  await product.blur();
   await page.keyboard.press("w");
   await sheet.getByLabel("Value of clause 1").fill("42");
   let crossReloaded = false;
@@ -575,9 +577,9 @@ try {
   await page.unroute("**/api/panel/outcomes*");
   await page.unroute("**/api/panel/timeline*");
   await page.keyboard.press("Escape");
+  await menu.click();
   await product.selectOption("ES");
   await page.getByText("Research panel · one minute").waitFor();
-  await product.blur();
   await page.keyboard.press("w");
 
   // A failed check followed by a primary-product rebuild while still on ES returns 409,
@@ -606,13 +608,17 @@ try {
     const response = await route.fetch();
     const body = await response.json();
     body.revision = `${body.revision}.rebuilt`;
-    await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
+    await route
+      .fulfill({ response, body: JSON.stringify(body) })
+      .catch(() => {});
   });
   await page.route("**/api/panel/window*", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     body.revision = `${body.revision}.rebuilt`;
-    await route.fulfill({ response, body: JSON.stringify(body) }).catch(() => {});
+    await route
+      .fulfill({ response, body: JSON.stringify(body) })
+      .catch(() => {});
   });
   const reloaded = page.waitForResponse((r) =>
     r.url().includes("/api/panel/timeline"),
@@ -655,7 +661,6 @@ try {
   await page.waitForTimeout(100);
   await product.selectOption("NQ");
   await page.getByText("Research panel · one minute").waitFor();
-  await product.blur();
   await page.keyboard.press("w");
   await sheet.waitFor();
   let nqReloaded = false;

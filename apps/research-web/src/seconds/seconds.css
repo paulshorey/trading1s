@@ -28,15 +28,14 @@ a {
 .explorer {
   display: flex;
   flex-direction: column;
-  gap: 0.65rem;
-  padding: 0.7rem 0 0;
 }
 .controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.55rem 0.75rem;
-  margin-inline: 0.75rem 3.45rem;
+  gap: 0.5rem 0.6rem;
+  flex: 1;
+  min-width: 0;
 }
 .controls label {
   display: flex;
@@ -48,7 +47,7 @@ a {
 }
 .controls select {
   min-width: 0;
-  max-width: 12rem;
+  max-width: 11rem;
 }
 .controls small {
   color: #afbec3;
@@ -59,13 +58,13 @@ a {
   flex: 1;
 }
 .input-picker {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: minmax(0, var(--selected-height)) 0.85rem minmax(0, 1fr);
   flex: 1;
   min-height: 16rem;
   border-top: 1px solid var(--sidebar-line);
   padding: 0.7rem 0.85rem 0.45rem;
-  gap: 0.7rem;
+  gap: 0.3rem;
 }
 .input-picker h2 {
   margin: 0;
@@ -78,20 +77,43 @@ a {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
-}
-.all-inputs {
-  flex: 1;
   min-height: 0;
+}
+:is(.selected-inputs, .all-inputs) > :is(h2, input) {
+  flex: none;
+}
+.input-divider {
+  display: grid;
+  place-items: center;
+  position: relative;
+  cursor: row-resize;
+  touch-action: none;
+}
+.input-divider::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
   border-top: 1px solid var(--sidebar-line);
-  padding-top: 0.6rem;
+}
+.input-divider span {
+  position: relative;
+  width: 2rem;
+  height: 0.45rem;
+  border-block: 1px solid #78958d;
+  background: var(--sidebar-surface);
+}
+.input-divider:hover span,
+.input-divider:focus-visible span {
+  border-color: var(--sidebar-accent);
+}
+.input-divider:focus-visible {
+  outline: 1px solid var(--sidebar-accent);
+  outline-offset: 1px;
 }
 .input-checks {
   overflow: auto;
   padding: 0.25rem;
   margin: 0 -0.25rem;
-}
-.selected-checks {
-  height: clamp(3.75rem, 12dvh, 6.75rem);
 }
 .selected-input {
   display: flex;

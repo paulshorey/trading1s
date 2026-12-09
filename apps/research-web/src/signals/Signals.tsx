@@ -505,7 +505,124 @@ function Workspace({
     </div>
   );
   return (
-    <PageLayout className="workspace" navigation={navigation} notice={notice}>
+    <PageLayout
+      className="workspace"
+      navigation={navigation}
+      notice={notice}
+      controls={
+        <div className="toolbar" role="toolbar" aria-label="Chart controls">
+          <select
+            aria-label="Contract"
+            value={symbol}
+            onChange={(e) => changeSymbol(e.target.value)}
+          >
+            <option value="front">
+              Front{session.front ? ` · ${session.front}` : ""}
+            </option>
+            {contracts.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
+          <span className="group">
+            <button
+              className="icon"
+              aria-label="Previous session"
+              title="Previous session  ["
+              onClick={() => stepDay(-1)}
+            >
+              ‹
+            </button>
+            <input
+              type="date"
+              aria-label="Trade date"
+              value={today.day}
+              min={days[0].day}
+              max={days.at(-1)!.day}
+              onChange={(e) => {
+                const index = days.findIndex((d) => d.day >= e.target.value);
+                if (e.target.value)
+                  go(dayView(index < 0 ? days.length - 1 : index));
+              }}
+            />
+            <button
+              className="icon"
+              aria-label="Next session"
+              title="Next session  ]"
+              onClick={() => stepDay(1)}
+            >
+              ›
+            </button>
+          </span>
+          <span className="group ranges">
+            {RANGES.map(([label, size]) => (
+              <button key={label} onClick={() => preset(size)}>
+                {label}
+              </button>
+            ))}
+          </span>
+          <select
+            aria-label="Bucket resolution"
+            title="Bucket resolution"
+            value={settings.resolution}
+            onChange={(e) =>
+              change({
+                resolution:
+                  e.target.value === "auto" ? "auto" : Number(e.target.value),
+              })
+            }
+          >
+            <option value="auto">
+              Auto{usedStep ? ` · ${levelName(usedStep)}` : ""}
+            </option>
+            {timeline.levels.map((step) => (
+              <option key={step} value={step}>
+                {levelName(step)} buckets
+              </option>
+            ))}
+          </select>
+          <span className="spacer" />
+          <span className="group">
+            {(
+              [
+                ["layers", "Layers", "L"],
+                [
+                  "trades",
+                  trades
+                    ? `Trades · ${trades.entry.length.toLocaleString()}`
+                    : "Trades",
+                  "T",
+                ],
+                ["session", "Session", "S"],
+              ] as const
+            ).map(([name, label, key]) => (
+              <button
+                key={name}
+                aria-pressed={panel === name}
+                title={`${label}  ${key}`}
+                onClick={() => setPanel(panel === name ? null : name)}
+              >
+                {label}
+              </button>
+            ))}
+            <button
+              aria-pressed={settings.inspector}
+              title="Follow the cursor with every model input (click a bar to pin one)  I"
+              onClick={() => change({ inspector: !settings.inspector })}
+            >
+              Inputs
+            </button>
+            <button
+              className="icon"
+              aria-label="Help"
+              title="Help  ?"
+              onClick={() => setHelp(true)}
+            >
+              ?
+            </button>
+          </span>
+        </div>
+      }
+    >
       <TimeChart
         ref={chart}
         axis={axis}
@@ -534,118 +651,6 @@ function Workspace({
         }}
         onDoubleClick={(at) => go(dayView(dayAt(axis.toU(at.t))))}
       />
-
-      <div className="toolbar" role="toolbar" aria-label="Chart controls">
-        <select
-          aria-label="Contract"
-          value={symbol}
-          onChange={(e) => changeSymbol(e.target.value)}
-        >
-          <option value="front">
-            Front{session.front ? ` · ${session.front}` : ""}
-          </option>
-          {contracts.map((name) => (
-            <option key={name}>{name}</option>
-          ))}
-        </select>
-        <span className="group">
-          <button
-            className="icon"
-            aria-label="Previous session"
-            title="Previous session  ["
-            onClick={() => stepDay(-1)}
-          >
-            ‹
-          </button>
-          <input
-            type="date"
-            aria-label="Trade date"
-            value={today.day}
-            min={days[0].day}
-            max={days.at(-1)!.day}
-            onChange={(e) => {
-              const index = days.findIndex((d) => d.day >= e.target.value);
-              if (e.target.value)
-                go(dayView(index < 0 ? days.length - 1 : index));
-            }}
-          />
-          <button
-            className="icon"
-            aria-label="Next session"
-            title="Next session  ]"
-            onClick={() => stepDay(1)}
-          >
-            ›
-          </button>
-        </span>
-        <span className="group ranges">
-          {RANGES.map(([label, size]) => (
-            <button key={label} onClick={() => preset(size)}>
-              {label}
-            </button>
-          ))}
-        </span>
-        <select
-          aria-label="Bucket resolution"
-          title="Bucket resolution"
-          value={settings.resolution}
-          onChange={(e) =>
-            change({
-              resolution:
-                e.target.value === "auto" ? "auto" : Number(e.target.value),
-            })
-          }
-        >
-          <option value="auto">
-            Auto{usedStep ? ` · ${levelName(usedStep)}` : ""}
-          </option>
-          {timeline.levels.map((step) => (
-            <option key={step} value={step}>
-              {levelName(step)} buckets
-            </option>
-          ))}
-        </select>
-        <span className="spacer" />
-        <span className="group">
-          {(
-            [
-              ["layers", "Layers", "L"],
-              [
-                "trades",
-                trades
-                  ? `Trades · ${trades.entry.length.toLocaleString()}`
-                  : "Trades",
-                "T",
-              ],
-              ["session", "Session", "S"],
-            ] as const
-          ).map(([name, label, key]) => (
-            <button
-              key={name}
-              aria-pressed={panel === name}
-              title={`${label}  ${key}`}
-              onClick={() => setPanel(panel === name ? null : name)}
-            >
-              {label}
-            </button>
-          ))}
-          <button
-            aria-pressed={settings.inspector}
-            title="Follow the cursor with every model input (click a bar to pin one)  I"
-            onClick={() => change({ inspector: !settings.inspector })}
-          >
-            Inputs
-          </button>
-          <button
-            className="icon"
-            aria-label="Help"
-            title="Help  ?"
-            onClick={() => setHelp(true)}
-          >
-            ?
-          </button>
-        </span>
-      </div>
 
       {(settings.inspector || pinned !== null) && (
         <Inspector

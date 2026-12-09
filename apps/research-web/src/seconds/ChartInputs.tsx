@@ -1,7 +1,21 @@
-import { useLayoutEffect, useRef, useState, type DragEvent } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type DragEvent,
+} from "react";
 
 type Feature = { description: string };
 type DropTarget = { name: string; after: boolean };
+
+const MIN_SPLIT = 18;
+const MAX_SPLIT = 72;
+const DEFAULT_SPLIT = 42;
+
+function splitWithinBounds(value: number) {
+  return Math.max(MIN_SPLIT, Math.min(MAX_SPLIT, Math.round(value)));
+}
 
 function dropTarget(event: DragEvent<HTMLDivElement>): DropTarget | undefined {
   const { currentTarget, target, clientY } = event;
@@ -25,6 +39,9 @@ export function ChartInputs({
   onToggle: (name: string) => void;
   onReorder: (order: string[]) => void;
 }) {
+  const picker = useRef<HTMLDivElement>(null);
+  const resize = useRef<{ y: number; split: number; height: number }>();
+  const [split, setSplit] = useState(DEFAULT_SPLIT);
   const [filter, setFilter] = useState("");
   const [dragged, setDragged] = useState<string>();
   const [target, setTarget] = useState<DropTarget>();
@@ -78,8 +95,13 @@ export function ChartInputs({
 
   const query = filter.trim().toLowerCase();
   return (
-    <div className="input-picker">
+    <div
+      ref={picker}
+      className="input-picker"
+      style={{ "--selected-height": `${split}%` } as CSSProperties}
+    >
       <section
+        id="selected-inputs"
         className="selected-inputs"
         aria-labelledby="selected-input-heading"
       >
@@ -165,6 +187,61 @@ export function ChartInputs({
           {announcement}
         </div>
       </section>
+      <div
+        className="input-divider"
+        role="separator"
+        tabIndex={0}
+        aria-label="Resize selected inputs"
+        aria-orientation="horizontal"
+        aria-controls="selected-inputs"
+        aria-valuemin={MIN_SPLIT}
+        aria-valuemax={MAX_SPLIT}
+        aria-valuenow={split}
+        aria-valuetext={`${split}% for selected inputs`}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || !event.isPrimary || !picker.current) return;
+          resize.current = {
+            y: event.clientY,
+            split,
+            height: picker.current.clientHeight,
+          };
+          event.currentTarget.setPointerCapture(event.pointerId);
+        }}
+        onPointerMove={(event) => {
+          const start = resize.current;
+          if (!start || !event.currentTarget.hasPointerCapture(event.pointerId))
+            return;
+          setSplit(
+            splitWithinBounds(
+              start.split + ((event.clientY - start.y) * 100) / start.height,
+            ),
+          );
+        }}
+        onLostPointerCapture={() => {
+          resize.current = undefined;
+        }}
+        onKeyDown={(event) => {
+          switch (event.key) {
+            case "ArrowUp":
+              setSplit((value) => splitWithinBounds(value - 4));
+              break;
+            case "ArrowDown":
+              setSplit((value) => splitWithinBounds(value + 4));
+              break;
+            case "Home":
+              setSplit(MIN_SPLIT);
+              break;
+            case "End":
+              setSplit(MAX_SPLIT);
+              break;
+            default:
+              return;
+          }
+          event.preventDefault();
+        }}
+      >
+        <span aria-hidden="true" />
+      </div>
       <section className="all-inputs" aria-labelledby="all-input-heading">
         <h2 id="all-input-heading">All inputs</h2>
         <input
