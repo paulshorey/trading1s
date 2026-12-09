@@ -1091,7 +1091,7 @@ export function SessionPanel({
   );
 }
 
-/** Shown over an empty chart: the session has no selected front, so offer its outrights. */
+/** Offer the session's outrights when it has no selected front contract. */
 export function NoFront({
   product,
   day,
@@ -1116,7 +1116,7 @@ export function NoFront({
     (a, b) => (volumes[b] ?? 0) - (volumes[a] ?? 0),
   );
   return (
-    <div className="empty" role="status">
+    <div className="no-front">
       <h2>No front contract was selected for {day}</h2>
       <p>
         {data

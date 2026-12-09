@@ -11,6 +11,9 @@
 .archive-status .hindsight {
   color: #fbb315;
 }
+.panel-notice button {
+  margin-top: 0.4rem;
+}
 /* Find where */
 .clause {
   display: grid;
