@@ -10,6 +10,7 @@ import {
   type View,
 } from "@lib/research-charts";
 import { api } from "@/api";
+import { ChartInputs } from "@/seconds/ChartInputs";
 import { PageLayout } from "@/PageLayout";
 import { timeFormatter } from "@/signals/format";
 import "@/seconds/seconds.css";
@@ -258,7 +259,7 @@ function Workspace({
     end: String(end),
     step: String(step),
     candle,
-    columns: selected.join(","),
+    columns: [...selected].sort().join(","),
     pins: JSON.stringify(timeline.pins),
   });
   const result = useData<{ blocks: Block[] }>(
@@ -397,35 +398,12 @@ function Workspace({
       </PageLayout>
     );
   const inputOptions = (
-    <div className="input-picker" role="group" aria-label="Chart inputs">
-      <label htmlFor="filter-chart-inputs">Inputs ({selected.length})</label>
-      <input
-        id="filter-chart-inputs"
-        type="search"
-        aria-label="Filter inputs"
-        placeholder="Find an input"
-        value={filter}
-        onChange={(e) => setFilter(e.target.value)}
-      />
-      <div className="input-checks">
-        {[...items]
-          .sort(
-            ([a], [b]) =>
-              Number(selected.includes(b)) - Number(selected.includes(a)),
-          )
-          .map(([key, feature]) => (
-            <label key={key} title={feature.description}>
-              <input
-                type="checkbox"
-                checked={selected.includes(key)}
-                disabled={!selected.includes(key) && selected.length >= 24}
-                onChange={() => toggle(key)}
-              />
-              <span>{key}</span>
-            </label>
-          ))}
-      </div>
-    </div>
+    <ChartInputs
+      features={timeline.features}
+      selected={selected}
+      onToggle={toggle}
+      onReorder={setSelected}
+    />
   );
   const readout = (
     <div className="decision-readout">
@@ -436,14 +414,23 @@ function Workspace({
             {point.b.symbol ?? "No contract"}
           </strong>
           <span>{decisionStatus(point.b, point.i)}</span>
-          {selected.map((k) => (
-            <span key={k}>
-              {k}{" "}
-              {point.b.columns[k][point.i]?.toFixed(4) ??
-                "— " + inputRequirement(k, timeline)}
-              {warmupDetail(point.b.session_warmup?.[k])}
-            </span>
-          ))}
+          {selected.map((k) => {
+            const value = point.b.columns[k][point.i]?.toFixed(4);
+            const unavailable = value === undefined;
+            const detail = warmupDetail(point.b.session_warmup?.[k]);
+            return (
+              <div className="decision-input" key={k}>
+                <span>{k}</span>
+                <span className="decision-value">{value ?? "—"}</span>
+                {(unavailable || detail) && (
+                  <small>
+                    {unavailable ? inputRequirement(k, timeline) : ""}
+                    {unavailable ? detail : detail.replace(/^ · /, "")}
+                  </small>
+                )}
+              </div>
+            );
+          })}
         </>
       ) : (
         "Hover over a candle to inspect its delivery, eligibility and input values."
