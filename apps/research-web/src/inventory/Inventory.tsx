@@ -303,7 +303,6 @@ function App() {
   }, []);
   return (
     <PageLayout
-      className="page"
       navigation={
         <>
           <a className="site-brand" href="/">
@@ -323,227 +322,234 @@ function App() {
         </>
       }
     >
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : !data ? (
-        <p>Loading the inventory…</p>
-      ) : (
-        <>
-          <Inputs data={data} />
+      <div className="page">
+        {error ? (
+          <p role="alert">{error}</p>
+        ) : !data ? (
+          <p>Loading the inventory…</p>
+        ) : (
+          <>
+            <Inputs data={data} />
 
-          <section id="rules">
-            <h2>
-              Rules <small>{data.rules.length}</small>
-            </h2>
-            <p className="lede">
-              Every rule tried so far, on development data, from the registry in{" "}
-              <code>rules.py</code>. No rule has earned its cost in a test that
-              models fills. A rule that failed its robustness check stays on
-              record, switched off, and is not a candidate for certification.
-              How to switch rules and run comparisons:{" "}
-              <code>docs/project/rules.md</code>.
-            </p>
-            <div className="cards">
-              {data.rules
-                .filter((rule) => !rule.inputs)
-                .map((rule) => (
-                  <article key={rule.id} className={`card ${rule.state}`}>
-                    <h3>
-                      {rule.name}{" "}
-                      <em className={rule.state}>
-                        {STATES[rule.state] ?? rule.state}
-                      </em>
-                    </h3>
-                    <p className="meta">
-                      {rule.layer === "engine"
-                        ? "Engine, with assumed fills"
-                        : "Panel, without fills"}{" "}
-                      · {rule.sample}
-                    </p>
-                    <p>{rule.definition}</p>
-                    <table className="results">
-                      <tbody>
-                        {rule.results.map(([variant, count, result]) => (
-                          <tr key={variant}>
-                            <th>{variant}</th>
-                            <td className="num">
-                              {count === null ? "" : count.toLocaleString()}
-                            </td>
-                            <td>{result}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    <p className="meta">
-                      {rule.note}. Switch {rule.switch}. Guide:{" "}
-                      <code>{rule.guide}</code>
-                    </p>
-                  </article>
-                ))}
-            </div>
-            <h3 id="side-rules">
-              Side rules for the combine search{" "}
-              <small>
-                {data.rules.filter((r) => r.inputs && r.switch === "on").length}{" "}
-                on
-              </small>
-            </h3>
-            <p className="lede">
-              Each gives a long, short or no side at a decision. The{" "}
-              <code>combine</code> study searches the rules that are on, alone
-              and in agreeing pairs and triples, against a noise band. A rule's
-              state changes only when a run's outcome is recorded in{" "}
-              <code>rules.py</code>.
-            </p>
-            <div className="wrap">
-              <table className="sides">
-                <thead>
-                  <tr>
-                    <th>Switch</th>
-                    <th>State</th>
-                    <th>Rule</th>
-                    <th>Inputs</th>
-                    <th>Side</th>
-                    <th>Results</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.rules
-                    .filter((rule) => rule.inputs)
-                    .map((rule) => (
-                      <tr key={rule.id}>
-                        <td>{rule.switch}</td>
-                        <td>
-                          {rule.state === "candidate"
-                            ? "No result yet"
-                            : (STATES[rule.state] ?? rule.state)}
-                        </td>
-                        <th>
-                          {rule.name} <code>{rule.id}</code>
-                        </th>
-                        <td>
-                          <code>{rule.inputs?.join(", ")}</code>
-                        </td>
-                        <td>{rule.definition}</td>
-                        <td>
-                          {rule.results.length ? (
-                            <ul className="side-results">
-                              {rule.results.map(([variant, count, result]) => (
-                                <li key={variant}>
-                                  <strong>{variant}</strong>
-                                  {count !== null
-                                    ? ` (${count.toLocaleString()})`
-                                    : ""}
-                                  : {result}
-                                </li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <span className="none">·</span>
-                          )}
-                        </td>
+            <section id="rules">
+              <h2>
+                Rules <small>{data.rules.length}</small>
+              </h2>
+              <p className="lede">
+                Every rule tried so far, on development data, from the registry
+                in <code>rules.py</code>. No rule has earned its cost in a test
+                that models fills. A rule that failed its robustness check stays
+                on record, switched off, and is not a candidate for
+                certification. How to switch rules and run comparisons:{" "}
+                <code>docs/project/rules.md</code>.
+              </p>
+              <div className="cards">
+                {data.rules
+                  .filter((rule) => !rule.inputs)
+                  .map((rule) => (
+                    <article key={rule.id} className={`card ${rule.state}`}>
+                      <h3>
+                        {rule.name}{" "}
+                        <em className={rule.state}>
+                          {STATES[rule.state] ?? rule.state}
+                        </em>
+                      </h3>
+                      <p className="meta">
+                        {rule.layer === "engine"
+                          ? "Engine, with assumed fills"
+                          : "Panel, without fills"}{" "}
+                        · {rule.sample}
+                      </p>
+                      <p>{rule.definition}</p>
+                      <table className="results">
+                        <tbody>
+                          {rule.results.map(([variant, count, result]) => (
+                            <tr key={variant}>
+                              <th>{variant}</th>
+                              <td className="num">
+                                {count === null ? "" : count.toLocaleString()}
+                              </td>
+                              <td>{result}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                      <p className="meta">
+                        {rule.note}. Switch {rule.switch}. Guide:{" "}
+                        <code>{rule.guide}</code>
+                      </p>
+                    </article>
+                  ))}
+              </div>
+              <h3 id="side-rules">
+                Side rules for the combine search{" "}
+                <small>
+                  {
+                    data.rules.filter((r) => r.inputs && r.switch === "on")
+                      .length
+                  }{" "}
+                  on
+                </small>
+              </h3>
+              <p className="lede">
+                Each gives a long, short or no side at a decision. The{" "}
+                <code>combine</code> study searches the rules that are on, alone
+                and in agreeing pairs and triples, against a noise band. A
+                rule's state changes only when a run's outcome is recorded in{" "}
+                <code>rules.py</code>.
+              </p>
+              <div className="wrap">
+                <table className="sides">
+                  <thead>
+                    <tr>
+                      <th>Switch</th>
+                      <th>State</th>
+                      <th>Rule</th>
+                      <th>Inputs</th>
+                      <th>Side</th>
+                      <th>Results</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.rules
+                      .filter((rule) => rule.inputs)
+                      .map((rule) => (
+                        <tr key={rule.id}>
+                          <td>{rule.switch}</td>
+                          <td>
+                            {rule.state === "candidate"
+                              ? "No result yet"
+                              : (STATES[rule.state] ?? rule.state)}
+                          </td>
+                          <th>
+                            {rule.name} <code>{rule.id}</code>
+                          </th>
+                          <td>
+                            <code>{rule.inputs?.join(", ")}</code>
+                          </td>
+                          <td>{rule.definition}</td>
+                          <td>
+                            {rule.results.length ? (
+                              <ul className="side-results">
+                                {rule.results.map(
+                                  ([variant, count, result]) => (
+                                    <li key={variant}>
+                                      <strong>{variant}</strong>
+                                      {count !== null
+                                        ? ` (${count.toLocaleString()})`
+                                        : ""}
+                                      : {result}
+                                    </li>
+                                  ),
+                                )}
+                              </ul>
+                            ) : (
+                              <span className="none">·</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <section id="models">
+              <h2>
+                Models <small>{data.models.length}</small>
+              </h2>
+              <p className="lede">
+                One untuned gradient-boosting configuration, fitted on the panel
+                and tested on 2015 to 2022, each year by a model trained on the
+                earlier years.
+              </p>
+              <div className="wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Model</th>
+                      <th>Forecasts</th>
+                      <th>Out of sample</th>
+                      <th>Use</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {data.models.map((model) => (
+                      <tr key={model.name}>
+                        <th>{model.name}</th>
+                        <td>{model.forecasts}</td>
+                        <td>{model.result}</td>
+                        <td>{model.use}</td>
                       </tr>
                     ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </tbody>
+                </table>
+              </div>
+            </section>
 
-          <section id="models">
-            <h2>
-              Models <small>{data.models.length}</small>
-            </h2>
-            <p className="lede">
-              One untuned gradient-boosting configuration, fitted on the panel
-              and tested on 2015 to 2022, each year by a model trained on the
-              earlier years.
-            </p>
-            <div className="wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Model</th>
-                    <th>Forecasts</th>
-                    <th>Out of sample</th>
-                    <th>Use</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.models.map((model) => (
-                    <tr key={model.name}>
-                      <th>{model.name}</th>
-                      <td>{model.forecasts}</td>
-                      <td>{model.result}</td>
-                      <td>{model.use}</td>
+            <section id="engine">
+              <h2>
+                Engine inputs and signals <small>{data.engine.length}</small>
+              </h2>
+              <p className="lede">
+                Computed every second on each delivery, for the timeframes{" "}
+                {data.frames.join(", ")}. Published for GC 2021 and a few
+                fixture dates, and drawn in the{" "}
+                <a href="/signals/?archive=1">signal explorer</a>. They have
+                been tested only as the fixed rules above. No model has been
+                fitted on them.
+              </p>
+              <div className="wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Kind</th>
+                      <th>Measures</th>
+                      <th>Unit</th>
+                      <th>Per</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
+                  </thead>
+                  <tbody>
+                    {data.engine.map((item) => (
+                      <tr key={item.name}>
+                        <th>{item.name}</th>
+                        <td>{item.kind}</td>
+                        <td>{item.description}</td>
+                        <td className="unit">{unitName(item.unit)}</td>
+                        <td className="unit">{item.per}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
 
-          <section id="engine">
-            <h2>
-              Engine inputs and signals <small>{data.engine.length}</small>
-            </h2>
-            <p className="lede">
-              Computed every second on each delivery, for the timeframes{" "}
-              {data.frames.join(", ")}. Published for GC 2021 and a few fixture
-              dates, and drawn in the{" "}
-              <a href="/signals/?archive=1">signal explorer</a>. They have been
-              tested only as the fixed rules above. No model has been fitted on
-              them.
-            </p>
-            <div className="wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Kind</th>
-                    <th>Measures</th>
-                    <th>Unit</th>
-                    <th>Per</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.engine.map((item) => (
-                    <tr key={item.name}>
-                      <th>{item.name}</th>
-                      <td>{item.kind}</td>
-                      <td>{item.description}</td>
-                      <td className="unit">{unitName(item.unit)}</td>
-                      <td className="unit">{item.per}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-
-          <section id="labels">
-            <h2>
-              Outcomes <small>{data.labels.length}</small>
-            </h2>
-            <p className="lede">
-              Labels measure what happened after a decision. They score an idea
-              and never enter a model as an input.
-            </p>
-            <div className="wrap">
-              <table>
-                <tbody>
-                  {data.labels.map((label) => (
-                    <tr key={label.name}>
-                      <th>{label.name}</th>
-                      <td>{unitName(label.unit)}</td>
-                      <td>{label.description}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </section>
-        </>
-      )}
+            <section id="labels">
+              <h2>
+                Outcomes <small>{data.labels.length}</small>
+              </h2>
+              <p className="lede">
+                Labels measure what happened after a decision. They score an
+                idea and never enter a model as an input.
+              </p>
+              <div className="wrap">
+                <table>
+                  <tbody>
+                    {data.labels.map((label) => (
+                      <tr key={label.name}>
+                        <th>{label.name}</th>
+                        <td>{unitName(label.unit)}</td>
+                        <td>{label.description}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </>
+        )}
+      </div>
     </PageLayout>
   );
 }

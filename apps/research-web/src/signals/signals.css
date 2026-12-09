@@ -104,10 +104,9 @@ input[type="date"] {
 button:hover:enabled {
   background: #26323b;
 }
-button[aria-pressed="true"],
-button[aria-checked="true"] {
+.workspace button:is([aria-pressed="true"], [aria-checked="true"]) {
   background: #1d3a5c;
-  border-color: #2b5f99;
+  border: 1px solid #2b5f99;
 }
 button:disabled {
   opacity: 0.4;
@@ -133,6 +132,17 @@ button.icon {
   gap: 0.35rem;
   color: var(--muted);
   font: 11px var(--mono);
+}
+
+.archive-status-fallback {
+  position: absolute;
+  top: 3.8rem;
+  left: 0.5rem;
+  max-width: min(28rem, calc(100% - 1rem));
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.35rem;
+  background: var(--glass);
+  pointer-events: none;
 }
 
 .archive-status button {

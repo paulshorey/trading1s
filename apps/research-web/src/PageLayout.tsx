@@ -5,6 +5,7 @@ type Props = {
   navigation: ReactNode;
   options?: ReactNode;
   readout?: ReactNode;
+  collapsedStatus?: ReactNode;
   className?: string;
   children: ReactNode;
 };
@@ -13,6 +14,7 @@ export function PageLayout({
   navigation,
   options,
   readout,
+  collapsedStatus,
   className = "",
   children,
 }: Props) {
@@ -36,6 +38,7 @@ export function PageLayout({
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
+        event.stopPropagation();
         setMenuOpen(false);
         trigger.current?.focus();
       }
@@ -50,6 +53,40 @@ export function PageLayout({
 
   return (
     <div className="page-layout">
+      <div
+        ref={menu}
+        className="site-menu"
+        onBlur={(event) => {
+          if (
+            event.relatedTarget instanceof Node &&
+            !event.currentTarget.contains(event.relatedTarget)
+          )
+            setMenuOpen(false);
+        }}
+      >
+        <button
+          ref={trigger}
+          type="button"
+          aria-label="Menu"
+          aria-expanded={menuOpen}
+          aria-controls={menuId}
+          onClick={() => setMenuOpen((value) => !value)}
+        >
+          <span className="hamburger" aria-hidden="true" />
+        </button>
+        <nav
+          id={menuId}
+          className="site-navigation menu-panel"
+          aria-label="Page navigation"
+          hidden={!menuOpen}
+          onClick={(event) => {
+            if (event.target instanceof Element && event.target.closest("a"))
+              setMenuOpen(false);
+          }}
+        >
+          {menuOpen && navigation}
+        </nav>
+      </div>
       <aside
         className="page-sidebar"
         aria-label="Sidebar"
@@ -87,31 +124,10 @@ export function PageLayout({
           </div>
         </div>
       </aside>
-      <main className={`page-main ${className}`}>{children}</main>
-      <div ref={menu} className="site-menu">
-        <button
-          ref={trigger}
-          type="button"
-          aria-label="Menu"
-          aria-expanded={menuOpen}
-          aria-controls={menuId}
-          onClick={() => setMenuOpen((value) => !value)}
-        >
-          <span className="hamburger" aria-hidden="true" />
-        </button>
-        <nav
-          id={menuId}
-          className="site-navigation menu-panel"
-          aria-label="Page navigation"
-          hidden={!menuOpen}
-          onClick={(event) => {
-            if (event.target instanceof Element && event.target.closest("a"))
-              setMenuOpen(false);
-          }}
-        >
-          {menuOpen && navigation}
-        </nav>
-      </div>
+      <main className={`page-main ${className}`}>
+        {children}
+        {collapsed && collapsedStatus}
+      </main>
     </div>
   );
 }

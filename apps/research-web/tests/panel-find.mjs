@@ -70,7 +70,10 @@ try {
     const before = await status.innerText();
     await page.getByRole("button", { name }).click();
     await page.waitForFunction(
-      (text) => document.querySelector(".status")?.innerText !== text,
+      (text) => {
+        const readout = document.querySelector(".archive-status");
+        return readout && readout.innerText !== text;
+      },
       before,
     );
     await status.getByText(/held 10 scheduled min/).waitFor({ timeout: 10000 });

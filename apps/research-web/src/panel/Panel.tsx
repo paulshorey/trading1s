@@ -1190,19 +1190,10 @@ function Workspace({
       <a href="/signals/?archive=1">Signals</a>
     </>
   );
-  const readout = (
-    <div className="archive-status" role="status">
+  const status = (
+    <>
       {loading && <span className="busy">Loading…</span>}
       {error && <span className="error">{error}</span>}
-      <span>Research panel · one minute · no fills</span>
-      {usedStep && <span>{levelName(usedStep)} buckets</span>}
-      {data && <span>{data.t.length.toLocaleString()} loaded</span>}
-      {missing.length > 0 && (
-        <span title={missing.join(", ")}>
-          {missing.length} chosen input{missing.length > 1 ? "s" : ""} not in
-          the {product} panel
-        </span>
-      )}
       {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
       {labelsHidden && (
         <span title="Outcomes where the condition held are read from What followed, which logs the look">
@@ -1219,6 +1210,20 @@ function Workspace({
           The condition names {absent.join(", ")}, not in the {product} panel
         </span>
       )}
+    </>
+  );
+  const readout = (
+    <div className="archive-status" role="status">
+      <span>Research panel · one minute · no fills</span>
+      {usedStep && <span>{levelName(usedStep)} buckets</span>}
+      {data && <span>{data.t.length.toLocaleString()} loaded</span>}
+      {missing.length > 0 && (
+        <span title={missing.join(", ")}>
+          {missing.length} chosen input{missing.length > 1 ? "s" : ""} not in
+          the {product} panel
+        </span>
+      )}
+      {status}
       {found && <span>{found}</span>}
       {otherEdition && (
         <span title="Rebuild the panel to draw the current calendar">
@@ -1235,6 +1240,18 @@ function Workspace({
       className="workspace panel-view"
       navigation={navigation}
       readout={readout}
+      collapsedStatus={
+        (loading ||
+          error ||
+          labels.length > 0 ||
+          labelsHidden ||
+          studiesHidden ||
+          absent.length > 0) && (
+          <div className="archive-status archive-status-fallback" role="status">
+            {status}
+          </div>
+        )
+      }
     >
       <TimeChart
         ref={chart}

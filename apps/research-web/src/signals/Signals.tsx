@@ -472,11 +472,16 @@ function Workspace({
       <a href="/inventory/?archive=1">Inventory</a>
     </>
   );
-  const readout = (
-    <div className="archive-status" role="status">
+  const status = (
+    <>
       {loading && <span className="busy">Loading…</span>}
       {error && <span className="error">{error}</span>}
       {eventError && <span className="error">{eventError}</span>}
+    </>
+  );
+  const readout = (
+    <div className="archive-status" role="status">
+      {status}
       {usedStep && <span>{levelName(usedStep)} buckets</span>}
       {data && <span>{data.t.length.toLocaleString()} loaded</span>}
       {symbol === "front" && !session.front && (
@@ -493,7 +498,18 @@ function Workspace({
     </div>
   );
   return (
-    <PageLayout className="workspace" navigation={navigation} readout={readout}>
+    <PageLayout
+      className="workspace"
+      navigation={navigation}
+      readout={readout}
+      collapsedStatus={
+        (loading || error || eventError) && (
+          <div className="archive-status archive-status-fallback" role="status">
+            {status}
+          </div>
+        )
+      }
+    >
       <TimeChart
         ref={chart}
         axis={axis}

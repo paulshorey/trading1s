@@ -22,7 +22,7 @@ a {
 }
 .page {
   max-width: 1500px;
-  margin: auto;
+  margin-inline: auto;
   padding: 1.8rem 24px 80px;
 }
 section {

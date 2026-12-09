@@ -15,13 +15,17 @@ const browser = await chromium.launch({
 });
 const failures = [];
 try {
-  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-  page.on("pageerror", (error) => failures.push(`page error: ${error.message}`));
+  const page = await browser.newPage({ viewport: { width: 980, height: 430 } });
+  page.on("pageerror", (error) =>
+    failures.push(`page error: ${error.message}`),
+  );
   page.on("console", (message) => {
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
   await page.goto(`${base}/inventory/?archive=1`);
-  const panel = await page.getByRole("link", { name: "Panel explorer →" }).getAttribute("href");
+  const panel = await page
+    .getByRole("link", { name: "Panel explorer →" })
+    .getAttribute("href");
   if (panel !== "/panel/?archive=1") {
     failures.push(`archive panel link points to ${JSON.stringify(panel)}`);
   }
@@ -36,8 +40,22 @@ try {
     "60 minutes (42): mean -0.01 (se 0.02)",
   ]) {
     if (!text.includes(expected)) {
-      failures.push(`expected ${JSON.stringify(expected)} in row text: ${text}`);
+      failures.push(
+        `expected ${JSON.stringify(expected)} in row text: ${text}`,
+      );
     }
+  }
+  await page.getByRole("link", { name: "Rules", exact: true }).click();
+  await page.waitForFunction(
+    () => document.querySelector("main").scrollTop > 0,
+  );
+  const sidebarHeight = await page
+    .getByRole("complementary", { name: "Sidebar", exact: true })
+    .evaluate((sidebar) => sidebar.clientHeight);
+  if (sidebarHeight !== page.viewportSize().height) {
+    failures.push(
+      `sidebar height is ${sidebarHeight}px at ${page.viewportSize().height}px`,
+    );
   }
 } finally {
   await browser.close();
