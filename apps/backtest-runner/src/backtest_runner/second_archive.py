@@ -10,12 +10,30 @@ from functools import cache
 from pathlib import Path
 
 import numpy as np
-from strategy_core import calendar_features, kernels, native_pivots
+from strategy_core import (
+    calendar_features,
+    decision_structure,
+    kernels,
+    market,
+    native_pivots,
+    state,
+    swings,
+)
 from strategy_core import reference_calendar as rc
 from strategy_core import second_features as core
 from strategy_core.market import SECOND
 from strategy_core.state import export_state, import_state
 
+from . import (
+    bar_archive,
+    databento_common,
+    decision_view,
+    gc_roll,
+    reference_clocks,
+    reference_source,
+    session_pilot,
+    source_edition,
+)
 from .databento_common import ROOT
 from .decision_view import native_seconds, session_clock, verified_source
 from .feature_archive import fingerprint
@@ -98,21 +116,23 @@ def _json(path, data):
 
 
 def build(sources, destination=STORE, through=None):
-    destination.mkdir(parents=True, exist_ok=True)
-    with (destination / ".writer").open("a") as lock:
+    if not sources:
+        raise ValueError("No development sources")
+    first = verified_source(sources[0])
+    root = destination / first[1]["product"]
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / ".writer").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _build(sources, destination, through)
+        return _build(sources, root, through, first)
 
 
-def _build(sources, destination, through):
+def _build(sources, root, through, first_source):
     streams = {}
     days = {}
     previous = prior_info = prior_parts = prior_mappings = None
     incumbent = pending = incumbent_month = product = None
     contracts = rc.contracts()
     edition = rc.edition()
-    from strategy_core import decision_structure, swings
-
     code = {
         Path(p).name: digest(Path(p))
         for p in (
@@ -123,12 +143,23 @@ def _build(sources, destination, through):
             swings.__file__,
             decision_structure.__file__,
             calendar_features.__file__,
+            rc.__file__,
+            market.__file__,
+            state.__file__,
+            bar_archive.__file__,
+            databento_common.__file__,
+            decision_view.__file__,
+            gc_roll.__file__,
+            reference_clocks.__file__,
+            reference_source.__file__,
+            session_pilot.__file__,
+            source_edition.__file__,
         )
     }
     previous_end = None
     by_source = []
-    for source in sources:
-        m, front, parts, mappings = verified_source(source)
+    for source_index, source in enumerate(sources):
+        m, front, parts, mappings = verified_source(source) if source_index else first_source
         if product and product != front["product"]:
             raise ValueError("Supply contiguous sources for the same product")
         product = front["product"]
@@ -143,8 +174,6 @@ def _build(sources, destination, through):
         checked_segments(product, m["sessions"])
         source_id = digest(source / "manifest.json")
         by_source.append(source_id)
-        root = destination / product
-        root.mkdir(exist_ok=True)
         all_days = sorted({str(s.trade_date) for s in rc.segments(product, rc.FIRST, rc.LAST)})
         cutoffs = {
             c["symbol"]: str(lead_cutoff(product, c))

@@ -352,6 +352,7 @@ class Delivery:
         "daily_bars",
         "daily_scale",
         "session_bar",
+        "session_open_known",
         "minute",
         "quarter",
         "hour",
@@ -367,6 +368,7 @@ class Delivery:
         self.daily_bars = np.empty((0, 4))
         self.daily_scale = np.zeros(2)
         self.session_bar = np.full(4, np.nan)
+        self.session_open_known = True
         self.minute, self.quarter, self.hour = (Frame(m * 60, tick) for m in FRAMES)
 
     def advance(self, rows, ends, first):
@@ -422,11 +424,14 @@ class Delivery:
             if minutes == 5:
                 count = np.r_[0, np.cumsum(joined[:, 4] > 0)]
                 out["activity_5"] = np.where(complete, (count[at] - count[prev]) / width, np.nan)
-        printed = np.flatnonzero(rows[:, 4] > 0)
+        printed = np.flatnonzero((rows[:, 4] > 0) & (rows[:, 5] == 0))
         opened = np.full(n, self.session_bar[0])
+        if np.isnan(self.session_bar[0]):
+            through = printed[0] if len(printed) else n
+            self.session_open_known &= not rows[:through, 5].any()
         if len(printed):
             first_print, last_print = printed[0], printed[-1]
-            if np.isnan(self.session_bar[0]):
+            if self.session_open_known and np.isnan(self.session_bar[0]):
                 self.session_bar[0] = rows[first_print, 0]
                 opened[first_print:] = self.session_bar[0]
             self.session_bar[1] = np.fmax(self.session_bar[1], rows[printed, 1].max())
@@ -465,6 +470,7 @@ class Delivery:
             self.daily_bars = np.empty((0, 4))
             self.daily_scale[:] = 0
         self.session_bar[:] = np.nan
+        self.session_open_known = True
         self.volumes = (
             np.r_[self.volumes, np.int64(volume)][-20:] if covered else np.empty(0, np.int64)
         )
