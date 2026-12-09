@@ -303,6 +303,13 @@ function App() {
   }, []);
   return (
     <PageLayout
+      notice={
+        error ? (
+          <p role="alert">{error}</p>
+        ) : !data ? (
+          <p role="status">Loading the inventory…</p>
+        ) : null
+      }
       navigation={
         <>
           <a className="site-brand" href="/">
@@ -323,11 +330,7 @@ function App() {
       }
     >
       <div className="page">
-        {error ? (
-          <p role="alert">{error}</p>
-        ) : !data ? (
-          <p>Loading the inventory…</p>
-        ) : (
+        {data && (
           <>
             <Inputs data={data} />
 

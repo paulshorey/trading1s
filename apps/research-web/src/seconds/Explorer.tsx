@@ -142,16 +142,20 @@ function content(
           color: s.status === "abstain" ? "#878f991c" : "#ffae3825",
         })),
       ),
-    vlines: sessions
-      .filter((s) => s.status === "post_roll" || s.status === "pre_roll")
-      .map((s) => ({
-        t: s.segments[0][0],
-        color: "#ffbd65",
-        label:
-          s.status === "post_roll"
-            ? `ROLL · ${s.previous ?? "—"} → ${s.symbol ?? "—"}`
-            : "PRE-ROLL · EXCLUDED",
-      })),
+    vlines: sessions.flatMap(
+      ({ status, symbol, previous, pending, segments }) => {
+        if (status !== "pre_roll" && status !== "post_roll") return [];
+        const before = status === "pre_roll" ? (symbol ?? previous) : previous;
+        const after = status === "pre_roll" ? pending : symbol;
+        return [
+          {
+            t: segments[0][0],
+            color: "#ffbd65",
+            label: before && after ? `Roll ${before} → ${after}` : undefined,
+          },
+        ];
+      },
+    ),
     panes: [
       { id: "price", title: "Price", weight: 3, layers: prices },
       ...names.map((name, i) => ({
@@ -318,7 +322,13 @@ function Workspace({
   }
   if (inventory)
     return (
-      <PageLayout navigation={navigation} className="inventory-main">
+      <PageLayout
+        navigation={navigation}
+        className="inventory-main"
+        notice={
+          priorSessions?.error && <p role="alert">{priorSessions.error}</p>
+        }
+      >
         <div className="catalog">
           <h1>Training inputs</h1>
           <label>
@@ -331,7 +341,6 @@ function Workspace({
               ))}
             </select>
           </label>
-          {priorSessions?.error && <p role="alert">{priorSessions.error}</p>}
           <input
             aria-label="Filter inventory"
             placeholder="Find an input"
@@ -447,24 +456,14 @@ function Workspace({
       className="explorer"
       options={inputOptions}
       readout={readout}
+      notice={
+        result?.error ? (
+          <p role="alert">{result.error}</p>
+        ) : !result ? (
+          <p role="status">Loading chart…</p>
+        ) : null
+      }
     >
-      {blocks.some(
-        (b) => b.status === "post_roll" || b.status === "pre_roll",
-      ) && (
-        <div className="roll-notice" role="status">
-          {Array.from(
-            new Set(
-              blocks
-                .filter((b) => b.status.includes("roll"))
-                .map((b) =>
-                  b.status === "post_roll"
-                    ? `Contract roll · ${b.previous ?? "—"} → ${b.symbol ?? "—"} · Incoming session excluded`
-                    : `Pre-roll exclusion · ${b.symbol ?? "Awaiting eligible delivery"}`,
-                ),
-            ),
-          ).join(" / ")}
-        </div>
-      )}
       <section className="controls">
         <label>
           Session{" "}
@@ -524,9 +523,7 @@ function Workspace({
         >
           Inspect seconds
         </button>
-        <small>
-          {result?.error ?? (!result ? "Loading…" : step + "s buckets · UTC")}
-        </small>
+        {result?.data && <small>{step}s buckets · UTC</small>}
       </section>
       <div className="plot">
         <TimeChart
@@ -606,16 +603,19 @@ function App() {
         navigation={navigation}
       />
     );
+  const error = catalog?.error ?? data?.error;
   return (
-    <PageLayout navigation={navigation}>
-      <p className="workspace-message" role="status">
-        {catalog?.error ??
-          data?.error ??
-          (catalog?.data && !products.length
-            ? "No published one-second datasets. Build one with research seconds."
-            : "Loading decision data…")}
-      </p>
-    </PageLayout>
+    <PageLayout
+      navigation={navigation}
+      notice={
+        <p role={error ? "alert" : "status"}>
+          {error ??
+            (catalog?.data && !products.length
+              ? "No published one-second datasets. Build one with research seconds."
+              : "Loading decision data…")}
+        </p>
+      }
+    />
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

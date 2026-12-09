@@ -5,16 +5,16 @@ type Props = {
   navigation: ReactNode;
   options?: ReactNode;
   readout?: ReactNode;
-  collapsedStatus?: ReactNode;
+  notice?: ReactNode;
   className?: string;
-  children: ReactNode;
+  children?: ReactNode;
 };
 
 export function PageLayout({
   navigation,
   options,
   readout,
-  collapsedStatus,
+  notice,
   className = "",
   children,
 }: Props) {
@@ -122,12 +122,17 @@ export function PageLayout({
             {options}
             {readout && <div className="sidebar-readout">{readout}</div>}
           </div>
+          {notice && (
+            <div
+              className="sidebar-notice"
+              {...(collapsed ? { inert: "" } : {})}
+            >
+              {notice}
+            </div>
+          )}
         </div>
       </aside>
-      <main className={`page-main ${className}`}>
-        {children}
-        {collapsed && collapsedStatus}
-      </main>
+      <main className={`page-main ${className}`}>{children}</main>
     </div>
   );
 }

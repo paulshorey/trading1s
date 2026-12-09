@@ -28,6 +28,15 @@ function App() {
   }, []);
   return (
     <PageLayout
+      notice={
+        error ? (
+          <p role="alert">{error}</p>
+        ) : jobs === null ? (
+          <p role="status">Loading catalog…</p>
+        ) : jobs.length === 0 ? (
+          <p role="status">No OHLCV-1s jobs found in the local archive.</p>
+        ) : null
+      }
       navigation={
         <>
           <a className="site-brand" href="/" aria-current="page">
@@ -47,13 +56,7 @@ function App() {
             </p>
           </div>
         </section>
-        {error ? (
-          <p role="alert">{error}</p>
-        ) : jobs === null ? (
-          <p>Loading catalog…</p>
-        ) : jobs.length === 0 ? (
-          <p>No OHLCV-1s jobs found in the local archive.</p>
-        ) : (
+        {jobs && jobs.length > 0 && (
           <div className="table-wrap">
             <table>
               <thead>
