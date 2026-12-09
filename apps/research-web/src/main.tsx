@@ -33,8 +33,7 @@ function App() {
         </a>
         <nav>
           <a href="/inventory/">Inventory →</a>
-          <a href="/panel/">Panel explorer →</a>
-          <a href="/signals/">Signal explorer →</a>
+          <a href="/signals/">Decision explorer →</a>
         </nav>
       </header>
       <section className="intro">

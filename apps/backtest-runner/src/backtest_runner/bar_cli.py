@@ -164,6 +164,10 @@ class BarHandler(JsonHandler):
             return jobs()
         if self.command == "GET" and path == "/api/health":
             return {"status": "ok", "schema": "ohlcv-1s"}
+        if self.command == "GET" and path.startswith("/api/seconds/"):
+            from .second_data import route
+
+            return route(path.removeprefix("/api/seconds/"), parse_qs(url.query, max_num_fields=8))
         if self.command == "GET" and path.startswith("/api/signals/"):
             return signals_route(
                 path.removeprefix("/api/signals/"), parse_qs(url.query, max_num_fields=8)
@@ -190,6 +194,15 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
     catalog = sub.add_parser("catalog", help="List bar jobs and requested UTC ranges")
     catalog.add_argument("--verify", action="store_true", help="Verify manifest SHA-256 digests")
+    seconds = sub.add_parser("seconds", help="Build the canonical one-second dataset")
+    seconds.add_argument("sources", nargs="+", type=Path)
+    seconds.add_argument("--output", type=Path, default=ROOT / "data/research/seconds")
+    seconds.add_argument("--through", type=date.fromisoformat)
+    for name in ("second-study", "second-replay"):
+        run = sub.add_parser(name, help="Use pinned decision rows and per-strategy readiness")
+        run.add_argument("spec", type=Path)
+        run.add_argument("output", type=Path)
+        run.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
     audit = sub.add_parser("audit-day", help="Check native records for one outright and UTC day")
     audit.add_argument("product")
     audit.add_argument("contract")
@@ -368,6 +381,16 @@ def main() -> None:
     serve.add_argument("--port", type=int, default=8001)
     args = parser.parse_args()
     try:
+        if args.command == "seconds":
+            from .second_archive import build
+
+            print(build(args.sources, args.output, str(args.through) if args.through else None))
+            return
+        if args.command in ("second-study", "second-replay"):
+            from .second_study import run
+
+            print(run(args.store, args.spec, args.output, replay=args.command == "second-replay"))
+            return
         if args.command == "audit-activity":
             from .activity_audit import activity_report
 

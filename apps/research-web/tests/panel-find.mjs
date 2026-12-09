@@ -35,7 +35,7 @@ try {
     (r) => r.url().includes("/api/panel/window") && r.url().includes("where="),
   );
   // Start with an outcome label chosen: shading must withhold it.
-  await page.goto(`${base}/panel/#p=ES&c=mom_60&o=fwd_60`);
+  await page.goto(`${base}/panel/?archive=1#p=ES&c=mom_60&o=fwd_60`);
   await page.getByRole("button", { name: "Find where" }).click();
   const sheet = page.getByRole("complementary", { name: "Find where" });
   await sheet.getByLabel("Input of clause 1").selectOption("mom_60");
@@ -719,7 +719,7 @@ try {
     body.condition = "mom_60 < 0";
     await route.fulfill({ response, body: JSON.stringify(body) });
   });
-  await longPage.goto(`${base}/panel/#p=ES&c=&w=mom_60+%3C+0`);
+  await longPage.goto(`${base}/panel/?archive=1#p=ES&c=&w=mom_60+%3C+0`);
   await longPage.getByText(/Shaded where mom_60 < 0 held/).waitFor();
   await longPage.getByLabel("Bucket resolution").selectOption("86400");
   await longPage.keyboard.press("a");

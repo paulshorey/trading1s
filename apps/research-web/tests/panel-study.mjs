@@ -37,7 +37,7 @@ try {
     (r) => r.url().includes("/api/panel/studies") && r.status() === 200,
   );
   await page.goto(
-    `${base}/panel/#p=GC&c=mom_60&w=mom_60+%3C+0&br=${bracketId}&vl=${volId}`,
+    `${base}/panel/?archive=1#p=GC&c=mom_60&w=mom_60+%3C+0&br=${bracketId}&vl=${volId}`,
   );
   await Promise.all([shadedOpen, studiesOpen]);
   await page.getByText("study traces hidden while shading").waitFor({
@@ -441,7 +441,7 @@ try {
       .fulfill({ response, body: JSON.stringify({ ...body, studies }) })
       .catch(() => {});
   });
-  await page.goto(`${base}/panel/#p=GC&c=mom_60&br=${bracketId}`);
+  await page.goto(`${base}/panel/?archive=1#p=GC&c=mom_60&br=${bracketId}`);
   await page.getByRole("button", { name: /Study/ }).click();
   const spreadSheet = page.getByRole("complementary", {
     name: "Rules and models",
@@ -538,7 +538,7 @@ try {
       r.url().includes(`digest=${digestV1}`) &&
       r.status() === 200,
   );
-  await page.goto(`${base}/panel/#p=GC&c=mom_60&br=${bracketId}`);
+  await page.goto(`${base}/panel/?archive=1#p=GC&c=mom_60&br=${bracketId}`);
   await v1Trace;
   // Reset view to All (midpoint ~50%).
   const allBtn = page.getByRole("button", { name: "All", exact: true });
@@ -615,7 +615,7 @@ try {
       r.url().includes(`run=${volId}`) &&
       r.status() === 200,
   );
-  await page.goto(`${base}/panel/#p=GC&br=${bracketId}&vl=${volId}`);
+  await page.goto(`${base}/panel/?archive=1#p=GC&br=${bracketId}&vl=${volId}`);
   await Promise.all([directBrTrace, directVlTrace]);
   const finalHash = await page.evaluate(() => location.hash);
   if (!finalHash.includes(`br=${bracketId}`) || !finalHash.includes(`vl=${volId}`)) {

@@ -23,7 +23,7 @@ OPERATORS = {
     "=": np.equal,
 }
 MAX_CLAUSES = 8
-_CLAUSE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*(>=|<=|!=|>|<|=)\s*(\S+)\s*$")
+_CLAUSE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_.]*)\s*(>=|<=|!=|>|<|=)\s*(\S+)\s*$")
 
 
 def parse(text):

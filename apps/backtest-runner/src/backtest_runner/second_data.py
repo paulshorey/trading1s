@@ -1,0 +1,231 @@
+"""One pinned decision reader shared by charts, research samples and strategy replay."""
+
+import json
+import re
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+from strategy_core import calendar_features
+from strategy_core import reference_calendar as rc
+from strategy_core.market import PX, SECOND
+
+from .decision_view import session_clock
+from .feature_archive import fingerprint
+from .second_archive import FORMAT, STORE, calendar_intervals
+from .session_pilot import digest
+
+LEVELS = (1, 5, 15, 30, 60, 300, 900, 3600, 14400, 86400)
+
+
+def revisions(root):
+    return {p.parent.name: p.read_text() for p in sorted(root.glob("*/current"))}
+
+
+@lru_cache(maxsize=64)
+def manifest(root, product, revision):
+    if not re.fullmatch(r"[A-Z0-9]{1,8}", product) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+        raise ValueError("Invalid product or revision")
+    data = json.loads((root / product / (revision + ".json")).read_text())
+    if data["format"] != FORMAT or data["product"] != product or fingerprint(data) != revision:
+        raise ValueError("Invalid decision dataset")
+    return data
+
+
+@lru_cache(maxsize=1024)
+def _verified(path, identity, expected):
+    if digest(path) != expected:
+        raise ValueError("Modified decision rows")
+
+
+def columns(root, product, meta, names):
+    path = root / product / meta["id"] / "rows.npz"
+    stat = path.stat()
+    _verified(
+        path, (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size), meta["rows_sha"]
+    )
+    with np.load(path, allow_pickle=False) as saved:
+        return {k: saved[k] for k in names}
+
+
+@dataclass
+class DecisionRows:
+    ends: np.ndarray
+    raw: np.ndarray
+    values: dict
+    meta: dict
+    eligible: np.ndarray
+
+    def ready(self, required):
+        mask = self.eligible.copy()
+        for name in required:
+            mask &= np.isfinite(self.values[name])
+        return mask
+
+
+class Dataset:
+    def __init__(self, root, product, pins):
+        self.root = Path(root)
+        self.product = product
+        self.pins = dict(pins)
+        self.spec = manifest(self.root, product, self.pins[product])
+
+    def day(self, day, required):
+        unknown = set(required) - self.spec["features"].keys()
+        if unknown:
+            raise ValueError(f"Unknown inputs: {sorted(unknown)}")
+        meta = self.spec["days"][day]
+        segments = meta["segments"]
+        ends = session_clock(
+            dict(intervals=segments, scheduled_seconds=sum((b - a) // SECOND for a, b in segments))
+        )
+        names = set(required)
+        peers = [k for k in names if k.startswith("peer_")]
+        clocks = [
+            k
+            for k in names
+            if "." in k or k in ("open_since", "open_until", "close_since", "close_until")
+        ]
+        native = names.difference(peers, clocks)
+        if meta["symbol"]:
+            values = columns(self.root, self.product, meta, ["raw", *native])
+            raw = values.pop("raw")
+        else:
+            values = {k: np.full(len(ends), np.nan) for k in native}
+            raw = np.zeros((len(ends), 6), np.int64)
+            raw[:, 5] = 1
+        if clocks:
+            if self.spec["edition"] != calendar_edition():
+                raise ValueError("Rebuild to use the current reference calendar")
+            events = {k.split(".")[0] for k in clocks if "." in k}
+            bounds = {}
+            tables = {"segments": calendar_intervals(self.product)}
+            for event in events:
+                bounds[event], tables[event] = calendar_features.event_table(event)
+            result = calendar_features.evaluate(ends, tables, bounds, events)
+            values.update({k: result[k] for k in clocks})
+        for name in peers:
+            _, peer, key = name.split("_", 2)
+            aligned = np.full(len(ends), np.nan)
+            if peer in self.pins:
+                other = Dataset(self.root, peer, self.pins)
+                for other_day, session in other.spec["days"].items():
+                    intervals = session["segments"]
+                    if (
+                        intervals[0][0] >= ends[-1]
+                        or intervals[-1][1] < ends[0]
+                        or session["status"] != "active"
+                    ):
+                        continue
+                    record = other.day(other_day, [key])
+                    use = record.ready([key])
+                    at = record.ends[use]
+                    indices = ends.searchsorted(at)
+                    hit = (indices < len(ends)) & (at == ends[indices.clip(max=len(ends) - 1)])
+                    aligned[indices[hit]] = record.values[key][use][hit]
+            values[name] = aligned
+        return DecisionRows(
+            ends, raw, values, meta, (raw[:, 5] == 0) & (meta["status"] == "active")
+        )
+
+    def window(self, start, end, step, required, candle="display"):
+        if candle not in ("display", "1m", "1h"):
+            raise ValueError("Choose display, 1m, or 1h candles")
+        if step not in LEVELS or end <= start or len(required) > 24:
+            raise ValueError("Invalid chart range, resolution, or input count")
+        blocks = []
+        count = 0
+        for day, meta in self.spec["days"].items():
+            if meta["segments"][0][0] >= end * SECOND or meta["segments"][-1][1] <= start * SECOND:
+                continue
+            record = self.day(day, required)
+            rolling = None
+            if candle != "display" and meta["symbol"]:
+                key = "candle_" + candle
+                rolling = columns(self.root, self.product, meta, [key])[key]
+            for lo, hi in meta["segments"]:
+                # Each display bucket ends at a known decision. Split at every segment and roll.
+                first = lo // SECOND
+                last = hi // SECOND
+                earliest = max(1, (start - first) // step + 1)
+                edges = np.arange(first + earliest * step, min(end, last) + 1, step, dtype=np.int64)
+                if start < last <= end and (not len(edges) or edges[-1] != last):
+                    edges = np.r_[edges, last]
+                if not len(edges):
+                    continue
+                count += len(edges)
+                if count > 6000:
+                    raise ValueError("Zoom in or choose a coarser resolution")
+                at = record.ends.searchsorted(edges * SECOND)
+                starts = first + ((edges - first - 1) // step) * step
+                begin = record.ends.searchsorted(starts * SECOND, side="right")
+                raw = record.raw
+                bars = []
+                for a, b in zip(begin, at, strict=True):
+                    if rolling is not None:
+                        bar = rolling[b]
+                        bars.append((bar[:4] / PX).tolist() if bar[5] == 0 else [None] * 4)
+                        continue
+                    part = raw[a : b + 1]
+                    printed = part[(part[:, 4] > 0) & (part[:, 5] == 0)]
+                    bars.append(
+                        [
+                            float(printed[0, 0] / PX),
+                            float(printed[:, 1].max() / PX),
+                            float(printed[:, 2].min() / PX),
+                            float(printed[-1, 3] / PX),
+                        ]
+                        if len(printed)
+                        else [None] * 4
+                    )
+                blocks.append(
+                    dict(
+                        day=day,
+                        symbol=meta["symbol"],
+                        status=meta["status"],
+                        previous=meta["previous"],
+                        start=starts.tolist(),
+                        t=edges.tolist(),
+                        ohlc=bars,
+                        eligible=record.ready(required)[at].tolist(),
+                        coverage=(record.raw[at, 5] == 0).tolist(),
+                        columns={
+                            k: [float(x) if np.isfinite(x) else None for x in v[at]]
+                            for k, v in record.values.items()
+                        },
+                    )
+                )
+        return dict(blocks=blocks, pins=self.pins)
+
+
+@lru_cache(maxsize=1)
+def calendar_edition():
+    return rc.edition()
+
+
+def route(action, query, root=STORE):
+    pins = json.loads(query["pins"][0]) if "pins" in query else revisions(root)
+    if action == "catalog":
+        return dict(pins=pins, products=sorted(pins))
+    product = query["product"][0]
+    dataset = Dataset(root, product, pins)
+    if action == "timeline":
+        return dict(
+            pins=pins,
+            features=dataset.spec["features"],
+            sessions=[
+                {k: meta[k] for k in ("day", "symbol", "previous", "status", "pending")}
+                | {"segments": [[a // SECOND, b // SECOND] for a, b in meta["segments"]]}
+                for meta in dataset.spec["days"].values()
+            ],
+        )
+    if action == "window":
+        return dataset.window(
+            int(query["start"][0]),
+            int(query["end"][0]),
+            int(query["step"][0]),
+            list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(",")))),
+            query.get("candle", ["display"])[0],
+        )
+    raise FileNotFoundError("Unknown decision route")
