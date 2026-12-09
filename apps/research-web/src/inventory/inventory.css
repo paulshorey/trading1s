@@ -23,40 +23,7 @@ a {
 .page {
   max-width: 1500px;
   margin: auto;
-  padding: 0 24px 80px;
-}
-header {
-  position: sticky;
-  top: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--border);
-  background: #10161b;
-}
-.brand {
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-decoration: none;
-}
-.brand span {
-  color: #00a888;
-}
-nav {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  color: var(--muted);
-}
-nav a {
-  text-decoration: none;
-}
-nav a:hover,
-nav a.go {
-  color: #dfe7ea;
+  padding: 1.8rem 24px 80px;
 }
 section {
   scroll-margin-top: 60px;

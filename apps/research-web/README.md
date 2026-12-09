@@ -2,11 +2,13 @@
 
 `/signals/` and `/panel/` open the same one-second chart. `/inventory/` opens the feature and warm-up view in the same client, with links to the chart. The [one-second guide](../../docs/project/one-second-decisions.md#build-and-inspect) covers both views and their API. To open the historical screens below, add `?archive=1`.
 
+The left sidebar holds navigation and product selection. In the one-second chart it also holds the input filter, checkboxes and cursor readout. Collapse the sidebar to widen the chart or use the top-right menu to navigate and change products.
+
 Run `pnpm dev` or `npm run dev` at the workspace root to start this app and its API. `pnpm start` serves a production build. The catalog page at `/` lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
 
 ## Historical signal explorer
 
-Open the [archived signal explorer](http://localhost:4400/signals/?archive=1). This route renders the archived delivery-feature view. The chart fills the window. Controls, layer switches, the trade ledger, session details and help open as panels over it, and the address keeps the product, contract, range and selected run.
+Open the [archived signal explorer](http://localhost:4400/signals/?archive=1). This route renders the archived delivery-feature view. The chart fills the main area. Controls, layer switches, the trade ledger, session details and help open as panels over it, and the address keeps the product, contract, range and selected run.
 
 **Moving around.** Drag to pan, scroll to zoom at the cursor and hold Shift while dragging to zoom to a range. The range buttons, the trade-date field and the keyboard (listed under **?**) jump between sessions and trades. The time axis counts scheduled trading seconds, so closures take no room and one view can span any number of trade dates, including the whole published history. `Front` follows each session's selected front contract and marks every roll. Prices are each contract's own, with no back-adjustment. A named outright shows that delivery alone. A session without a selected front offers its outrights.
 

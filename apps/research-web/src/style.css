@@ -47,13 +47,6 @@ summary:focus-visible {
   padding: 0 40px;
   margin: auto;
 }
-header {
-  height: 86px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid #2b352e;
-}
 .brand {
   display: flex;
   gap: 14px;
@@ -497,9 +490,6 @@ footer a {
   .shell {
     padding: 0 16px;
   }
-  header {
-    height: 70px;
-  }
   .brand {
     font-size: 12px;
   }
@@ -629,8 +619,4 @@ table.clickable tbody tr.active {
 
 .table-wrap {
   overflow-x: auto;
-}
-header nav {
-  display: flex;
-  gap: 22px;
 }

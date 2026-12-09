@@ -1,3 +1,4 @@
+import { PageLayout } from "@/PageLayout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -688,7 +689,8 @@ function Workspace({
   }, [activeVol]);
   // Like outcome labels, study traces carry realized outcomes and are suspended while a
   // Find condition is shaded so conditional outcomes are read only through What followed.
-  const studiesHidden = where !== "" && (activeBracket !== "" || activeVol !== "");
+  const studiesHidden =
+    where !== "" && (activeBracket !== "" || activeVol !== "");
 
   useEffect(() => {
     setBracketTrace(null);
@@ -719,7 +721,10 @@ function Workspace({
           stale.current = true;
           return;
         }
-        if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
+        if (
+          next.digest_changed ||
+          next.summary_sha256 !== activeBracketDigest
+        ) {
           if (bracketRetries.current < 2) {
             bracketRetries.current++;
             setStudyRefresh((n) => n + 1);
@@ -788,7 +793,10 @@ function Workspace({
           stale.current = true;
           return;
         }
-        if (next.digest_changed || next.summary_sha256 !== activeBracketDigest) {
+        if (
+          next.digest_changed ||
+          next.summary_sha256 !== activeBracketDigest
+        ) {
           if (bracketRetries.current < 2) {
             bracketRetries.current++;
             setStudyRefresh((n) => n + 1);
@@ -1164,8 +1172,70 @@ function Workspace({
   const usedStep = data?.step ?? plan?.step;
   const missing = settings.columns.filter((name) => !known.columns.has(name));
 
+  const navigation = (
+    <>
+      <a className="site-brand" href="/" title="Data catalog">
+        Trading1s
+      </a>
+      <select
+        aria-label="Product"
+        value={product}
+        onChange={(e) => onProduct(e.target.value)}
+      >
+        {products.map((p) => (
+          <option key={p}>{p}</option>
+        ))}
+      </select>
+      <a href="/inventory/?archive=1">Inventory</a>
+      <a href="/signals/?archive=1">Signals</a>
+    </>
+  );
+  const readout = (
+    <div className="archive-status" role="status">
+      {loading && <span className="busy">Loading…</span>}
+      {error && <span className="error">{error}</span>}
+      <span>Research panel · one minute · no fills</span>
+      {usedStep && <span>{levelName(usedStep)} buckets</span>}
+      {data && <span>{data.t.length.toLocaleString()} loaded</span>}
+      {missing.length > 0 && (
+        <span title={missing.join(", ")}>
+          {missing.length} chosen input{missing.length > 1 ? "s" : ""} not in
+          the {product} panel
+        </span>
+      )}
+      {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
+      {labelsHidden && (
+        <span title="Outcomes where the condition held are read from What followed, which logs the look">
+          outcomes hidden while shading
+        </span>
+      )}
+      {studiesHidden && (
+        <span title="Outcomes where the condition held are read from What followed, which logs the look">
+          study traces hidden while shading
+        </span>
+      )}
+      {absent.length > 0 && (
+        <span className="error">
+          The condition names {absent.join(", ")}, not in the {product} panel
+        </span>
+      )}
+      {found && <span>{found}</span>}
+      {otherEdition && (
+        <span title="Rebuild the panel to draw the current calendar">
+          Events hidden: the calendar edition differs from the panel's
+        </span>
+      )}
+      {built.notes.map((note) => (
+        <span key={note}>{note}</span>
+      ))}
+    </div>
+  );
   return (
-    <div className="workspace panel-view">
+    <PageLayout
+      className="workspace panel-view"
+      navigation={navigation}
+      readout={readout}
+    >
       <TimeChart
         ref={chart}
         axis={axis}
@@ -1189,18 +1259,6 @@ function Workspace({
       />
 
       <div className="toolbar" role="toolbar" aria-label="Chart controls">
-        <a className="brand" href="/" title="Data catalog">
-          T<span>1S</span>
-        </a>
-        <select
-          aria-label="Product"
-          value={product}
-          onChange={(e) => onProduct(e.target.value)}
-        >
-          {products.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
         <span className="group">
           <button
             className="icon"
@@ -1318,52 +1376,7 @@ function Workspace({
             Inputs · {columns.length}
             {labels.length > 0 && ` · outcomes ${labels.length}`}
           </button>
-          <a className="link" href="/inventory/?archive=1">
-            Inventory
-          </a>
-          <a className="link" href="/signals/?archive=1">
-            Signals
-          </a>
         </span>
-      </div>
-
-      <div className="status" role="status">
-        {loading && <span className="busy">Loading…</span>}
-        {error && <span className="error">{error}</span>}
-        <span>Research panel · one minute · no fills</span>
-        {usedStep && <span>{levelName(usedStep)} buckets</span>}
-        {data && <span>{data.t.length.toLocaleString()} loaded</span>}
-        {missing.length > 0 && (
-          <span title={missing.join(", ")}>
-            {missing.length} chosen input{missing.length > 1 ? "s" : ""} not in
-            the {product} panel
-          </span>
-        )}
-        {labels.length > 0 && <span className="hindsight">outcomes shown</span>}
-        {labelsHidden && (
-          <span title="Outcomes where the condition held are read from What followed, which logs the look">
-            outcomes hidden while shading
-          </span>
-        )}
-        {studiesHidden && (
-          <span title="Outcomes where the condition held are read from What followed, which logs the look">
-            study traces hidden while shading
-          </span>
-        )}
-        {absent.length > 0 && (
-          <span className="error">
-            The condition names {absent.join(", ")}, not in the {product} panel
-          </span>
-        )}
-        {found && <span>{found}</span>}
-        {otherEdition && (
-          <span title="Rebuild the panel to draw the current calendar">
-            Events hidden: the calendar edition differs from the panel's
-          </span>
-        )}
-        {built.notes.map((note) => (
-          <span key={note}>{note}</span>
-        ))}
       </div>
 
       {picker && (
@@ -1402,7 +1415,7 @@ function Workspace({
           onClose={() => setStudyOpen(false)}
         />
       )}
-    </div>
+    </PageLayout>
   );
 }
 
@@ -1488,16 +1501,27 @@ function PanelExplorer() {
       />
     );
   return (
-    <div className="message" role={error ? "alert" : "status"}>
-      {error ||
-        (catalog && !product
-          ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
-          : "Loading the research panel…")}
-      {error && catalog && product && (
-        <button onClick={() => reload()}>Try again</button>
-      )}
-      <a href="/">Data catalog</a>
-    </div>
+    <PageLayout
+      navigation={
+        <>
+          <a className="site-brand" href="/">
+            Trading1s
+          </a>
+          <a href="/inventory/?archive=1">Inventory</a>
+          <a href="/signals/?archive=1">Signals</a>
+        </>
+      }
+    >
+      <div className="message" role={error ? "alert" : "status"}>
+        {error ||
+          (catalog && !product
+            ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
+            : "Loading the research panel…")}
+        {error && catalog && product && (
+          <button onClick={() => reload()}>Try again</button>
+        )}
+      </div>
+    </PageLayout>
   );
 }
 

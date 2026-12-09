@@ -1,3 +1,4 @@
+import { PageLayout } from "@/PageLayout";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "@/api";
@@ -301,12 +302,13 @@ function App() {
     );
   }, []);
   return (
-    <div className="page">
-      <header>
-        <a className="brand" href="/">
-          T<span>1S</span> Inventory
-        </a>
-        <nav>
+    <PageLayout
+      className="page"
+      navigation={
+        <>
+          <a className="site-brand" href="/">
+            T<span>1S</span> Inventory
+          </a>
           <a href="#inputs">Panel inputs</a>
           <a href="#rules">Rules</a>
           <a href="#models">Models</a>
@@ -318,8 +320,9 @@ function App() {
           <a className="go" href="/signals/?archive=1">
             Signal explorer →
           </a>
-        </nav>
-      </header>
+        </>
+      }
+    >
       {error ? (
         <p role="alert">{error}</p>
       ) : !data ? (
@@ -487,9 +490,9 @@ function App() {
               Computed every second on each delivery, for the timeframes{" "}
               {data.frames.join(", ")}. Published for GC 2021 and a few fixture
               dates, and drawn in the{" "}
-              <a href="/signals/?archive=1">signal explorer</a>.
-              They have been tested only as the fixed rules above. No model has
-              been fitted on them.
+              <a href="/signals/?archive=1">signal explorer</a>. They have been
+              tested only as the fixed rules above. No model has been fitted on
+              them.
             </p>
             <div className="wrap">
               <table>
@@ -541,7 +544,7 @@ function App() {
           </section>
         </>
       )}
-    </div>
+    </PageLayout>
   );
 }
 

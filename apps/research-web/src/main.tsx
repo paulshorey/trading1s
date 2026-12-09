@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "@/api";
+import { PageLayout } from "@/PageLayout";
 import "@/style.css";
 
 type BarJob = {
@@ -26,16 +27,18 @@ function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
   return (
-    <div className="shell">
-      <header>
-        <a className="brand" href="/">
-          TRADING1S
-        </a>
-        <nav>
-          <a href="/inventory/">Inventory →</a>
-          <a href="/signals/">Decision explorer →</a>
-        </nav>
-      </header>
+    <PageLayout
+      className="shell"
+      navigation={
+        <>
+          <a className="site-brand" href="/" aria-current="page">
+            Trading1s
+          </a>
+          <a href="/inventory/">Inventory</a>
+          <a href="/signals/">Decision explorer</a>
+        </>
+      }
+    >
       <section className="intro">
         <div>
           <h1>Futures data catalog</h1>
@@ -86,7 +89,7 @@ function App() {
           </table>
         </div>
       )}
-    </div>
+    </PageLayout>
   );
 }
 
