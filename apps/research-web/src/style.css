@@ -45,14 +45,7 @@ summary:focus-visible {
 .shell {
   max-width: 1660px;
   padding: 0 40px;
-  margin: auto;
-}
-header {
-  height: 86px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid #2b352e;
+  margin-inline: auto;
 }
 .brand {
   display: flex;
@@ -131,18 +124,6 @@ h1 > span {
   border: 1px solid #3a4938;
   padding: 9px 12px;
   border-radius: 3px;
-}
-main {
-  display: grid;
-  grid-template-columns: 305px minmax(0, 1fr);
-  gap: 24px;
-}
-aside {
-  border: 1px solid #2b3b30;
-  background: #151e18;
-  border-radius: 6px;
-  align-self: start;
-  padding: 20px;
 }
 fieldset {
   padding: 0;
@@ -463,9 +444,6 @@ footer a {
   text-decoration: none;
 }
 @media (min-width: 1400px) {
-  main {
-    grid-template-columns: 320px minmax(0, 1fr);
-  }
   .metric strong {
     font-size: 26px;
   }
@@ -497,9 +475,6 @@ footer a {
   .shell {
     padding: 0 16px;
   }
-  header {
-    height: 70px;
-  }
   .brand {
     font-size: 12px;
   }
@@ -518,9 +493,6 @@ footer a {
   .muted {
     font-size: 12px;
     line-height: 1.6;
-  }
-  main {
-    grid-template-columns: 1fr;
   }
   .metrics {
     grid-template-columns: 1fr 1fr;
@@ -629,8 +601,4 @@ table.clickable tbody tr.active {
 
 .table-wrap {
   overflow-x: auto;
-}
-header nav {
-  display: flex;
-  gap: 22px;
 }

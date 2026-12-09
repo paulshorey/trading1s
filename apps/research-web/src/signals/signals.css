@@ -51,10 +51,10 @@ dd {
   margin: 0;
 }
 
-/* The chart fills the window. Everything else floats above it. */
+/* Controls and tools float over the chart inside the main area. */
 .workspace {
-  position: fixed;
-  inset: 0;
+  position: relative;
+  overflow: hidden;
   background: var(--surface);
 }
 .toolbar {
@@ -76,24 +76,6 @@ dd {
 }
 .toolbar .spacer {
   flex: 1;
-}
-.toolbar a.link {
-  padding: 0 8px;
-  color: var(--muted);
-  text-decoration: none;
-  line-height: 26px;
-}
-.toolbar a.link:hover {
-  color: inherit;
-}
-.brand {
-  font-weight: 700;
-  letter-spacing: 1px;
-  text-decoration: none;
-  padding: 0 4px;
-}
-.brand span {
-  color: var(--up);
 }
 .group {
   display: inline-flex;
@@ -122,10 +104,9 @@ input[type="date"] {
 button:hover:enabled {
   background: #26323b;
 }
-button[aria-pressed="true"],
-button[aria-checked="true"] {
+.workspace button:is([aria-pressed="true"], [aria-checked="true"]) {
   background: #1d3a5c;
-  border-color: #2b5f99;
+  border: 1px solid #2b5f99;
 }
 button:disabled {
   opacity: 0.4;
@@ -146,28 +127,32 @@ button.icon {
   color: inherit;
 }
 
-.status {
-  position: absolute;
-  right: 72px;
-  bottom: 30px;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 5px;
-  background: var(--glass);
+.archive-status {
+  display: grid;
+  gap: 0.35rem;
   color: var(--muted);
   font: 11px var(--mono);
+}
+
+.archive-status-fallback {
+  position: absolute;
+  top: 3.8rem;
+  left: 0.5rem;
+  max-width: min(28rem, calc(100% - 1rem));
+  padding: 0.3rem 0.5rem;
+  border-radius: 0.35rem;
+  background: var(--glass);
   pointer-events: none;
 }
-.status button {
-  pointer-events: auto;
+
+.archive-status button {
+  justify-self: start;
   height: 18px;
   padding: 0 6px;
   font: inherit;
   color: #fbb315;
 }
-.status .busy {
+.archive-status .busy {
   color: #dfe7ea;
 }
 .error {
@@ -588,9 +573,6 @@ input[type="radio"] {
 }
 
 @media (max-width: 760px) {
-  .toolbar {
-    right: 6px;
-  }
   .panel,
   .panel.wide,
   .inspector {
@@ -600,8 +582,5 @@ input[type="radio"] {
     bottom: 30px;
     width: auto;
     max-height: 58vh;
-  }
-  .status {
-    display: none;
   }
 }

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -9,6 +10,7 @@ import {
   type View,
 } from "@lib/research-charts";
 import { api } from "@/api";
+import { PageLayout } from "@/PageLayout";
 import { timeFormatter } from "@/signals/format";
 import "@/seconds/seconds.css";
 
@@ -173,10 +175,12 @@ function Workspace({
   timeline,
   product,
   inventory,
+  navigation,
 }: {
   timeline: Timeline;
   product: string;
   inventory: boolean;
+  navigation: ReactNode;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
@@ -216,7 +220,6 @@ function Workspace({
     ),
   ]);
   const [filter, setFilter] = useState("");
-  const [picker, setPicker] = useState(false);
   const [readinessDay, setReadinessDay] = useState(() => {
     const center = axis.toT((initial.u0 + initial.u1) / 2);
     return (
@@ -315,73 +318,136 @@ function Workspace({
   }
   if (inventory)
     return (
-      <main className="catalog">
-        <h1>Training inputs</h1>
-        <label>
-          History at session open{" "}
-          <select value={readinessDay} onChange={(e) => move(e.target.value)}>
-            {sessions.map((s) => (
-              <option key={s.day} value={s.day}>
-                {s.day} · {s.symbol ?? "No selected delivery"}
-              </option>
-            ))}
-          </select>
-        </label>
-        {priorSessions?.error && <p role="alert">{priorSessions.error}</p>}
-        <input
-          aria-label="Filter inventory"
-          placeholder="Find an input"
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-        />
-        <table>
-          <thead>
-            <tr>
-              <th>Input</th>
-              <th>Definition</th>
-              <th>Ready when</th>
-              <th>Unit</th>
-            </tr>
-          </thead>
-          <tbody>
-            {items.map(([name, f]) => (
-              <tr key={name}>
-                <td>
-                  <a
-                    href={
-                      "/signals/#" +
-                      new URLSearchParams({
-                        p: product,
-                        c: name,
-                        pins: JSON.stringify(timeline.pins),
-                        a: String(start),
-                        b: String(end),
-                      })
-                    }
-                  >
-                    {name}
-                  </a>
-                </td>
-                <td>{f.description}</td>
-                <td>
-                  {f.readiness}
-                  {warmupDetail(priorSessions?.data?.[name])}
-                  {priorSessions?.data?.[name]?.history_from && (
-                    <div>
-                      For a fresh build, include history from{" "}
-                      {priorSessions.data[name].history_from}.
-                    </div>
-                  )}
-                </td>
-                <td>{f.unit}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </main>
+      <PageLayout navigation={navigation} className="inventory-main">
+        <div className="catalog">
+          <h1>Training inputs</h1>
+          <label>
+            History at session open{" "}
+            <select value={readinessDay} onChange={(e) => move(e.target.value)}>
+              {sessions.map((s) => (
+                <option key={s.day} value={s.day}>
+                  {s.day} · {s.symbol ?? "No selected delivery"}
+                </option>
+              ))}
+            </select>
+          </label>
+          {priorSessions?.error && <p role="alert">{priorSessions.error}</p>}
+          <input
+            aria-label="Filter inventory"
+            placeholder="Find an input"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
+          <div className="catalog-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Input</th>
+                  <th>Definition</th>
+                  <th>Ready when</th>
+                  <th>Unit</th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map(([name, f]) => (
+                  <tr key={name}>
+                    <td>
+                      <a
+                        href={
+                          "/signals/#" +
+                          new URLSearchParams({
+                            p: product,
+                            c: name,
+                            pins: JSON.stringify(timeline.pins),
+                            a: String(start),
+                            b: String(end),
+                          })
+                        }
+                      >
+                        {name}
+                      </a>
+                    </td>
+                    <td>{f.description}</td>
+                    <td>
+                      {f.readiness}
+                      {warmupDetail(priorSessions?.data?.[name])}
+                      {priorSessions?.data?.[name]?.history_from && (
+                        <div>
+                          For a fresh build, include history from{" "}
+                          {priorSessions.data[name].history_from}.
+                        </div>
+                      )}
+                    </td>
+                    <td>{f.unit}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </PageLayout>
     );
+  const inputOptions = (
+    <div className="input-picker" role="group" aria-label="Chart inputs">
+      <label htmlFor="filter-chart-inputs">Inputs ({selected.length})</label>
+      <input
+        id="filter-chart-inputs"
+        type="search"
+        aria-label="Filter inputs"
+        placeholder="Find an input"
+        value={filter}
+        onChange={(e) => setFilter(e.target.value)}
+      />
+      <div className="input-checks">
+        {[...items]
+          .sort(
+            ([a], [b]) =>
+              Number(selected.includes(b)) - Number(selected.includes(a)),
+          )
+          .map(([key, feature]) => (
+            <label key={key} title={feature.description}>
+              <input
+                type="checkbox"
+                checked={selected.includes(key)}
+                disabled={!selected.includes(key) && selected.length >= 24}
+                onChange={() => toggle(key)}
+              />
+              <span>{key}</span>
+            </label>
+          ))}
+      </div>
+    </div>
+  );
+  const readout = (
+    <div className="decision-readout">
+      {point ? (
+        <>
+          <strong>
+            {format(point.b.t[point.i], "full")} ·{" "}
+            {point.b.symbol ?? "No contract"}
+          </strong>
+          <span>{decisionStatus(point.b, point.i)}</span>
+          {selected.map((k) => (
+            <span key={k}>
+              {k}{" "}
+              {point.b.columns[k][point.i]?.toFixed(4) ??
+                "— " + inputRequirement(k, timeline)}
+              {warmupDetail(point.b.session_warmup?.[k])}
+            </span>
+          ))}
+        </>
+      ) : (
+        "Hover over a candle to inspect its delivery, eligibility and input values."
+      )}
+    </div>
+  );
   return (
-    <main className="explorer">
+    <PageLayout
+      navigation={navigation}
+      className="explorer"
+      options={inputOptions}
+      readout={readout}
+    >
       {blocks.some(
         (b) => b.status === "post_roll" || b.status === "pre_roll",
       ) && (
@@ -437,9 +503,6 @@ function Workspace({
             ))}
           </select>
         </label>
-        <button onClick={() => setPicker(!picker)}>
-          Inputs ({selected.length})
-        </button>
         <label>
           Rolls{" "}
           <select value="" onChange={(e) => move(e.target.value)}>
@@ -465,28 +528,6 @@ function Workspace({
           {result?.error ?? (!result ? "Loading…" : step + "s buckets · UTC")}
         </small>
       </section>
-      {picker && (
-        <aside className="picker">
-          <input
-            autoFocus
-            aria-label="Filter inputs"
-            placeholder="Find an input"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          {items.map(([k, f]) => (
-            <label key={k} title={f.description}>
-              <input
-                type="checkbox"
-                checked={selected.includes(k)}
-                disabled={!selected.includes(k) && selected.length >= 24}
-                onChange={() => toggle(k)}
-              />
-              {k}
-            </label>
-          ))}
-        </aside>
-      )}
       <div className="plot">
         <TimeChart
           ref={chart}
@@ -501,28 +542,7 @@ function Workspace({
           label="One-second decision chart"
         />
       </div>
-      <footer>
-        {point ? (
-          <>
-            <strong>
-              {format(point.b.t[point.i], "full")} ·{" "}
-              {point.b.symbol ?? "No contract"}
-            </strong>
-            <span>{decisionStatus(point.b, point.i)}</span>
-            {selected.map((k) => (
-              <span key={k}>
-                {k}{" "}
-                {point.b.columns[k][point.i]?.toFixed(4) ??
-                  "— " + inputRequirement(k, timeline)}
-                {warmupDetail(point.b.session_warmup?.[k])}
-              </span>
-            ))}
-          </>
-        ) : (
-          "Hover over a candle to inspect its delivery, eligibility and input values."
-        )}
-      </footer>
-    </main>
+    </PageLayout>
   );
 }
 function App() {
@@ -546,55 +566,56 @@ function App() {
       : null,
   );
   const inventory = location.pathname.startsWith("/inventory");
-  return (
+  const navigation = (
     <>
-      <header>
-        <a className="brand" href="/">
-          Trading1s
-        </a>
-        <nav>
-          <a
-            href={"/signals/" + location.hash}
-            onClick={(e) => (e.currentTarget.hash = location.hash)}
-            aria-current={!inventory ? "page" : undefined}
-          >
-            Explorer
-          </a>
-          <a
-            href={"/inventory/" + location.hash}
-            onClick={(e) => (e.currentTarget.hash = location.hash)}
-            aria-current={inventory ? "page" : undefined}
-          >
-            Inventory
-          </a>
-        </nav>
-        <select
-          aria-label="Product"
-          value={product ?? ""}
-          onChange={(e) => choose(e.target.value)}
-        >
-          {products.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
-      </header>
-      {data?.data ? (
-        <Workspace
-          key={product}
-          timeline={data.data}
-          product={product}
-          inventory={inventory}
-        />
-      ) : (
-        <p role="status">
-          {catalog?.error ??
-            data?.error ??
-            (catalog?.data && !products.length
-              ? "No published one-second datasets. Build one with research seconds."
-              : "Loading decision data…")}
-        </p>
-      )}
+      <a className="site-brand" href="/">
+        Trading1s
+      </a>
+      <a
+        href={"/signals/" + location.hash}
+        onClick={(e) => (e.currentTarget.hash = location.hash)}
+        aria-current={!inventory ? "page" : undefined}
+      >
+        Explorer
+      </a>
+      <a
+        href={"/inventory/" + location.hash}
+        onClick={(e) => (e.currentTarget.hash = location.hash)}
+        aria-current={inventory ? "page" : undefined}
+      >
+        Inventory
+      </a>
+      <select
+        aria-label="Product"
+        value={product ?? ""}
+        onChange={(e) => choose(e.target.value)}
+      >
+        {products.map((p) => (
+          <option key={p}>{p}</option>
+        ))}
+      </select>
     </>
+  );
+  if (data?.data)
+    return (
+      <Workspace
+        key={product}
+        timeline={data.data}
+        product={product}
+        inventory={inventory}
+        navigation={navigation}
+      />
+    );
+  return (
+    <PageLayout navigation={navigation}>
+      <p className="workspace-message" role="status">
+        {catalog?.error ??
+          data?.error ??
+          (catalog?.data && !products.length
+            ? "No published one-second datasets. Build one with research seconds."
+            : "Loading decision data…")}
+      </p>
+    </PageLayout>
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);

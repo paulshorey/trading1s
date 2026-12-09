@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { api } from "@/api";
+import { PageLayout } from "@/PageLayout";
 import "@/style.css";
 
 type BarJob = {
@@ -26,67 +27,70 @@ function App() {
       .catch((e: Error) => setError(e.message));
   }, []);
   return (
-    <div className="shell">
-      <header>
-        <a className="brand" href="/">
-          TRADING1S
-        </a>
-        <nav>
-          <a href="/inventory/">Inventory →</a>
-          <a href="/signals/">Decision explorer →</a>
-        </nav>
-      </header>
-      <section className="intro">
-        <div>
-          <h1>Futures data catalog</h1>
-          <p className="muted">
-            Databento OHLCV-1s · Requested UTC ranges and dataset conditions
-          </p>
-        </div>
-      </section>
-      {error ? (
-        <p role="alert">{error}</p>
-      ) : jobs === null ? (
-        <p>Loading catalog…</p>
-      ) : jobs.length === 0 ? (
-        <p>No OHLCV-1s jobs found in the local archive.</p>
-      ) : (
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Product</th>
-                <th>Requested start (UTC)</th>
-                <th>Requested end (exclusive, UTC)</th>
-                <th>Audited outright dates (UTC)</th>
-                <th>Compressed GB</th>
-                <th>Days by condition</th>
-              </tr>
-            </thead>
-            <tbody>
-              {jobs.map((job) => (
-                <tr key={job.job_id}>
-                  <td>{job.product}</td>
-                  <td>{job.start.slice(0, -6)}</td>
-                  <td>{job.end_exclusive.slice(0, -6)}</td>
-                  <td>
-                    {job.observed_outrights
-                      ? `${job.observed_outrights.first_utc} – ${job.observed_outrights.last_utc} (${job.observed_outrights.observed_days.toLocaleString()} days)`
-                      : "Unverified"}
-                  </td>
-                  <td>{(job.bytes / 1e9).toFixed(2)}</td>
-                  <td>
-                    {Object.entries(job.condition_days)
-                      .map(([key, count]) => `${key} ${count}`)
-                      .join(", ")}
-                  </td>
+    <PageLayout
+      navigation={
+        <>
+          <a className="site-brand" href="/" aria-current="page">
+            Trading1s
+          </a>
+          <a href="/inventory/">Inventory</a>
+          <a href="/signals/">Decision explorer</a>
+        </>
+      }
+    >
+      <div className="shell">
+        <section className="intro">
+          <div>
+            <h1>Futures data catalog</h1>
+            <p className="muted">
+              Databento OHLCV-1s · Requested UTC ranges and dataset conditions
+            </p>
+          </div>
+        </section>
+        {error ? (
+          <p role="alert">{error}</p>
+        ) : jobs === null ? (
+          <p>Loading catalog…</p>
+        ) : jobs.length === 0 ? (
+          <p>No OHLCV-1s jobs found in the local archive.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Product</th>
+                  <th>Requested start (UTC)</th>
+                  <th>Requested end (exclusive, UTC)</th>
+                  <th>Audited outright dates (UTC)</th>
+                  <th>Compressed GB</th>
+                  <th>Days by condition</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-    </div>
+              </thead>
+              <tbody>
+                {jobs.map((job) => (
+                  <tr key={job.job_id}>
+                    <td>{job.product}</td>
+                    <td>{job.start.slice(0, -6)}</td>
+                    <td>{job.end_exclusive.slice(0, -6)}</td>
+                    <td>
+                      {job.observed_outrights
+                        ? `${job.observed_outrights.first_utc} – ${job.observed_outrights.last_utc} (${job.observed_outrights.observed_days.toLocaleString()} days)`
+                        : "Unverified"}
+                    </td>
+                    <td>{(job.bytes / 1e9).toFixed(2)}</td>
+                    <td>
+                      {Object.entries(job.condition_days)
+                        .map(([key, count]) => `${key} ${count}`)
+                        .join(", ")}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </PageLayout>
   );
 }
 

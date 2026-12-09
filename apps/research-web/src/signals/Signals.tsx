@@ -1,3 +1,4 @@
+import { PageLayout } from "@/PageLayout";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -453,8 +454,62 @@ function Workspace({
     [axis],
   );
 
+  const navigation = (
+    <>
+      <a className="site-brand" href="/" title="Data catalog">
+        Trading1s
+      </a>
+      <select
+        aria-label="Product"
+        value={product}
+        onChange={(e) => onProduct(e.target.value)}
+      >
+        {products.map((p) => (
+          <option key={p}>{p}</option>
+        ))}
+      </select>
+      <a href="/panel/?archive=1">Panel</a>
+      <a href="/inventory/?archive=1">Inventory</a>
+    </>
+  );
+  const status = (
+    <>
+      {loading && <span className="busy">Loading…</span>}
+      {error && <span className="error">{error}</span>}
+      {eventError && <span className="error">{eventError}</span>}
+    </>
+  );
+  const readout = (
+    <div className="archive-status" role="status">
+      {status}
+      {usedStep && <span>{levelName(usedStep)} buckets</span>}
+      {data && <span>{data.t.length.toLocaleString()} loaded</span>}
+      {symbol === "front" && !session.front && (
+        <span>No front selected on {session.day}</span>
+      )}
+      {built.notes.length > 0 && (
+        <button
+          onClick={() => setPanel("layers")}
+          title={built.notes.join("\n")}
+        >
+          {built.notes.length} note{built.notes.length > 1 ? "s" : ""}
+        </button>
+      )}
+    </div>
+  );
   return (
-    <div className="workspace">
+    <PageLayout
+      className="workspace"
+      navigation={navigation}
+      readout={readout}
+      collapsedStatus={
+        (loading || error || eventError) && (
+          <div className="archive-status archive-status-fallback" role="status">
+            {status}
+          </div>
+        )
+      }
+    >
       <TimeChart
         ref={chart}
         axis={axis}
@@ -485,18 +540,6 @@ function Workspace({
       />
 
       <div className="toolbar" role="toolbar" aria-label="Chart controls">
-        <a className="brand" href="/" title="Data catalog">
-          T<span>1S</span>
-        </a>
-        <select
-          aria-label="Product"
-          value={product}
-          onChange={(e) => onProduct(e.target.value)}
-        >
-          {products.map((p) => (
-            <option key={p}>{p}</option>
-          ))}
-        </select>
         <select
           aria-label="Contract"
           value={symbol}
@@ -605,32 +648,7 @@ function Workspace({
           >
             ?
           </button>
-          <a className="link" href="/panel/?archive=1">
-            Panel
-          </a>
-          <a className="link" href="/inventory/?archive=1">
-            Inventory
-          </a>
         </span>
-      </div>
-
-      <div className="status" role="status">
-        {loading && <span className="busy">Loading…</span>}
-        {error && <span className="error">{error}</span>}
-        {eventError && <span className="error">{eventError}</span>}
-        {usedStep && <span>{levelName(usedStep)} buckets</span>}
-        {data && <span>{data.t.length.toLocaleString()} loaded</span>}
-        {symbol === "front" && !session.front && (
-          <span>No front selected on {session.day}</span>
-        )}
-        {built.notes.length > 0 && (
-          <button
-            onClick={() => setPanel("layers")}
-            title={built.notes.join("\n")}
-          >
-            {built.notes.length} note{built.notes.length > 1 ? "s" : ""}
-          </button>
-        )}
       </div>
 
       {symbol === "front" &&
@@ -699,7 +717,7 @@ function Workspace({
         />
       )}
       {help && <Help onClose={() => setHelp(false)} />}
-    </div>
+    </PageLayout>
   );
 }
 
@@ -744,13 +762,24 @@ function Signals() {
       />
     );
   return (
-    <div className="message" role={error ? "alert" : "status"}>
-      {error ||
-        (catalog && !product
-          ? "No sealed delivery feature sessions found. Publish a feature-view edition to open a chart."
-          : "Loading the historical catalog…")}
-      <a href="/">Data catalog</a>
-    </div>
+    <PageLayout
+      navigation={
+        <>
+          <a className="site-brand" href="/">
+            Trading1s
+          </a>
+          <a href="/panel/?archive=1">Panel</a>
+          <a href="/inventory/?archive=1">Inventory</a>
+        </>
+      }
+    >
+      <div className="message" role={error ? "alert" : "status"}>
+        {error ||
+          (catalog && !product
+            ? "No sealed delivery feature sessions found. Publish a feature-view edition to open a chart."
+            : "Loading the historical catalog…")}
+      </div>
+    </PageLayout>
   );
 }
 

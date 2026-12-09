@@ -8,13 +8,8 @@
   background: var(--raised);
 }
 .hindsight h3,
-.status .hindsight {
+.archive-status .hindsight {
   color: #fbb315;
-}
-/* The ladder fills the bottom of this chart, so the status sits under the toolbar. */
-.panel-view .status {
-  top: 48px;
-  bottom: auto;
 }
 /* Find where */
 .clause {
