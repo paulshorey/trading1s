@@ -1091,7 +1091,7 @@ export function SessionPanel({
   );
 }
 
-/** Shown over an empty chart: the session has no selected front, so offer its outrights. */
+/** Offer the session's outrights when it has no selected front contract. */
 export function NoFront({
   product,
   day,

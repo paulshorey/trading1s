@@ -134,7 +134,7 @@ button.icon {
   font: 11px var(--mono);
 }
 
-.archive-status button {
+.archive-status > button {
   justify-self: start;
   height: 18px;
   padding: 0 6px;
@@ -526,6 +526,10 @@ input[type="radio"] {
   display: flex;
   flex-wrap: wrap;
   gap: 0.4rem;
+}
+.no-front button {
+  background: var(--raised);
+  font-family: var(--mono);
 }
 .no-front button small {
   margin-left: 0.25rem;

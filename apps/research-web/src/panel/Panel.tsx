@@ -1517,11 +1517,13 @@ function PanelExplorer() {
         </>
       }
       notice={
-        <div role={error ? "alert" : "status"}>
-          {error ||
-            (catalog && !product
-              ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
-              : "Loading the research panel…")}
+        <div className="panel-notice">
+          <p role={error ? "alert" : "status"}>
+            {error ||
+              (catalog && !product
+                ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
+                : "Loading the research panel…")}
+          </p>
           {error && catalog && product && (
             <button onClick={() => reload()}>Try again</button>
           )}
