@@ -19,10 +19,17 @@ def test_roll_is_announced_before_pre_session_and_committed_after_it():
     cutoffs = {"A": "2021-11-24", "B": "2022-01-24"}
     row = session(15, 10)
     assert roll_day(row, None, None, cutoffs, "2021-11-22") == ("A", None, "A", "active")
+    assert roll_day(row, None, None, cutoffs, "2021-11-24") == ("A", "B", "A", "pre_roll")
     assert roll_day(row, "A", None, cutoffs, "2021-11-24") == ("A", "B", "A", "pre_roll")
     assert roll_day(row, "A", "B", cutoffs, "2021-11-26") == ("B", None, "B", "post_roll")
     assert roll_day(session(5, 10), "A", None, cutoffs, "2021-11-22")[-1] == "pre_roll"
     assert roll_day(dict(selected=None), "A", None, cutoffs, None)[2:] == (None, "abstain")
+    missing = dict(selected=None)
+    assert roll_day(missing, "A", "B", cutoffs, "2021-11-26") == ("A", None, None, "abstain")
+    incoming = row["candidates"][1]
+    evidence = dict(selected=incoming, candidates=[incoming])
+    assert roll_day(evidence, "A", None, cutoffs, "2021-11-29") == ("A", "B", None, "pre_roll")
+    assert roll_day(evidence, "A", "B", cutoffs, "2021-11-30") == ("B", None, "B", "post_roll")
 
 
 def test_readiness_and_label_interval():
@@ -92,6 +99,49 @@ def test_gap_empty_and_scaling():
     assert windows[1][2800, 5] == core.GAP
     assert windows[1][3999, 5] == core.EMPTY
     assert np.isnan(a["mom_60"][-1])
+
+
+def test_current_open_requires_known_coverage_to_the_first_print_through_restart():
+    stream = core.Delivery(1)
+    n = 140
+    close = np.arange(n, dtype=np.int64) + 1_000
+    raw = np.column_stack((close, close, close, close, np.ones(n, int), np.zeros(n, int)))
+    clock = np.arange(1, n + 1) * 10**9
+    for i in range(2):
+        history = raw.copy()
+        history[:, :4] += i * 200
+        stream.advance(history, clock + i * 86400 * 10**9, 1 + i * n)
+        stream.close_session(history[:, 4].sum(), covered=True)
+    before = export_state(stream)
+    covered, _ = stream.advance(raw, clock + 2 * 86400 * 10**9, 1 + 2 * n)
+    assert np.isfinite(covered["from_open"][-1])
+
+    interrupted = core.Delivery(1)
+    import_state(interrupted, before)
+    partial = raw.copy()
+    partial[0, 5] = 1  # A degraded print cannot establish the session's open.
+    clock += 2 * 86400 * 10**9
+    interrupted.advance(partial[:1], clock[:1], 1 + 2 * n)
+    resumed = core.Delivery(1)
+    import_state(resumed, export_state(interrupted))
+    incomplete, _ = resumed.advance(partial[1:], clock[1:], 2 + 2 * n)
+    assert np.isfinite(incomplete["prev_high"][-1])
+    assert np.isnan(incomplete["from_open"]).all()
+
+
+def test_pivot_comparisons_require_a_valid_candle_after_a_gap():
+    indices = np.arange(2_500)
+    gap = 2_200
+    close = (1_000 + 100 * np.sin(indices / 32)).astype(np.int64)
+    raw = np.column_stack(
+        (close, close, close, close, np.ones(len(indices), int), np.zeros(len(indices), int))
+    )
+    raw[gap, 5] = 1
+    values, candles = core.Delivery(1).advance(raw, (indices + 1) * 10**9, 1)
+    assert (candles[1][gap : gap + 60, 5] == core.GAP).all()
+    for name in ("close_above_high_1", "close_below_low_1"):
+        assert np.isfinite(values[name][gap - 1])
+        assert np.isnan(values[name][gap : gap + 60]).all()
 
 
 def test_same_rows_in_chart_study_replay_and_peer_blackout(tmp_path):

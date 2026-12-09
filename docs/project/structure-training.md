@@ -1,5 +1,7 @@
 # Decision-time price and RSI structure
 
+This guide documents the historical three-frame GC benchmark and its SQL view. The [one-second decision guide](one-second-decisions.md) covers the current training and replay commands.
+
 Steps 3, 5 and 6 publish causal structure, compare fixed entry filters and expose each feature as a separate SQL column. The first supported edition is the verified GC 2021 development year. The selected delivery, decision clock and eligible windows come from the [annual decision view](decision-view.md). The builder warms each selected outright on its own earlier partitions, including sessions before it becomes front. A missing delivery partition ends its state. A scheduled closure preserves it.
 
 ## Training columns

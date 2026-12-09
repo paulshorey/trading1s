@@ -1,6 +1,6 @@
 # One-second decision data
 
-The chart, rule-study exporter and single-position replay read the same versioned decision dataset. A product has one row per completed scheduled second. The clearing date can contain several segments. Each delivery warms on its own history before front selection. An abstention has rows, calendar features and a reason.
+The chart, rule-study exporter, model fitter and single-position replay read the same versioned decision dataset. A product has one row per completed scheduled second. The clearing date can contain several segments. Each delivery warms on its own history before front selection. An abstention has rows, calendar features and a reason.
 
 ## Build and inspect
 
@@ -11,7 +11,7 @@ uv run research seconds data/research/gc-history-v4/GC-2021
 pnpm dev
 ```
 
-Open [the explorer](http://localhost:4400/signals/) or [the inventory](http://localhost:4400/inventory/). Both chart addresses, `/signals/` and `/panel/`, use the same reader. Select **Rolling 1m @ 1s** or **Rolling 1h @ 1s** to inspect those precise windows. **Display OHLC** aggregates executed bar observations for the current zoom. Use **Inspect seconds** to zoom around the center. Chart buckets end inside a single contract and session segment. The cursor shows the last decision in each bucket. Shading marks whole excluded sessions. The roll line names both contracts. Archived panel, simulator and inventory screens remain accessible with `?archive=1`.
+Open [the explorer](http://localhost:4400/signals/) or [the inventory](http://localhost:4400/inventory/). Both chart addresses, `/signals/` and `/panel/`, use the same reader. The chart opens with **Rolling 1m @ 1s** candles. Select **Rolling 1h @ 1s** for the hour or **Display OHLC** to aggregate observed bars at the current zoom. Use **Inspect seconds** to zoom around the center. Chart buckets end inside a single contract and session segment. The cursor shows the last decision in each bucket. Shading marks whole excluded sessions. The roll line names both contracts. Archived panel, simulator and inventory screens remain accessible with `?archive=1`.
 
 `GET /api/seconds/catalog` returns each product's current dataset fingerprint. Pin that mapping for a reproducible read. `GET /api/seconds/timeline?product=GC` returns definitions, readiness requirements, segments, contracts and exclusions. `GET /api/seconds/window` takes product, start and end in UTC seconds, display step, comma-separated columns and optionally candle (`display`, `1m`, `1h`) and pins (a JSON object). The interval is open on the left and closed on the right.
 
@@ -29,12 +29,13 @@ Save a JSON specification with `product`, `pins` from the catalog, exact first a
 
 ```sh
 uv run research second-study strategy.json data/research/second-studies
+uv run research second-fit strategy.json data/research/second-fits --test-start 2021-11-26
 uv run research second-replay strategy.json data/research/second-runs
 ```
 
-The study writes eligible inputs and separate labels by clearing date. Its counts include rows lost to each required input; these losses may overlap. Compare strategies on identical decisions. Fit models and preprocessing on prior dates and purge overlapping horizons according to the [evaluation rules](roadmap.md#how-results-are-judged).
+The study writes eligible inputs and separate labels by clearing date. Its counts include rows lost to each required input, which may overlap. The fitter reads those same examples from the pinned dataset. The condition selects rows, and the ordered `inputs` list defines the model columns. The fitter learns feature scales and ridge coefficients before `--test-start` and evaluates mean absolute and root mean squared errors against the training-mean baseline on and after that date. Labels settle within their clearing date, so the split excludes overlapping horizons. The fit report seals the strategy, dataset pins, model code and coefficients. Fit runs stay in the development period and measure forecasts without fills. Compare strategies on identical decisions under the [evaluation rules](roadmap.md#how-results-are-judged).
 
-Replay models one contract entered at the next second's observed open, with one-second order validity. It charges the supplied round-trip tick cost and targets a time exit at a subsequent observed open. Entries must have room for their horizon before the session ends. A position awaiting an exit retains its original delivery, including during a roll or abstention. The report lists any outstanding position separately from realized trades.
+Replay models one contract entered at the next second's observed open, with one-second order validity. A market closure expires the entry order. It charges the supplied round-trip tick cost and targets a time exit at a subsequent observed open. Entries must have room for their horizon before the session ends. A position awaiting an exit retains its original delivery, including during a roll or abstention. The report lists any outstanding position separately from realized trades.
 
 ## Physical layout and transition
 
@@ -49,7 +50,7 @@ The decision table uses compressed, column-selectable NPZ partitions by product 
 | Calendar and peers | Applicable named event series and session clocks, plus individually named peer momentum inputs with separate product pins. |
 | Longer minute-panel ranges, 240-minute pivot models, minute-panel ladders, historical screens, fits and ledgers | Historical study definitions. Their older results are accessible through the archive interface. The new registry lists only implemented second-resolution inputs. |
 
-The database's older numbered migrations and datasets can coexist with this layout. The one-second build does not read their indicator rows. Disk forecasts should use measured compressed bytes, build throughput and eligible-row counts for each product-period.
+The archived SQL training view and `research study` minute-panel commands remain available for reproducing historical work. Canonical examples, fits and replay start from the file store, so constructing a fresh research baseline requires no migration or deletion. Disk forecasts should use measured compressed bytes, build throughput and eligible-row counts for each product-period.
 
 ### GC 2021 benchmark
 

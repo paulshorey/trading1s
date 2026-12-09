@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+from datetime import date
 from pathlib import Path
 
 import numpy as np
@@ -9,7 +10,9 @@ from strategy_core import conditions
 from strategy_core.market import SECOND
 
 from .feature_archive import fingerprint
+from .periods import research_dates
 from .second_data import Dataset
+from .session_pilot import digest
 
 
 def forward_ticks(rows, horizon, tick):
@@ -28,32 +31,57 @@ def forward_ticks(rows, horizon, tick):
     return out
 
 
+class Strategy:
+    def __init__(self, root, spec_path):
+        spec = self.spec = json.loads(spec_path.read_text())
+        start, end = spec["start"], spec["end"]
+        research_dates("development", date.fromisoformat(start), date.fromisoformat(end))
+        self.data = Dataset(root, spec["product"], spec["pins"])
+        days = self.data.spec["days"]
+        if start not in days or end not in days:
+            raise ValueError("Dates outside the pinned dataset")
+        self.days = {day: days[day] for day in sorted(days) if start <= day <= end}
+        self.clauses = conditions.parse(spec["condition"])
+        self.inputs = spec["inputs"]
+        if not isinstance(self.inputs, list) or len(self.inputs) != len(set(self.inputs)):
+            raise ValueError("Inputs must be an ordered list with distinct names")
+        self.required = sorted(set(self.inputs) | set(conditions.names(self.clauses)))
+        if set(self.required) - self.data.spec["features"].keys():
+            raise ValueError("Strategy names an unknown input")
+        self.horizon = spec["horizon_seconds"]
+        self.stride = spec.get("sample_seconds", 1)
+        self.side = spec.get("side", 1)
+        self.cost = spec.get("round_trip_ticks", 0)
+        if (
+            not all(type(v) is int and v > 0 for v in (self.stride, self.horizon))
+            or self.side not in (-1, 1)
+            or not np.isfinite(self.cost)
+            or self.cost < 0
+        ):
+            raise ValueError("Invalid cadence, horizon, side or cost")
+
+    def decisions(self, day):
+        rows = self.data.day(day, self.required)
+        ready = rows.ready(self.required)
+        match, _ = conditions.evaluate(self.clauses, rows.values.__getitem__)
+        ordinal = self.days[day]["first"] + np.arange(len(ready))
+        signal = ready & match & (ordinal % self.stride == 0)
+        return rows, ready, ordinal, signal
+
+    def examples(self, day, rows, signal):
+        labels = forward_ticks(rows, self.horizon, self.days[day]["tick"])
+        keep = signal & np.isfinite(labels)
+        return keep, labels[keep] * self.side
+
+
 def run(root, spec_path, output, *, replay):
-    spec = json.loads(spec_path.read_text())
-    product = spec["product"]
-    data = Dataset(root, product, spec["pins"])
-    clauses = conditions.parse(spec["condition"])
-    required = sorted(set(spec["inputs"]) | set(conditions.names(clauses)))
-    if set(required) - data.spec["features"].keys():
-        raise ValueError("Strategy names an unknown input")
-    horizon = spec["horizon_seconds"]
-    stride = spec.get("sample_seconds", 1)
-    side = spec.get("side", 1)
-    cost = spec.get("round_trip_ticks", 0)
-    if (
-        not all(type(v) is int and v > 0 for v in (stride, horizon))
-        or side not in (-1, 1)
-        or not np.isfinite(cost)
-        or cost < 0
-    ):
-        raise ValueError("Invalid cadence, horizon, side or cost")
-    start, end = spec["start"], spec["end"]
-    if start not in data.spec["days"] or end not in data.spec["days"] or end < start:
-        raise ValueError("Dates outside the pinned dataset")
+    strategy = Strategy(root, spec_path)
+    required = strategy.required
+    horizon, side, cost = strategy.horizon, strategy.side, strategy.cost
     totals = dict(scheduled=0, base_eligible=0, ready=0, matched=0, examples=0)
     missing = {k: 0 for k in required}
     modes = {
-        "spec": spec,
+        "spec": strategy.spec,
         "required": required,
         "mode": "replay" if replay else "study",
         "format": "second-rule.v1",
@@ -61,10 +89,9 @@ def run(root, spec_path, output, *, replay):
         if replay
         else "close-to-close ticks",
     }
-    from .session_pilot import digest
-
     modes["reader_code"] = digest(Path(__file__).with_name("second_data.py"))
     modes["study_code"] = digest(Path(__file__))
+    modes["condition_code"] = digest(Path(conditions.__file__))
     target = output / fingerprint(modes)
     output.mkdir(parents=True, exist_ok=True)
     position = None
@@ -72,14 +99,8 @@ def run(root, spec_path, output, *, replay):
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp) / "run"
         stage.mkdir()
-        for day, meta in data.spec["days"].items():
-            if not start <= day <= end:
-                continue
-            rows = data.day(day, required)
-            ready = rows.ready(required)
-            match, _ = conditions.evaluate(clauses, rows.values.__getitem__)
-            ordinal = meta["first"] + np.arange(len(ready))
-            signal = ready & match & (ordinal % stride == 0)
+        for day, meta in strategy.days.items():
+            rows, ready, ordinal, signal = strategy.decisions(day)
             totals["scheduled"] += len(ready)
             totals["base_eligible"] += int(rows.eligible.sum())
             totals["ready"] += int(ready.sum())
@@ -87,15 +108,14 @@ def run(root, spec_path, output, *, replay):
             for k in required:
                 missing[k] += int((rows.eligible & ~np.isfinite(rows.values[k])).sum())
             if not replay:
-                labels = forward_ticks(rows, horizon, meta["tick"])
-                keep = signal & np.isfinite(labels)
+                keep, labels = strategy.examples(day, rows, signal)
                 totals["examples"] += int(keep.sum())
                 np.savez_compressed(
                     stage / (day + ".npz"),
                     end_ns=rows.ends[keep],
                     **{k: rows.values[k][keep] for k in required},
                 )
-                np.save(stage / (day + ".labels.npy"), labels[keep] * side)
+                np.save(stage / (day + ".labels.npy"), labels)
                 continue
             # Intraday holding policy. Never transfer an open position to a new contract.
             # Entry and exit are assumed at a later observed bar open.
@@ -120,7 +140,8 @@ def run(root, spec_path, output, *, replay):
                         or ordinal[i] >= position["due"]
                         or meta["status"] != "active"
                     ):
-                        pnl = side * (int(rows.raw[i, 0]) - position["price"]) / meta["tick"] - cost
+                        change = int(rows.raw[i, 0]) - position["price"]
+                        pnl = side * change / position["tick"] - cost
                         ledger.append(
                             dict(**position, exit_ns=int(rows.ends[i] - SECOND), net_ticks=pnl)
                         )
@@ -130,7 +151,7 @@ def run(root, spec_path, output, *, replay):
                     i
                     and signal[i - 1]
                     and i + horizon < len(ready)
-                    and ready[i - 1]
+                    and rows.ends[i] - rows.ends[i - 1] == SECOND
                     and rows.eligible[i]
                 ):
                     request = i - 1

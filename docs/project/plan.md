@@ -1,6 +1,6 @@
 # OHLCV-1s conversion plan
 
-The [one-second decision dataset](one-second-decisions.md) supplies the current explorer, input inventory, rule-study export and replay. The three-frame engine and minute-panel results below describe the preceding architecture.
+The [one-second decision dataset](one-second-decisions.md) supplies the current explorer, input inventory, rule-study export, model fitting and replay. The three-frame engine and minute-panel results below describe the preceding architecture.
 
 Implement and validate each boundary before switching its consumers. The GC partition and window pilot passed. No historical tick results or weights qualify as a baseline on the new dataset.
 

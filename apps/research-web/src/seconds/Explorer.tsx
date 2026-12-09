@@ -39,7 +39,6 @@ type Block = {
   eligible: boolean[];
   coverage: boolean[];
 };
-const hash = new URLSearchParams(location.hash.slice(1));
 const format = timeFormatter("UTC");
 const levels = [1, 5, 15, 30, 60, 300, 900, 3600, 14400, 86400];
 const statusName: Record<string, string> = {
@@ -136,6 +135,7 @@ function Workspace({
   inventory: boolean;
 }) {
   const chart = useRef<TimeChartHandle>(null);
+  const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
   const sessions = timeline.sessions;
   const axis = useMemo(
     () =>
@@ -162,7 +162,7 @@ function Workspace({
       sessions[0];
     const mid = axis.toU(session.segments[0][0]);
     return { u0: Math.max(0, mid - 450), u1: Math.min(axis.total, mid + 450) };
-  }, [sessions, axis]);
+  }, [sessions, axis, hash]);
   const [view, setView] = useState<View>(initial);
   const [selected, setSelected] = useState(() => [
     ...new Set(
@@ -174,7 +174,7 @@ function Workspace({
   const [filter, setFilter] = useState("");
   const [picker, setPicker] = useState(false);
   const [cursor, setCursor] = useState<number | null>(null);
-  const [candle, setCandle] = useState(hash.get("candle") ?? "display");
+  const [candle, setCandle] = useState(hash.get("candle") ?? "1m");
   const [manual, setManual] = useState(0);
   const minStep = (view.u1 - view.u0) / 4500;
   const step =
@@ -449,6 +449,7 @@ function Workspace({
   );
 }
 function App() {
+  const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
   const catalog = useData<{ products: string[]; pins: Pins }>(
     "seconds/catalog",
   );

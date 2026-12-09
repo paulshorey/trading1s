@@ -98,6 +98,8 @@ class Dataset:
         if clocks:
             if self.spec["edition"] != calendar_edition():
                 raise ValueError("Rebuild to use the current reference calendar")
+            if any(self.spec["code"].get(name) != sha for name, sha in calendar_code().items()):
+                raise ValueError("Rebuild to use the current calendar calculations")
             events = {k.split(".")[0] for k in clocks if "." in k}
             bounds = {}
             tables = {"segments": calendar_intervals(self.product)}
@@ -105,26 +107,30 @@ class Dataset:
                 bounds[event], tables[event] = calendar_features.event_table(event)
             result = calendar_features.evaluate(ends, tables, bounds, events)
             values.update({k: result[k] for k in clocks})
+        peer_inputs = {}
         for name in peers:
             _, peer, key = name.split("_", 2)
-            aligned = np.full(len(ends), np.nan)
-            if peer in self.pins:
-                other = Dataset(self.root, peer, self.pins)
-                for other_day, session in other.spec["days"].items():
-                    intervals = session["segments"]
-                    if (
-                        intervals[0][0] >= ends[-1]
-                        or intervals[-1][1] < ends[0]
-                        or session["status"] != "active"
-                    ):
-                        continue
-                    record = other.day(other_day, [key])
-                    use = record.ready([key])
-                    at = record.ends[use]
-                    indices = ends.searchsorted(at)
-                    hit = (indices < len(ends)) & (at == ends[indices.clip(max=len(ends) - 1)])
-                    aligned[indices[hit]] = record.values[key][use][hit]
-            values[name] = aligned
+            peer_inputs.setdefault(peer, {})[name] = key
+            values[name] = np.full(len(ends), np.nan)
+        for peer, keys in peer_inputs.items():
+            if peer not in self.pins:
+                continue
+            other = Dataset(self.root, peer, self.pins)
+            for other_day, session in other.spec["days"].items():
+                intervals = session["segments"]
+                if (
+                    intervals[0][0] >= ends[-1]
+                    or intervals[-1][1] < ends[0]
+                    or session["status"] != "active"
+                ):
+                    continue
+                record = other.day(other_day, keys.values())
+                at = record.ends[record.eligible]
+                indices = ends.searchsorted(at)
+                hit = (indices < len(ends)) & (at == ends[indices.clip(max=len(ends) - 1)])
+                for name, key in keys.items():
+                    aligned = record.values[key][record.eligible][hit]
+                    values[name][indices[hit]] = np.where(np.isfinite(aligned), aligned, np.nan)
         return DecisionRows(
             ends, raw, values, meta, (raw[:, 5] == 0) & (meta["status"] == "active")
         )
@@ -202,6 +208,14 @@ class Dataset:
 @lru_cache(maxsize=1)
 def calendar_edition():
     return rc.edition()
+
+
+@lru_cache(maxsize=1)
+def calendar_code():
+    return {
+        Path(module.__file__).name: digest(Path(module.__file__))
+        for module in (calendar_features, rc)
+    }
 
 
 def route(action, query, root=STORE):
