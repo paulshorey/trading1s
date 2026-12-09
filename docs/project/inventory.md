@@ -1,5 +1,7 @@
 # Inventory: inputs, signals, rules and models
 
+The [one-second decision dataset](one-second-decisions.md) supplies the current explorer, input inventory, rule-study export and replay. The three-frame engine and minute-panel results below describe the preceding architecture.
+
 Everything the project computes or has tested, as of December 4, 2026, with each item's result and state. Update this page, and the [rule registry](rules.md) behind the [inventory page](../../apps/research-web/README.md#inventory), in the same PR that adds or retires an input, a rule or a model. The names in code and in the stored manifests are the source of truth: a panel's `manifest.json` lists every column with its unit, and `delivery_features.FEATURES` and `decision_structure.COLUMNS` in `lib/strategy-core` declare the engine's.
 
 | Term | Meaning here |

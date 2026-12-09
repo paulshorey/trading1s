@@ -1,5 +1,7 @@
 # Research web
 
+The default signal and panel routes open the same [one-second explorer](../../docs/project/one-second-decisions.md). Inventory entries link directly to it. The earlier screens documented below use `?archive=1`.
+
 Run `pnpm dev` or `npm run dev` at the workspace root to start this app and the API it reads; `pnpm start` serves a production build. The terminal prints the address of each page: the signal explorer, the [panel explorer](#panel-explorer) and the [inventory](#inventory). The catalog page at `/` lists downloaded OHLCV-1s jobs from the runner API on port 8001. Requested intervals use UTC and an exclusive end. Dataset condition counts come from the vendor sidecars. The CLI's contract audit measures actual records for a given outright and date.
 
 Run setup and the trade inspector return after bar-native execution and model provenance pass the [conversion gates](../../docs/project/plan.md).

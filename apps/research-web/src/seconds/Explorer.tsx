@@ -213,9 +213,11 @@ function Workspace({
           a: String(start),
           b: String(end),
           c: selected.join(","),
+          candle,
+          pins: JSON.stringify(timeline.pins),
         }),
     );
-  }, [start, end, product, selected]);
+  }, [start, end, product, selected, candle, timeline.pins]);
   const lookup = useMemo(
     () => blocks.flatMap((b) => b.t.map((_, i) => ({ b, i }))),
     [blocks],
@@ -236,13 +238,16 @@ function Workspace({
     const session = sessions.find((s) => s.day === day);
     if (!session) return;
     const u0 = axis.toU(session.segments[0][0]);
-    chart.current?.setView({
-      u0,
-      u1: Math.min(
-        axis.total,
-        u0 + Math.min(3600, session.segments[0][1] - session.segments[0][0]),
-      ),
-    });
+    chart.current?.setView(
+      {
+        u0,
+        u1: Math.min(
+          axis.total,
+          u0 + Math.min(3600, session.segments[0][1] - session.segments[0][0]),
+        ),
+      },
+      true,
+    );
   }
   if (inventory)
     return (
@@ -270,7 +275,13 @@ function Workspace({
                   <a
                     href={
                       "/signals/#" +
-                      new URLSearchParams({ p: product, c: name })
+                      new URLSearchParams({
+                        p: product,
+                        c: name,
+                        pins: JSON.stringify(timeline.pins),
+                        a: String(start),
+                        b: String(end),
+                      })
                     }
                   >
                     {name}
@@ -287,6 +298,23 @@ function Workspace({
     );
   return (
     <main className="explorer">
+      {blocks.some(
+        (b) => b.status === "post_roll" || b.status === "pre_roll",
+      ) && (
+        <div className="roll-notice" role="status">
+          {Array.from(
+            new Set(
+              blocks
+                .filter((b) => b.status.includes("roll"))
+                .map((b) =>
+                  b.status === "post_roll"
+                    ? `Contract roll · ${b.previous ?? "—"} → ${b.symbol ?? "—"} · Incoming session excluded`
+                    : `Pre-roll exclusion · ${b.symbol ?? "Awaiting eligible delivery"}`,
+                ),
+            ),
+          ).join(" / ")}
+        </div>
+      )}
       <section className="controls">
         <label>
           Session{" "}
@@ -344,7 +372,7 @@ function Workspace({
         <button
           onClick={() => {
             const mid = (view.u0 + view.u1) / 2;
-            chart.current?.setView({ u0: mid - 60, u1: mid + 60 });
+            chart.current?.setView({ u0: mid - 60, u1: mid + 60 }, true);
           }}
         >
           Inspect seconds
@@ -431,7 +459,10 @@ function App() {
       ? "seconds/timeline?" +
           new URLSearchParams({
             product,
-            pins: JSON.stringify(catalog!.data!.pins),
+            pins:
+              product === hash.get("p") && hash.has("pins")
+                ? hash.get("pins")!
+                : JSON.stringify(catalog!.data!.pins),
           })
       : null,
   );
@@ -445,12 +476,14 @@ function App() {
         <nav>
           <a
             href={"/signals/" + location.hash}
+            onClick={(e) => (e.currentTarget.hash = location.hash)}
             aria-current={!inventory ? "page" : undefined}
           >
             Explorer
           </a>
           <a
             href={"/inventory/" + location.hash}
+            onClick={(e) => (e.currentTarget.hash = location.hash)}
             aria-current={inventory ? "page" : undefined}
           >
             Inventory

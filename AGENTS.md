@@ -10,7 +10,7 @@ Estimate futures direction from completed OHLCV-1s bars, price and RSI pivot str
 
 Keep the 15 parent products separate and resolve the outright by date. Use the manifest and embedded DBN metadata. Validate records and coverage before derived features or models. Preserve absent/degraded data, instrument identity, timestamps and source provenance. Never infer the aggressor, trade sequence, order book or a fill from an OHLC bar.
 
-Compute bars at 1m@1s, 10m@10s and 1h@1m. A window covers 60 scheduled step rows ending at ordinal o. Phase is o modulo 60, the previous same-phase candle ends at o−60 and the previous step is o−1. Carry state across closures within one contract. Use only completed, available bars at each decision time. Test single-second and batch equivalence, early closes and roll boundaries.
+The active [one-second decision dataset](docs/project/one-second-decisions.md) emits one row per completed scheduled second. Minute, 15-minute and hourly windows end at every second. For a width W seconds the previous same-phase window ends at o−W and the preceding decision is o−1. Carry delivery-local state across closures. Each strategy waits for its declared inputs. Exclude the final outgoing and first incoming clearing dates of a scheduled roll. Test bulk, restart and single-second parity, early closes and roll boundaries. The previous three-frame engine is available for archived studies.
 
 Declare normalized model inputs with strategy_core.features.Unit. Test invariance to price and size scaling. Track tick-size floors and denominator behavior explicitly. Keep raw prices in data and execution. Measure RSI structure in its own units. Confirm pivots causally and keep confirmation time distinct from extreme time.
 

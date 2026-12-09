@@ -129,3 +129,10 @@ footer {
 p[role="status"] {
   padding: 1rem;
 }
+.roll-notice {
+  padding: 0.45rem 1.2rem;
+  border-left: 4px solid #e6a64f;
+  background: #3c3022;
+  color: #f6d6a8;
+  font-weight: 600;
+}

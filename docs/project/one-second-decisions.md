@@ -1,0 +1,52 @@
+# One-second decision data
+
+The chart, rule-study exporter and single-position replay read the same versioned decision dataset. A product has one row per completed scheduled second. The clearing date can contain several segments. Each delivery warms on its own history before front selection. An abstention has rows, calendar features and a reason.
+
+## Build and inspect
+
+From a checkout with the native archive, build a verified development product-period. Multiple adjacent sources for the same product can follow the command. The optional `--through YYYY-MM-DD` publishes a prefix and a subsequent invocation resumes from its last delivery checkpoint.
+
+```sh
+uv run research seconds data/research/gc-history-v4/GC-2021
+pnpm dev
+```
+
+Open [the explorer](http://localhost:4400/signals/) or [the inventory](http://localhost:4400/inventory/). Both chart addresses, `/signals/` and `/panel/`, use the same reader. Select **Rolling 1m @ 1s** or **Rolling 1h @ 1s** to inspect those precise windows. **Display OHLC** aggregates executed bar observations for the current zoom. Use **Inspect seconds** to zoom around the center. Chart buckets end inside a single contract and session segment. The cursor shows the last decision in each bucket. Shading marks whole excluded sessions. The roll line names both contracts. Archived panel, simulator and inventory screens remain accessible with `?archive=1`.
+
+`GET /api/seconds/catalog` returns each product's current dataset fingerprint. Pin that mapping for a reproducible read. `GET /api/seconds/timeline?product=GC` returns definitions, readiness requirements, segments, contracts and exclusions. `GET /api/seconds/window` takes product, start and end in UTC seconds, display step, comma-separated columns and optionally candle (`display`, `1m`, `1h`) and pins (a JSON object). The interval is open on the left and closed on the right.
+
+## Which rows qualify
+
+- During continuous trading, the previous one-minute candle at the same phase ends 60 scheduled seconds earlier. The previous hour ends 3,600 ordinals earlier. Same-phase Wilder RSI(14) starts with 15 valid closes. Unknown coverage and entirely empty windows have distinct statuses. Scheduled closures preserve a delivery's state.
+- Each strategy declares its required inputs. Eligibility requires an active selected delivery, known coverage and finite values for those inputs. A missing twenty-session volume baseline affects only strategies that use it. A neutral trend is a defined value. A pivot can first affect a feature at its confirmation second.
+- Each front decision uses the prior completed session's eligible volume and dated cutoffs. A volume change schedules a full outgoing session before the switch. A known cutoff can schedule that session in advance. The first full incoming session is also excluded. Missing evidence can extend abstention. A clearing date with an early close or two segments still counts as one session.
+- A named peer input requires a ready value on the same UTC decision second in the peer's selected contract. A peer blackout, closed market or missing pinned dataset makes that input unavailable. The host's other inputs remain visible.
+- The outcome exporter measures observed close-to-close moves in ticks over the specified scheduled horizon within the same clearing date. It requires coverage throughout and rejects both roll exclusion sessions. Outcomes are separate files. Event countdowns come from the edition-pinned reference calendar; unscheduled occurrences supply elapsed time only.
+
+## Freeze a strategy
+
+Save a JSON specification with `product`, `pins` from the catalog, exact first and last clearing dates, `condition` (for example `mom_60 > 0; rsi_15 < 40`), `inputs`, and positive integer `horizon_seconds`. Optional settings are `sample_seconds` (default 1; 60 samples minute closes), `side` (+1 or −1) and `round_trip_ticks` (default zero). Sampling uses the scheduled ordinal. The union of explicit inputs and condition inputs defines readiness.
+
+```sh
+uv run research second-study strategy.json data/research/second-studies
+uv run research second-replay strategy.json data/research/second-runs
+```
+
+The study writes eligible inputs and separate labels by clearing date. Its counts include rows lost to each required input; these losses may overlap. Compare strategies on identical decisions. Fit models and preprocessing on prior dates and purge overlapping horizons according to the [evaluation rules](roadmap.md#how-results-are-judged).
+
+Replay models one contract entered at the next second's observed open, with one-second order validity. It charges the supplied round-trip tick cost and targets a time exit at a subsequent observed open. Entries must have room for their horizon before the session ends. A position awaiting an exit retains its original delivery, including during a roll or abstention. The report lists any outstanding position separately from realized trades.
+
+## Physical layout and transition
+
+The decision table uses compressed, column-selectable NPZ partitions by product and clearing date with raw OHLCV, instrument identity, native one-minute and hourly windows, and normalized feature arrays. Day metadata supplies the session clock and ordinal origin. Calendar clocks and peer features are resolved on read. Checksummed checkpoints hold per-delivery history. The product manifest seals source and feature identities. The current pointer is replaced atomically after verification. A fresh build requires the raw archives, dated mappings, source partitions and reference calendar. This store has no PostgreSQL schema prerequisite.
+
+| Former inventory family | One-second disposition |
+|---|---|
+| Minute and hourly engine signals | Wilder RSI, normalized changes, confirmed price and RSI classifications, trend, agreement, consolidation, pivot scales, current breach, persistent invalidation and volume on rolling frames. |
+| 10-minute middle frame and rules requiring it | Retired from the new decision contract. Re-specify a strategy's intended rule and required inputs before testing it. |
+| Research-panel RSI, momentum and participation | Delivery-native 1-, 15- and 60-minute RSI, 5-, 15- and 60-minute momentum and candle-direction flow. Activity is the share of traded seconds. Volume comparisons include the previous session and a 20-session baseline. |
+| Daily levels and momentum | Price distances from the previous high, previous low and current open, and moves over 1, 5 and 20 clearing dates, scaled by prior daily volatility. |
+| Calendar and peers | Applicable named event series and session clocks, plus individually named peer momentum inputs with separate product pins. |
+| Longer minute-panel ranges, 240-minute pivot models, minute-panel ladders, historical screens, fits and ledgers | Historical study definitions. Their older results are accessible through the archive interface. The new registry lists only implemented second-resolution inputs. |
+
+The database's older numbered migrations and datasets can coexist with this layout. The one-second build does not read their indicator rows. Disk forecasts should use measured compressed bytes, build throughput and eligible-row counts for each product-period.
