@@ -10,8 +10,9 @@
 }
 
 .page-sidebar {
+  --drawer-width: clamp(10rem, 100vw - 13rem, var(--sidebar-width));
   flex: none;
-  width: var(--sidebar-width);
+  width: var(--drawer-width);
   overflow: hidden;
   background: var(--sidebar-surface);
   box-shadow: inset -1px 0 var(--sidebar-line);
@@ -26,7 +27,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: var(--sidebar-width);
+  width: var(--drawer-width);
   height: 100%;
 }
 
