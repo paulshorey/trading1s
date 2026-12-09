@@ -479,7 +479,7 @@ function Workspace({
       {eventError && <span className="error">{eventError}</span>}
     </>
   );
-  const readout = (
+  const notice = (
     <div className="archive-status" role="status">
       {status}
       {usedStep && <span>{levelName(usedStep)} buckets</span>}
@@ -495,21 +495,17 @@ function Workspace({
           {built.notes.length} note{built.notes.length > 1 ? "s" : ""}
         </button>
       )}
+      {symbol === "front" &&
+        !session.front &&
+        !loading &&
+        data &&
+        !data.sessions.some((used) => used.day === session.day) && (
+          <NoFront product={product} day={session.day} onPick={changeSymbol} />
+        )}
     </div>
   );
   return (
-    <PageLayout
-      className="workspace"
-      navigation={navigation}
-      readout={readout}
-      collapsedStatus={
-        (loading || error || eventError) && (
-          <div className="archive-status archive-status-fallback" role="status">
-            {status}
-          </div>
-        )
-      }
-    >
+    <PageLayout className="workspace" navigation={navigation} notice={notice}>
       <TimeChart
         ref={chart}
         axis={axis}
@@ -651,13 +647,6 @@ function Workspace({
         </span>
       </div>
 
-      {symbol === "front" &&
-        !session.front &&
-        !loading &&
-        data &&
-        !data.sessions.some((used) => used.day === session.day) && (
-          <NoFront product={product} day={session.day} onPick={changeSymbol} />
-        )}
       {(settings.inspector || pinned !== null) && (
         <Inspector
           cursor={cursor}
@@ -772,14 +761,15 @@ function Signals() {
           <a href="/inventory/?archive=1">Inventory</a>
         </>
       }
-    >
-      <div className="message" role={error ? "alert" : "status"}>
-        {error ||
-          (catalog && !product
-            ? "No sealed delivery feature sessions found. Publish a feature-view edition to open a chart."
-            : "Loading the historical catalog…")}
-      </div>
-    </PageLayout>
+      notice={
+        <div role={error ? "alert" : "status"}>
+          {error ||
+            (catalog && !product
+              ? "No sealed delivery feature sessions found. Publish a feature-view edition to open a chart."
+              : "Loading the historical catalog…")}
+        </div>
+      }
+    />
   );
 }
 

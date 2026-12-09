@@ -1212,7 +1212,7 @@ function Workspace({
       )}
     </>
   );
-  const readout = (
+  const notice = (
     <div className="archive-status" role="status">
       <span>Research panel · one minute · no fills</span>
       {usedStep && <span>{levelName(usedStep)} buckets</span>}
@@ -1239,19 +1239,7 @@ function Workspace({
     <PageLayout
       className="workspace panel-view"
       navigation={navigation}
-      readout={readout}
-      collapsedStatus={
-        (loading ||
-          error ||
-          labels.length > 0 ||
-          labelsHidden ||
-          studiesHidden ||
-          absent.length > 0) && (
-          <div className="archive-status archive-status-fallback" role="status">
-            {status}
-          </div>
-        )
-      }
+      notice={notice}
     >
       <TimeChart
         ref={chart}
@@ -1528,17 +1516,18 @@ function PanelExplorer() {
           <a href="/signals/?archive=1">Signals</a>
         </>
       }
-    >
-      <div className="message" role={error ? "alert" : "status"}>
-        {error ||
-          (catalog && !product
-            ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
-            : "Loading the research panel…")}
-        {error && catalog && product && (
-          <button onClick={() => reload()}>Try again</button>
-        )}
-      </div>
-    </PageLayout>
+      notice={
+        <div role={error ? "alert" : "status"}>
+          {error ||
+            (catalog && !product
+              ? "No research panel found. Build one with: uv run research panel ES NQ CL GC ZN 6E"
+              : "Loading the research panel…")}
+          {error && catalog && product && (
+            <button onClick={() => reload()}>Try again</button>
+          )}
+        </div>
+      }
+    />
   );
 }
 

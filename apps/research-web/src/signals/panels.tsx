@@ -1116,7 +1116,7 @@ export function NoFront({
     (a, b) => (volumes[b] ?? 0) - (volumes[a] ?? 0),
   );
   return (
-    <div className="empty" role="status">
+    <div className="no-front">
       <h2>No front contract was selected for {day}</h2>
       <p>
         {data

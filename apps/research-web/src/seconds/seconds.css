@@ -136,15 +136,3 @@ a {
 .catalog td:first-child {
   font-family: monospace;
 }
-.workspace-message {
-  padding: 1rem;
-}
-.roll-notice {
-  margin-inline: 0.75rem 3.45rem;
-  padding: 0.45rem 0.75rem;
-  border-left: 4px solid #e6a64f;
-  background: #3c3022;
-  color: #f6d6a8;
-  font-size: 0.8rem;
-  font-weight: 600;
-}
