@@ -39,12 +39,16 @@ export function ChartLayout({
         <div className="sidebar-fixed">
           <div className="sidebar-content">{options}</div>
           <footer className="sidebar-footer">
-            <div className="sidebar-footer-panel">
+            <section
+              className="sidebar-footer-panel"
+              aria-label="Chart readout and notices"
+              tabIndex={0}
+            >
               {!collapsed && notice && (
                 <div className="sidebar-notice">{notice}</div>
               )}
               {readout && <div className="sidebar-readout">{readout}</div>}
-            </div>
+            </section>
           </footer>
         </div>
       </aside>
@@ -70,7 +74,15 @@ export function ChartLayout({
           {controls}
         </div>
         {children}
-        {collapsed && notice && <div className="page-notice">{notice}</div>}
+        {collapsed && notice && (
+          <section
+            className="page-notice"
+            aria-label="Chart notices"
+            tabIndex={0}
+          >
+            {notice}
+          </section>
+        )}
       </main>
     </div>
   );
