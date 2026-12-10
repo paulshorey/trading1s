@@ -37,13 +37,15 @@ export function ChartLayout({
         {...(collapsed ? { inert: "" } : {})}
       >
         <div className="sidebar-fixed">
-          <div className="sidebar-content">
-            {options}
-            {readout && <div className="sidebar-readout">{readout}</div>}
-          </div>
-          {!collapsed && notice && (
-            <div className="sidebar-notice">{notice}</div>
-          )}
+          <div className="sidebar-content">{options}</div>
+          <footer className="sidebar-footer">
+            <div className="sidebar-footer-panel">
+              {!collapsed && notice && (
+                <div className="sidebar-notice">{notice}</div>
+              )}
+              {readout && <div className="sidebar-readout">{readout}</div>}
+            </div>
+          </footer>
         </div>
       </aside>
       <main className={`page-main ${className}`}>
