@@ -26,6 +26,7 @@ export function ChartLayout({
       ? window.matchMedia("(max-width: 700px)").matches
       : preference === "collapsed";
   });
+  const [prioritizeInputFocus, setPrioritizeInputFocus] = useState(false);
   const sidebarId = useId();
   return (
     <div className="page-layout">
@@ -37,16 +38,36 @@ export function ChartLayout({
         {...(collapsed ? { inert: "" } : {})}
       >
         <div className="sidebar-fixed">
-          <div className="sidebar-content">
+          <div
+            className="sidebar-content"
+            data-prioritize-focus={prioritizeInputFocus}
+            onFocus={() => setPrioritizeInputFocus(true)}
+            onKeyDown={() => setPrioritizeInputFocus(true)}
+          >
             {options}
-            {readout && <div className="sidebar-readout">{readout}</div>}
           </div>
-          {!collapsed && notice && (
-            <div className="sidebar-notice">{notice}</div>
-          )}
+          <footer className="sidebar-footer">
+            <section
+              className="sidebar-footer-panel"
+              aria-label="Chart readout and notices"
+              tabIndex={0}
+            >
+              {!collapsed && notice && (
+                <div className="sidebar-notice">{notice}</div>
+              )}
+              {readout && <div className="sidebar-readout">{readout}</div>}
+            </section>
+          </footer>
         </div>
       </aside>
-      <main className={`page-main ${className}`}>
+      <main
+        className={`page-main ${className}`}
+        onPointerMove={
+          prioritizeInputFocus
+            ? () => setPrioritizeInputFocus(false)
+            : undefined
+        }
+      >
         <div className="page-controls controls">
           <button
             type="button"
@@ -68,7 +89,15 @@ export function ChartLayout({
           {controls}
         </div>
         {children}
-        {collapsed && notice && <div className="page-notice">{notice}</div>}
+        {collapsed && notice && (
+          <section
+            className="page-notice"
+            aria-label="Chart notices"
+            tabIndex={0}
+          >
+            {notice}
+          </section>
+        )}
       </main>
     </div>
   );
