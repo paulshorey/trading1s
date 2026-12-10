@@ -80,6 +80,8 @@
   position: absolute;
   inset: auto 0 0;
   z-index: 1;
+  display: grid;
+  align-content: safe end;
   min-height: var(--sidebar-footer-height);
   max-height: 55%;
   overflow: auto;
@@ -87,7 +89,9 @@
   background: var(--sidebar-surface);
 }
 
-.sidebar-content:has(:focus-visible) ~ .sidebar-footer .sidebar-footer-panel {
+.sidebar-content[data-prioritize-focus="true"]:has(:focus-visible)
+  ~ .sidebar-footer
+  .sidebar-footer-panel {
   max-height: var(--sidebar-footer-height);
 }
 

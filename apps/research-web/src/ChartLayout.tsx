@@ -26,6 +26,7 @@ export function ChartLayout({
       ? window.matchMedia("(max-width: 700px)").matches
       : preference === "collapsed";
   });
+  const [prioritizeInputFocus, setPrioritizeInputFocus] = useState(false);
   const sidebarId = useId();
   return (
     <div className="page-layout">
@@ -37,7 +38,14 @@ export function ChartLayout({
         {...(collapsed ? { inert: "" } : {})}
       >
         <div className="sidebar-fixed">
-          <div className="sidebar-content">{options}</div>
+          <div
+            className="sidebar-content"
+            data-prioritize-focus={prioritizeInputFocus}
+            onFocus={() => setPrioritizeInputFocus(true)}
+            onKeyDown={() => setPrioritizeInputFocus(true)}
+          >
+            {options}
+          </div>
           <footer className="sidebar-footer">
             <section
               className="sidebar-footer-panel"
@@ -52,7 +60,14 @@ export function ChartLayout({
           </footer>
         </div>
       </aside>
-      <main className={`page-main ${className}`}>
+      <main
+        className={`page-main ${className}`}
+        onPointerMove={
+          prioritizeInputFocus
+            ? () => setPrioritizeInputFocus(false)
+            : undefined
+        }
+      >
         <div className="page-controls controls">
           <button
             type="button"
