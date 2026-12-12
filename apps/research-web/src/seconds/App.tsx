@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageLayout } from "@/PageLayout";
 import {
+  newAnnotationId,
   parseExplorerHash,
   useData,
   type Pins,
@@ -27,6 +28,22 @@ function App({ inventory }: { inventory: boolean }) {
   const [annWriteBusy, setAnnWriteBusy] = useState(false);
   const [annWriteError, setAnnWriteError] = useState<string | null>(null);
   const annWriteLockRef = useRef(false);
+  const pendingSaveRef = useRef<{ key: string; id: string } | null>(null);
+
+  function getPendingSaveId(draftKey: string): string {
+    if (pendingSaveRef.current?.key === draftKey) {
+      return pendingSaveRef.current.id;
+    }
+    const id = newAnnotationId();
+    pendingSaveRef.current = { key: draftKey, id };
+    return id;
+  }
+
+  function clearPendingSaveId(draftKey: string) {
+    if (pendingSaveRef.current?.key === draftKey) {
+      pendingSaveRef.current = null;
+    }
+  }
 
   async function runAnnotationWrite<T>(fn: () => Promise<T>): Promise<T> {
     if (annWriteLockRef.current) {
@@ -36,15 +53,16 @@ function App({ inventory }: { inventory: boolean }) {
     setAnnWriteBusy(true);
     setAnnWriteError(null);
     try {
-      const result = await fn();
-      setAnnVersion((v) => v + 1);
-      return result;
+      return await fn();
     } catch (err) {
       setAnnWriteError(String(err));
       throw err;
     } finally {
       annWriteLockRef.current = false;
       setAnnWriteBusy(false);
+      // Always refresh after any attempted write (even on error/timeout/404) so a committed
+      // append or delete whose response was lost reconciles immediately against server state.
+      setAnnVersion((v) => v + 1);
     }
   }
   const catalog = useData<{ products: string[]; pins: Pins }>(
@@ -151,6 +169,8 @@ function App({ inventory }: { inventory: boolean }) {
         onClearWriteError={() => setAnnWriteError(null)}
         onReloadAnnotations={() => setAnnVersion((v) => v + 1)}
         onAnnotationWrite={runAnnotationWrite}
+        getPendingSaveId={getPendingSaveId}
+        clearPendingSaveId={clearPendingSaveId}
       />
     );
   }

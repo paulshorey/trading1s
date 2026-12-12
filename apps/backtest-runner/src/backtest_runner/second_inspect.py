@@ -20,6 +20,7 @@ from strategy_core.market import PX, SECOND
 
 from . import chart_overlays
 from .databento_common import ROOT
+from .json_server import Conflict
 from .periods import research_dates
 from .second_archive import STORE
 from .second_data import LEVELS, Dataset, calendar_edition, revisions
@@ -36,6 +37,7 @@ MAX_EXACT_SECONDS = 400_000
 MAX_NOTE_CHARS = 2_000
 MAX_TAG_CHARS = 64
 TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$")
+ANNOTATION_ID_RE = re.compile(r"^[a-f0-9]{12,32}$")
 POLARITIES = ("positive", "negative", "note")
 DEFAULT_COMPARE_COLUMNS = (
     "rsi_1",
@@ -540,10 +542,12 @@ def _read_single_point(
                 readiness=spec.get("readiness"),
                 session_warmup=warmup.get(col),
             )
-    where_match = None
+    where_match: bool | None = None
+    where_defined: bool | None = None
     if clauses:
-        match, _ = conditions.evaluate(clauses, lambda k: record.values[k][pos : pos + 1])
-        where_match = bool(record.eligible[pos] and match[0])
+        match, defined = conditions.evaluate(clauses, lambda k: record.values[k][pos : pos + 1])
+        where_defined = bool(record.eligible[pos] and defined[0])
+        where_match = bool(match[0]) if where_defined else None
     ready_all = bool(record.ready(columns)[pos]) if columns else bool(record.eligible[pos])
     point_out = dict(
         t=resolved_t,
@@ -554,6 +558,7 @@ def _read_single_point(
         symbol=meta["symbol"],
         status=meta["status"],
         reason=meta.get("reason"),
+        tick_size=meta["tick"] / PX,
         covered=covered,
         printed=printed,
         eligible=ready_all,
@@ -573,6 +578,7 @@ def _read_single_point(
         values=vals,
         unavailable=unavailable,
         session_warmup=warmup,
+        where_defined=where_defined,
         where_match=where_match,
     )
     if include_raw:
@@ -708,6 +714,7 @@ def inspect_window(
             )
             if un_count:
                 out["unassigned_count"] = un_count
+                out["unassigned_valid"] = un_valid
                 out["unassigned_missing"] = un_missing
             return out
         summary = _format_feature_summary(
@@ -938,12 +945,16 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
     """Format an inspection report as compact, paste-ready Markdown for AI collaboration."""
     m = report["meta"]
     price = report.get("price") or {}
-    px_digits = _price_digits(price.get("tick_size"))
-    if price.get("by_delivery"):
-        px_digits = max(
-            px_digits,
-            *(_price_digits(dp.get("tick_size")) for dp in price["by_delivery"]),
-        )
+    sessions_list = report.get("sessions") or []
+    point = report.get("point")
+    px_digits = max(
+        [
+            _price_digits(price.get("tick_size")),
+            *(_price_digits(s.get("tick_size")) for s in sessions_list),
+            *(_price_digits(dp.get("tick_size")) for dp in (price.get("by_delivery") or ())),
+            _price_digits(point.get("tick_size") if isinstance(point, dict) else None),
+        ]
+    )
     lines = [
         f"## Trading1s Snapshot · {m['product']}",
         (
@@ -981,7 +992,12 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
                 f"L `{_fmt_num(r['low'], px_digits)}` · C `{_fmt_num(r['close'], px_digits)}` · "
                 f"V `{r['volume']}`"
             )
-        if point.get("where_match") is not None:
+        if point.get("where_defined") is False:
+            reason = (
+                "ineligible second" if not point.get("base_eligible", True) else "missing input"
+            )
+            lines.append(f"- **Condition match at focus second:** `unevaluable` ({reason})")
+        elif point.get("where_match") is not None:
             lines.append(f"- **Condition match at focus second:** `{point['where_match']}`")
         if point["values"]:
             lines.append("")
@@ -1012,7 +1028,17 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
         for dp in price["by_delivery"]:
             if dp.get("open") is None:
                 continue
-            d_digits = _price_digits(dp.get("tick_size"))
+            d_deliv = dp.get("delivery")
+            d_digits = max(
+                [
+                    _price_digits(dp.get("tick_size")),
+                    *(
+                        _price_digits(s.get("tick_size"))
+                        for s in sessions_list
+                        if s.get("delivery") == d_deliv
+                    ),
+                ]
+            )
             net_ticks = (
                 f" ({_fmt_num(dp.get('net_ticks'), 2)} ticks)"
                 if dp.get("net_ticks") is not None
@@ -1106,6 +1132,12 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
                         f"`{_fmt_num(ds['last'])}` (`{_fmt_num(ds['delta'])}`) | "
                         f"`{_fmt_num(ds['min'])}` @ `{min_t}` | `{_fmt_num(ds['max'])}` @ "
                         f"`{max_t}` | `{ds['valid']} / {ds['missing']}` |"
+                    )
+                if s.get("unassigned_count"):
+                    un_missing = s.get("unassigned_missing", 0)
+                    un_valid = s.get("unassigned_valid", s["unassigned_count"] - un_missing)
+                    lines.append(
+                        f"| `{name}` | `(unassigned)` | — | — | — | `{un_valid} / {un_missing}` |"
                     )
         else:
             lines.append("| Input | Start → End (Δ) | Min @ UTC | Max @ UTC | Valid / Missing |")
@@ -1690,8 +1722,15 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
         raise ValueError(
             f"No completed decision second at {fmt_utc(resolved_t)} in pinned {product} dataset"
         )
+    raw_id = payload.get("id")
+    if raw_id is not None:
+        if not isinstance(raw_id, str) or not ANNOTATION_ID_RE.fullmatch(raw_id.strip()):
+            raise ValueError("Invalid annotation id (use 12–32 lowercase hex characters)")
+        ann_id = raw_id.strip()
+    else:
+        ann_id = uuid.uuid4().hex[:12]
     record = dict(
-        id=uuid.uuid4().hex[:12],
+        id=ann_id,
         created_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         product=product,
         tag=tag,
@@ -1724,6 +1763,14 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
     lock_path = path.with_suffix(".lock")
     with lock_path.open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        existing_items = _read_annotations(path)
+        for existing in existing_items:
+            if existing.get("id") == ann_id:
+                existing_body = {k: v for k, v in existing.items() if k != "created_at"}
+                incoming_body = {k: v for k, v in record.items() if k != "created_at"}
+                if existing_body == incoming_body:
+                    return existing
+                raise Conflict(f"Annotation id {ann_id!r} already exists with different content")
         with path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(record, sort_keys=True, allow_nan=False) + "\n")
     return record
@@ -1732,7 +1779,7 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
 def delete_annotation(annotation_id: str, *, path: Path | None = None) -> dict:
     """Remove an annotation by id atomically."""
     path = ANNOTATIONS if path is None else path
-    if not re.fullmatch(r"[a-f0-9]{12}", annotation_id):
+    if not ANNOTATION_ID_RE.fullmatch(annotation_id):
         raise ValueError("Invalid annotation id")
     if not path.is_file():
         raise FileNotFoundError("Annotation not found")

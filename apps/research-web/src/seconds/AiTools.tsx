@@ -55,15 +55,33 @@ export function SnapshotDrawer({
       : "",
   );
   const [busy, setBusy] = useState(false);
+  const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (initialSnapshot) {
+      reqSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setBusy(false);
       setSnapshot(initialSnapshot);
       setStatus("Clipboard unavailable; copy from the preview below.");
     }
   }, [initialSnapshot]);
 
   async function loadSnapshot(copyAfter: boolean) {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++reqSeqRef.current;
     setBusy(true);
     setStatus("");
     try {
@@ -80,10 +98,14 @@ export function SnapshotDrawer({
         note,
         includeSeries,
       });
-      const data = await api<InspectResponse>("seconds/inspect?" + q);
+      const data = await api<InspectResponse>("seconds/inspect?" + q, {
+        signal: controller.signal,
+      });
+      if (seq !== reqSeqRef.current || controller.signal.aborted) return;
       setSnapshot(data);
       if (copyAfter) {
         const ok = await copyText(data.markdown);
+        if (seq !== reqSeqRef.current || controller.signal.aborted) return;
         setStatus(
           ok
             ? "Copied Markdown snapshot to clipboard."
@@ -91,9 +113,11 @@ export function SnapshotDrawer({
         );
       }
     } catch (err) {
+      if (controller.signal.aborted || seq !== reqSeqRef.current) return;
       setStatus(String(err));
     } finally {
-      setBusy(false);
+      if (abortRef.current === controller) abortRef.current = null;
+      if (seq === reqSeqRef.current) setBusy(false);
     }
   }
 
@@ -139,7 +163,9 @@ export function SnapshotDrawer({
           <button
             type="button"
             onClick={async () => {
+              const seq = reqSeqRef.current;
               const ok = await copyText(snapshot.meta.inspect_command);
+              if (seq !== reqSeqRef.current) return;
               setStatus(
                 ok ? "Copied CLI command." : snapshot.meta.inspect_command,
               );
@@ -187,6 +213,8 @@ export function CasebookDrawer({
   onClearWriteError,
   onReloadAnnotations,
   onAnnotationWrite,
+  getPendingSaveId,
+  clearPendingSaveId,
   onJump,
   onApplyWhere,
   onClose,
@@ -210,6 +238,8 @@ export function CasebookDrawer({
   onClearWriteError: () => void;
   onReloadAnnotations: () => void;
   onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
+  getPendingSaveId: (draftKey: string) => string;
+  clearPendingSaveId: (draftKey: string) => void;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
   onClose: () => void;
@@ -234,7 +264,9 @@ export function CasebookDrawer({
 
   useEffect(() => {
     return () => {
+      activeOpRef.current += 1;
       compareAbortRef.current?.abort();
+      compareAbortRef.current = null;
     };
   }, []);
 
@@ -247,6 +279,20 @@ export function CasebookDrawer({
     pins,
     annVersion,
   });
+  const comparisonKeyRef = useRef(comparisonKey);
+  comparisonKeyRef.current = comparisonKey;
+
+  useEffect(() => {
+    if (compareAbortRef.current) {
+      compareAbortRef.current.abort();
+      compareAbortRef.current = null;
+      activeOpRef.current += 1;
+      setPendingOp((prev) => (prev === "compare" ? null : prev));
+    }
+    setComparison((prev) =>
+      prev && prev.key === comparisonKey ? prev : undefined,
+    );
+  }, [comparisonKey]);
   const activeComparison =
     comparison && comparison.key === comparisonKey
       ? comparison.data
@@ -294,24 +340,29 @@ export function CasebookDrawer({
       setStatus("Pin a decision second or zoom to an active session first.");
       return;
     }
+    const cleanNote = note.trim();
+    const draft = {
+      product,
+      tag: cleanTag,
+      polarity,
+      note: cleanNote,
+      start,
+      end,
+      at: targetAt,
+      candle,
+      step,
+      columns: selected,
+      where: where || null,
+      pins,
+    };
+    const draftKey = JSON.stringify(draft);
+    const id = getPendingSaveId(draftKey);
     const op = beginOperation("save");
     try {
       await onAnnotationWrite(() =>
-        writeApi<Annotation>("seconds/annotations", "POST", {
-          product,
-          tag: cleanTag,
-          polarity,
-          note: note.trim(),
-          start,
-          end,
-          at: targetAt,
-          candle,
-          step,
-          columns: selected,
-          where: where || null,
-          pins,
-        }),
+        writeApi<Annotation>("seconds/annotations", "POST", { id, ...draft }),
       );
+      clearPendingSaveId(draftKey);
       if (op !== activeOpRef.current) return;
       setNote("");
       setFilterTag(cleanTag);
@@ -363,10 +414,20 @@ export function CasebookDrawer({
         "seconds/annotations/compare?" + q,
         { signal: controller.signal },
       );
-      if (op !== activeOpRef.current || controller.signal.aborted) return;
+      if (
+        op !== activeOpRef.current ||
+        controller.signal.aborted ||
+        reqKey !== comparisonKeyRef.current
+      )
+        return;
       setComparison({ key: reqKey, data });
       const ok = await copyText(data.markdown);
-      if (op !== activeOpRef.current || controller.signal.aborted) return;
+      if (
+        op !== activeOpRef.current ||
+        controller.signal.aborted ||
+        reqKey !== comparisonKeyRef.current
+      )
+        return;
       setStatus(
         ok
           ? `Generalized #${targetTag} and copied Markdown for AI.`
@@ -377,6 +438,9 @@ export function CasebookDrawer({
       setComparison(undefined);
       setStatus(String(err));
     } finally {
+      if (compareAbortRef.current === controller) {
+        compareAbortRef.current = null;
+      }
       finishOperation(op);
     }
   }

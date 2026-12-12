@@ -1045,6 +1045,128 @@ def test_abstain_chronology_unassigned_cross_delivery_and_6j_tick_precision(tmp_
     assert rsi_cross["valid"] == 3 * n
     assert rsi_cross["missing"] == n
     assert rsi_cross["unassigned_count"] == n
+    assert rsi_cross["unassigned_valid"] == 0
+    assert rsi_cross["unassigned_missing"] == n
+    # Markdown cross-delivery table must include the unassigned row so counts reconcile.
+    md_cross = second_inspect.format_inspect_markdown(cross)
+    assert f"| `rsi_15` | `(unassigned)` | — | — | — | `0 / {n}` |" in md_cross
+
+
+def test_mixed_tick_regime_preserves_precision_and_unevaluable_where_point(tmp_path):
+    """Mixed tick regimes preserve fixed-point price precision; unevaluable where stays distinct."""
+    from datetime import UTC, datetime
+
+    root = tmp_path / "mixed_tick_store"
+    n = 5
+    # Two same-delivery 6J sessions spanning the June 22, 2015 tick change (0.000001 -> 0.0000005).
+    t_d1 = int(datetime(2015, 6, 19, 14, 0, 0, tzinfo=UTC).timestamp())
+    t_d2 = int(datetime(2015, 6, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    t_d3 = int(datetime(2015, 6, 23, 14, 0, 0, tzinfo=UTC).timestamp())
+    days: dict = {}
+    specs = [
+        ("2015-06-19", t_d1, "6JU5", "2015-09", "active", 1_000, 8_700_000, 8_700_000, 40.0),
+        ("2015-06-22", t_d2, "6JU5", "2015-09", "active", 500, 8_700_000, 8_700_500, float("nan")),
+        ("2015-06-23", t_d3, None, None, "abstain", 500, 0, 0, float("nan")),
+    ]
+    for day, start_s, sym, deliv, status, tick, px0, px1, rsi_val in specs:
+        if sym is not None:
+            folder = root / "6J" / day
+            folder.mkdir(parents=True)
+            raw = np.zeros((n, 6), np.int64)
+            raw[:, :4] = px0
+            raw[-1, 1] = px1
+            raw[-1, 3] = px1
+            raw[:, 4] = 2
+            raw[:, 5] = 0
+            path = folder / "rows.npz"
+            rsi_arr = np.full(n, rsi_val, np.float64)
+            np.savez(path, raw=raw, candle_1m=raw, rsi_15=rsi_arr)
+            rows_sha = digest(path)
+        else:
+            rows_sha = None
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=rows_sha,
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1,
+            symbol=sym,
+            delivery=deliv,
+            status=status,
+            reason="retain" if sym else "no_prior_session",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    seal = dict(
+        format=FORMAT,
+        product="6J",
+        edition=second_data.calendar_edition(),
+        code=second_data.calendar_code(),
+        days=days,
+        features={"rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes")},
+    )
+    pin = fingerprint(seal)
+    (root / "6J" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "6J" / "current").write_text(pin)
+    pins = {"6J": pin}
+
+    # 1. Mixed tick regime (0.000001 -> 0.0000005): tick_size is None (no single tick unit),
+    #    yet Markdown still formats 0.0087005 and Net 0.0000005 at 7 decimals.
+    mixed = second_inspect.inspect_window(
+        root,
+        "6J",
+        t_d1,
+        t_d2 + n,
+        ["rsi_15"],
+        at=t_d2 + n,
+        where="rsi_15 < 50",
+        pins=pins,
+        include_events=False,
+    )
+    assert mixed["price"]["tick_size"] is None
+    assert mixed["price"]["net_ticks"] is None
+    assert mixed["point"]["where_defined"] is False
+    assert mixed["point"]["where_match"] is None
+    md_mixed = second_inspect.format_inspect_markdown(mixed)
+    assert "0.0087005" in md_mixed
+    assert "0.0000005" in md_mixed
+    assert "ticks)" not in md_mixed
+    assert "`unevaluable` (missing input)" in md_mixed
+
+    # 2. Ineligible (abstain) second reports where_defined=False, where_match=None,
+    #    and Markdown reports `unevaluable` (ineligible second).
+    abstain_pt = second_inspect.read_point(
+        root, "6J", t_d3 + 1, ["rsi_15"], pins=pins, where="rsi_15 < 50"
+    )
+    assert abstain_pt is not None
+    assert abstain_pt["where_defined"] is False
+    assert abstain_pt["where_match"] is None
+    abstain_rep = second_inspect.inspect_window(
+        root,
+        "6J",
+        t_d3,
+        t_d3 + n,
+        ["rsi_15"],
+        at=t_d3 + 1,
+        where="rsi_15 < 50",
+        pins=pins,
+        include_events=False,
+    )
+    assert "`unevaluable` (ineligible second)" in second_inspect.format_inspect_markdown(
+        abstain_rep
+    )
+
+    # 3. Active second with finite value reports where_defined=True and boolean where_match.
+    active_pt = second_inspect.read_point(
+        root, "6J", t_d1 + 1, ["rsi_15"], pins=pins, where="rsi_15 < 50"
+    )
+    assert active_pt is not None
+    assert active_pt["where_defined"] is True
+    assert active_pt["where_match"] is True
+    assert active_pt["tick_size"] == 1_000 / PX
 
 
 def test_annotations_http_csrf_gate_and_roundtrip(tmp_path, monkeypatch):
@@ -1091,15 +1213,42 @@ def test_annotations_http_csrf_gate_and_roundtrip(tmp_path, monkeypatch):
             assert err.value.code == 400
         assert not ann_path.exists()
 
-        # Valid header saves and reads back via GET.
+        # Valid header saves with a client-supplied stable id and is idempotent on retry.
+        client_id = "0123456789abcdef"
+        idempotent_payload = json.dumps({**json.loads(payload), "id": client_id}).encode()
         good = {"Content-Type": "application/json", bar_cli.WRITE_HEADER: "research-web"}
         with urllib.request.urlopen(
-            urllib.request.Request(base, data=payload, method="POST", headers=good)
+            urllib.request.Request(base, data=idempotent_payload, method="POST", headers=good)
         ) as resp:
             created = json.load(resp)
+        assert created["id"] == client_id
+        # Retrying the identical payload with the same client id returns the existing record.
+        with urllib.request.urlopen(
+            urllib.request.Request(base, data=idempotent_payload, method="POST", headers=good)
+        ) as resp:
+            retried = json.load(resp)
+        assert retried == created
         with urllib.request.urlopen(f"{base}?product=GC") as resp:
             listed = json.load(resp)["annotations"]
-        assert [a["id"] for a in listed] == [created["id"]]
+        assert [a["id"] for a in listed] == [client_id]
+
+        # Reusing the same client id with different content returns 409 Conflict.
+        conflict_payload = json.dumps(
+            {**json.loads(payload), "id": client_id, "note": "Different note"}
+        ).encode()
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(
+                urllib.request.Request(base, data=conflict_payload, method="POST", headers=good)
+            )
+        assert err.value.code == 409
+
+        # Invalid client id returns 400.
+        bad_id_payload = json.dumps({**json.loads(payload), "id": "not-valid-id!"}).encode()
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(
+                urllib.request.Request(base, data=bad_id_payload, method="POST", headers=good)
+            )
+        assert err.value.code == 400
 
         # DELETE without or with wrong header must be rejected and leave record intact.
         del_url = f"{base}?id={created['id']}"

@@ -26,7 +26,11 @@ try {
     failures.push(`page error: ${error.message}`),
   );
   page.on("console", (message) => {
-    if (expectCompareError && /status of 500/.test(message.text())) return;
+    if (
+      expectCompareError &&
+      /status of 500|net::ERR_FAILED/.test(message.text())
+    )
+      return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
 
@@ -210,10 +214,11 @@ try {
   }
   await applyBtn.waitFor();
 
-  // Fail BOTH the first Find request AND the first condition-bearing window request with 500,
-  // then retry Apply with the identical condition and verify BOTH recover and match both tags.
+  // Fail the first Find, condition-bearing window, AND condition-bearing pinned point
+  // requests with 500, then retry Apply with the identical condition and verify ALL THREE recover.
   let failFindOnce = true;
   let failWinOnce = true;
+  let failPointOnce = true;
   expectCompareError = true;
   await page.route("**/api/seconds/find*", async (route) => {
     if (failFindOnce && route.request().url().includes(revA)) {
@@ -240,11 +245,25 @@ try {
     }
     await route.continue();
   });
+  await page.route("**/api/seconds/point*", async (route) => {
+    const u = route.request().url();
+    if (failPointOnce && u.includes(revA) && u.includes("where=")) {
+      failPointOnce = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Simulated point failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
 
   await applyBtn.click();
   await page.getByLabel("Condition clauses").waitFor();
   await page.getByText(/Simulated find failure/).waitFor();
   await page.getByText(/Simulated window failure/).waitFor();
+  await readout.getByText(/Simulated point failure/).waitFor();
   expectCompareError = false;
 
   const findRetry = page.waitForResponse(
@@ -260,16 +279,41 @@ try {
       r.url().includes("where=") &&
       r.status() === 200,
   );
+  const pointRetry = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/point") &&
+      r.url().includes(revA) &&
+      r.url().includes("where=") &&
+      r.status() === 200,
+  );
   await page.getByRole("button", { name: "Apply" }).click();
-  const [findResp, winResp] = await Promise.all([findRetry, winRetry]);
+  const [findResp, winResp, pointResp] = await Promise.all([
+    findRetry,
+    winRetry,
+    pointRetry,
+  ]);
   const findData = await findResp.json();
   const winData = await winResp.json();
+  const pointData = await pointResp.json();
   if (!winData.blocks?.length) {
     failures.push("retried window request returned no blocks");
   }
   if ((await page.getByText(/Simulated window failure/).count()) !== 0) {
     failures.push("window error remained after identical Apply retry");
   }
+  if (
+    !pointData.point ||
+    pointData.point.where_defined !== true ||
+    pointData.point.where_match !== true
+  ) {
+    failures.push(
+      `retried pinned point did not recover cleanly: ${JSON.stringify(pointData)}`,
+    );
+  }
+  if ((await readout.getByText(/Simulated point failure/).count()) !== 0) {
+    failures.push("pinned point error remained after identical Apply retry");
+  }
+  await readout.getByText(/Condition: matched/).waitFor();
   if (findData.total_stretches < 2) {
     failures.push(
       `retried Find on revA returned fewer than 2 stretches: ${JSON.stringify(findData)}`,
@@ -311,17 +355,17 @@ try {
     );
   }
 
-  // 4b. Delayed Next cancelled by Escape: late Next response must NOT restore pin,
-  //     and a fresh Next afterward works cleanly.
-  let delayNextOnce = true;
+  // 4b. Delayed Next cancelled by Escape AND by live chart gesture (wheel/pan):
+  //     late Next response must NOT restore pin, and a fresh Next afterward works cleanly.
+  let delayNextCount = 2;
   let releaseNext;
   let sawDelayedNext;
-  const nextSeen = new Promise((resolve) => {
+  let nextSeen = new Promise((resolve) => {
     sawDelayedNext = resolve;
   });
   await page.route("**/api/seconds/find*", async (route) => {
-    if (delayNextOnce && route.request().url().includes("step_only=1")) {
-      delayNextOnce = false;
+    if (delayNextCount > 0 && route.request().url().includes("step_only=1")) {
+      delayNextCount -= 1;
       sawDelayedNext();
       await new Promise((resolve) => {
         releaseNext = resolve;
@@ -339,6 +383,29 @@ try {
   if ((await readout.getByRole("button", { name: /Pinned/ }).count()) !== 0) {
     failures.push("delayed Next response restored Pinned state after Escape");
   }
+
+  // Now test cancelling a delayed Next via a live chart wheel-zoom gesture.
+  nextSeen = new Promise((resolve) => {
+    sawDelayedNext = resolve;
+  });
+  await page.getByRole("button", { name: /Next/ }).click();
+  await nextSeen;
+  const plotBox = await page.locator(".plot canvas").first().boundingBox();
+  if (plotBox) {
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.5,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    await page.mouse.wheel(0, -180);
+  }
+  releaseNext?.();
+  await page.waitForTimeout(150);
+  if ((await readout.getByRole("button", { name: /Pinned/ }).count()) !== 0) {
+    failures.push(
+      "delayed Next response restored Pinned state after chart gesture",
+    );
+  }
+
   await page.getByLabel("Jump to UTC timestamp").fill("2021-11-22 14:00:01");
   await page.getByLabel("Jump to UTC timestamp").press("Enter");
   await page.getByText(/Pinned 2021-11-22 14:00:01 UTC/).waitFor();
@@ -474,24 +541,102 @@ try {
     failures.push("Delete stayed disabled after Save completed");
   }
 
-  // 6. Clipboard fallback test:
+  // 5c. Lost-response committed POST & DELETE reconciliation + client-ID idempotency:
+  //     Commit POST on the server, abort the response, verify list reconciles automatically
+  //     to 4 items AND retrying Save sends the identical ID without duplicating.
+  //     Then commit DELETE on the server, abort the response, verify list reconciles back to 3.
+  let lostPostOnce = true;
+  let lostDeleteOnce = true;
+  const seenLostPostIds = [];
+  await page.route("**/api/seconds/annotations*", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      const body = req.postDataJSON();
+      if (body?.note === "Lost response note") {
+        seenLostPostIds.push(body.id);
+        if (lostPostOnce) {
+          lostPostOnce = false;
+          await route.fetch(); // committed on server
+          await route.abort("failed"); // lost response
+          return;
+        }
+      }
+    } else if (req.method() === "DELETE" && lostDeleteOnce) {
+      lostDeleteOnce = false;
+      await route.fetch(); // committed delete on server
+      await route.abort("failed"); // lost response
+      return;
+    }
+    await route.continue();
+  });
+
+  expectCompareError = true;
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer.getByLabel("Pattern note").fill("Lost response note");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  // List must reconcile automatically even though POST response was lost!
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await jumpedDrawer.getByText(/Lost response note/).waitFor();
+  expectCompareError = false;
+
+  // Retry clicking Save with the identical draft: must send same ID and stay at 4 (no duplicate).
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await jumpedDrawer
+    .getByText(/Saved positive example under #rsi_hl/)
+    .waitFor();
+  if (
+    seenLostPostIds.length !== 2 ||
+    !seenLostPostIds[0] ||
+    seenLostPostIds[0] !== seenLostPostIds[1]
+  ) {
+    failures.push(
+      `retried save after lost response did not reuse stable id: ${JSON.stringify(seenLostPostIds)}`,
+    );
+  }
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+
+  // Delete that committed item with a lost response: list must reconcile back to 3 immediately.
+  expectCompareError = true;
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenLostPostIds[0]}` })
+    .click();
+  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+  expectCompareError = false;
+
+  // 6. Clipboard & drawer cancellation guards:
   //    (a) delayed Copy for AI interrupted by opening Tags must NOT replace Tags with Snapshot;
-  //    (b) fresh Copy for AI with rejecting clipboard opens Snapshot prefilled, and Escape clears it.
+  //    (b) with Snapshot open, Copy for AI interrupted by Snapshot's Close must NOT reopen Snapshot;
+  //    (c) Build & Copy Markdown interrupted by Close must NOT write clipboard after unmount;
+  //    (d) Compare interrupted by toggling a chart input must NOT write clipboard or stay disabled;
+  //    (e) fresh Copy for AI with rejecting clipboard opens Snapshot prefilled, and Escape clears it.
   await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = true;
     Object.defineProperty(navigator, "clipboard", {
-      value: { writeText: () => Promise.reject(new Error("denied")) },
+      value: {
+        writeText: (text) => {
+          window.__clipWrites.push(text);
+          return window.__rejectClip
+            ? Promise.reject(new Error("denied"))
+            : Promise.resolve();
+        },
+      },
       configurable: true,
     });
   });
-  let delayInspectOnce = true;
+  let delayInspectRemaining = 3;
   let releaseInspect;
   let sawInspect;
-  const inspectSeen = new Promise((resolve) => {
+  let inspectSeen = new Promise((resolve) => {
     sawInspect = resolve;
   });
   await page.route("**/api/seconds/inspect*", async (route) => {
-    if (delayInspectOnce) {
-      delayInspectOnce = false;
+    if (delayInspectRemaining > 0) {
+      delayInspectRemaining -= 1;
       sawInspect();
       await new Promise((resolve) => {
         releaseInspect = resolve;
@@ -502,6 +647,7 @@ try {
     await route.continue();
   });
   await jumpedDrawer.getByRole("button", { name: "Close" }).click();
+  // (a) Toolbar Copy for AI -> open Tags -> release: must not replace Tags.
   await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
   await inspectSeen;
   await page.getByRole("button", { name: /Tags \(3\)/ }).click();
@@ -512,8 +658,105 @@ try {
     failures.push("delayed Copy for AI fallback replaced open Tags drawer");
   }
 
-  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
+  // (b) Open Snapshot -> start toolbar Copy for AI -> click Snapshot Close -> release:
+  //     must NOT reopen Snapshot or write clipboard.
+  await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = true;
+  });
+  await page.getByRole("button", { name: "Snapshot", exact: true }).click();
   const snapDrawer = page.getByRole("region", { name: "AI Snapshot" });
+  await snapDrawer.waitFor();
+  inspectSeen = new Promise((resolve) => {
+    sawInspect = resolve;
+  });
+  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
+  await inspectSeen;
+  await snapDrawer.getByRole("button", { name: "Close" }).click();
+  releaseInspect?.();
+  await page.waitForTimeout(150);
+  if ((await snapDrawer.count()) !== 0) {
+    failures.push("delayed Copy for AI reopened Snapshot after Close");
+  }
+  if ((await page.evaluate(() => window.__clipWrites.length)) !== 0) {
+    failures.push("delayed Copy for AI wrote clipboard after Snapshot Close");
+  }
+
+  // (c) Open Snapshot -> start Build & Copy Markdown -> click Close -> release:
+  //     must NOT write clipboard after unmount.
+  await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = false;
+  });
+  await page.getByRole("button", { name: "Snapshot", exact: true }).click();
+  await snapDrawer.waitFor();
+  inspectSeen = new Promise((resolve) => {
+    sawInspect = resolve;
+  });
+  await snapDrawer
+    .getByRole("button", { name: "Build & Copy Markdown" })
+    .click();
+  await inspectSeen;
+  await snapDrawer.getByRole("button", { name: "Close" }).click();
+  releaseInspect?.();
+  await page.waitForTimeout(150);
+  if ((await page.evaluate(() => window.__clipWrites.length)) !== 0) {
+    failures.push("SnapshotDrawer wrote clipboard after unmount");
+  }
+
+  // (d) Open Tags -> start delayed Compare -> toggle chart input -> release:
+  //     must NOT write clipboard, must hide preview, and must re-enable Compare.
+  await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = false;
+  });
+  let delayCompareOnce = true;
+  let releaseComp;
+  let sawComp;
+  const compSeen = new Promise((resolve) => {
+    sawComp = resolve;
+  });
+  await page.route("**/api/seconds/annotations/compare*", async (route) => {
+    if (delayCompareOnce) {
+      delayCompareOnce = false;
+      sawComp();
+      await new Promise((resolve) => {
+        releaseComp = resolve;
+      });
+      await route.continue().catch(() => {});
+      return;
+    }
+    await route.continue();
+  });
+  await page.getByRole("button", { name: /Tags \(3\)/ }).click();
+  const tagsForComp = page.getByRole("region", { name: "Pattern Casebook" });
+  await tagsForComp.waitFor();
+  const compBtnForGuard = tagsForComp.getByRole("button", {
+    name: /Compare #rsi_hl/,
+  });
+  await compBtnForGuard.click();
+  await compSeen;
+  // Toggle an input in the sidebar so `selected` changes while Compare is in flight.
+  const allInputs = page.getByRole("region", { name: "All inputs" });
+  await allInputs.getByRole("checkbox", { name: /rsi_15/ }).click();
+  releaseComp?.();
+  await page.waitForTimeout(150);
+  if ((await page.evaluate(() => window.__clipWrites.length)) !== 0) {
+    failures.push("stale Compare wrote clipboard after chart inputs changed");
+  }
+  if (await compBtnForGuard.isDisabled()) {
+    failures.push("Compare stayed disabled after chart inputs cancelled it");
+  }
+  // Restore rsi_15 selection and close Tags.
+  await allInputs.getByRole("checkbox", { name: /rsi_15/ }).click();
+  await tagsForComp.getByRole("button", { name: "Close" }).click();
+
+  // (e) Fresh Copy for AI with rejecting clipboard opens Snapshot prefilled, and Escape clears it.
+  await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = true;
+  });
+  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
   await snapDrawer.waitFor();
   const previewVal = await snapDrawer
     .getByLabel("Snapshot Markdown preview")

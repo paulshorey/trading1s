@@ -82,6 +82,7 @@ export type ExactPoint = {
     { readiness?: string; session_warmup?: SessionWarmup }
   >;
   session_warmup: Record<string, SessionWarmup>;
+  where_defined: boolean | null;
   where_match: boolean | null;
 };
 export type Polarity = "positive" | "negative" | "note";
@@ -185,6 +186,12 @@ export function buildInspectQuery({
   if (note && note.trim()) q.set("note", note.trim());
   if (includeSeries) q.set("series", "1");
   return q;
+}
+
+export function newAnnotationId(): string {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function writeApi<T>(

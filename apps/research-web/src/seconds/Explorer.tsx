@@ -298,6 +298,8 @@ export function Explorer({
   onClearWriteError,
   onReloadAnnotations,
   onAnnotationWrite,
+  getPendingSaveId,
+  clearPendingSaveId,
 }: {
   timeline: Timeline;
   product: string;
@@ -315,6 +317,8 @@ export function Explorer({
   onClearWriteError: () => void;
   onReloadAnnotations: () => void;
   onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
+  getPendingSaveId: (draftKey: string) => string;
+  clearPendingSaveId: (draftKey: string) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -728,12 +732,17 @@ export function Explorer({
                   {exactPinned.raw_ohlcv.volume}
                 </small>
               )}
-              {exactPinned.where_match !== null && (
-                <small>
-                  Condition:{" "}
-                  {exactPinned.where_match ? "matched" : "not matched"}
-                </small>
-              )}
+              {exactPinned.where_defined !== null &&
+                exactPinned.where_defined !== undefined && (
+                  <small>
+                    Condition:{" "}
+                    {!exactPinned.where_defined
+                      ? "unevaluable"
+                      : exactPinned.where_match
+                        ? "matched"
+                        : "not matched"}
+                  </small>
+                )}
               {selected.map((k) => {
                 const rawVal = exactPinned.values[k];
                 const value =
@@ -986,7 +995,10 @@ export function Explorer({
           where={where}
           pins={timeline.pins}
           initialSnapshot={drawer.initial}
-          onClose={() => setDrawer(null)}
+          onClose={() => {
+            cancelCopy();
+            setDrawer(null);
+          }}
         />
       )}
       {drawer?.kind === "casebook" && (
@@ -1010,6 +1022,8 @@ export function Explorer({
           onClearWriteError={onClearWriteError}
           onReloadAnnotations={onReloadAnnotations}
           onAnnotationWrite={onAnnotationWrite}
+          getPendingSaveId={getPendingSaveId}
+          clearPendingSaveId={clearPendingSaveId}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {
             cancelStep();
@@ -1020,7 +1034,10 @@ export function Explorer({
             setShowWhere(true);
             setDrawer(null);
           }}
-          onClose={() => setDrawer(null)}
+          onClose={() => {
+            cancelCopy();
+            setDrawer(null);
+          }}
         />
       )}
       <div className="plot">
@@ -1030,7 +1047,9 @@ export function Explorer({
           content={model}
           minSpan={10}
           formatTime={format}
+          onNavigate={cancelStep}
           onView={(v, settled) => {
+            if (!settled) cancelStep();
             if (settled) setView(v);
           }}
           onCursor={(c) => setCursor(c?.index ?? null)}
