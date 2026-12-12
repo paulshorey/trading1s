@@ -1,8 +1,29 @@
-"""A ridge baseline fitted on the frozen decision inputs in bounded space."""
+"""Models, causal lagged feature builders, and bracket labels on one-second decisions."""
+
+import math
+from dataclasses import dataclass
 
 import numpy as np
+from numba import njit
+from scipy.stats import rankdata
 
 ALPHA = 1.0
+
+# Exit reason codes returned by `forward_bracket`.
+EXIT_TARGET = np.int8(1)
+EXIT_TIME = np.int8(0)
+EXIT_STOP = np.int8(-1)
+EXIT_NONE = np.int8(-2)
+
+# Default regularized HistGradientBoosting hyperparameters (aligned with research studies).
+GBDT_DEFAULTS = dict(
+    max_iter=200,
+    learning_rate=0.05,
+    max_depth=5,
+    min_samples_leaf=200,
+    l2_regularization=1.0,
+    early_stopping=False,
+)
 
 
 def fit(batches, width):
@@ -43,3 +64,437 @@ def predict(model, inputs):
     return (inputs - model["center"]) / model["scale"] @ model["coefficients"] + model[
         "intercept_ticks"
     ]
+
+
+def validate_lags(lags):
+    """Validate and normalize a non-empty sequence of distinct non-negative integer lags."""
+    raw = tuple(lags)
+    if not raw:
+        raise ValueError("Lags must be a non-empty sequence of non-negative integers")
+    out = []
+    for lag in raw:
+        if isinstance(lag, bool) or not isinstance(lag, (int, np.integer)) or int(lag) < 0:
+            raise ValueError(f"Lag must be a non-negative integer, got {lag!r}")
+        out.append(int(lag))
+    if len(set(out)) != len(out):
+        raise ValueError(f"Lags must be distinct, got {out!r}")
+    return tuple(out)
+
+
+def lagged_feature_names(columns, lags):
+    """Canonical lagged feature names (e.g. `rsi_15`, `rsi_15@lag60s`, `rsi_15@lag300s`)."""
+    checked = validate_lags(lags)
+    names = []
+    for col in columns:
+        for lag in checked:
+            names.append(col if lag == 0 else f"{col}@lag{lag}s")
+    return names
+
+
+def build_lagged_matrix(values_by_col, columns, lags, indices):
+    """Build a strictly causal same-day lagged feature matrix and canonical column names.
+
+    For each column in `columns` and non-negative integer `lag` in `lags`, reads row
+    `idx - lag` strictly within the supplied day arrays (never peeking ahead and never
+    wrapping around negative indices; rows with `idx < lag` are filled with `np.nan`).
+    `indices` may be a 1D integer index array or a boolean mask over the day.
+    """
+    cols = list(columns)
+    checked_lags = validate_lags(lags)
+    names = lagged_feature_names(cols, checked_lags)
+
+    idx_arr = np.asarray(indices)
+    if idx_arr.ndim != 1:
+        raise ValueError("indices must be a 1D index array or boolean mask")
+    if idx_arr.dtype == bool:
+        idx = np.flatnonzero(idx_arr).astype(np.int64, copy=False)
+    else:
+        idx = idx_arr.astype(np.int64, copy=False)
+
+    n_rows = len(idx)
+    n_cols = len(names)
+    if not cols:
+        return np.empty((n_rows, 0), dtype=np.float64), names
+
+    day_len = len(values_by_col[cols[0]])
+    for col in cols[1:]:
+        if len(values_by_col[col]) != day_len:
+            raise ValueError(f"Column {col!r} length does not match day length {day_len}")
+    if idx_arr.dtype == bool and len(idx_arr) != day_len:
+        raise ValueError("Boolean indices length must match day length")
+    if n_rows and (int(idx.min()) < 0 or int(idx.max()) >= day_len):
+        raise IndexError("Selected row indices are out of bounds for the day")
+
+    matrix = np.full((n_rows, n_cols), np.nan, dtype=np.float64)
+    if not n_rows:
+        return matrix, names
+
+    out_col = 0
+    for col in cols:
+        series = np.asarray(values_by_col[col], dtype=np.float64)
+        for lag in checked_lags:
+            shifted = idx - lag
+            valid = shifted >= 0
+            if valid.any():
+                matrix[valid, out_col] = series[shifted[valid]]
+            out_col += 1
+    return matrix, names
+
+
+def horizon_vol_ticks(vol_ticks, horizon):
+    """Scale 1-minute volatility in ticks to `horizon` seconds, floored at 1 tick."""
+    return max(1.0, float(vol_ticks) * math.sqrt(horizon / 60.0))
+
+
+def bracket_distances_ticks(vol_ticks, horizon, stop_vol, target_vol):
+    """Volatility-scaled stop and target distances in ticks (each floored at 1 tick)."""
+    scale = horizon_vol_ticks(vol_ticks, horizon)
+    stop_dist = max(1.0, float(stop_vol) * scale) if stop_vol is not None else None
+    target_dist = max(1.0, float(target_vol) * scale) if target_vol is not None else None
+    return stop_dist, target_dist
+
+
+@njit(cache=True)
+def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sides, tick):
+    n = len(eligible)
+    hit_target = np.full(n, np.nan, dtype=np.float64)
+    pnl_ticks = np.full(n, np.nan, dtype=np.float64)
+    exit_reason = np.full(n, np.int8(-2), dtype=np.int8)
+    ambiguous = np.zeros(n, dtype=np.bool_)
+
+    if horizon >= n:
+        return hit_target, pnl_ticks, exit_reason, ambiguous
+
+    gaps = np.zeros(n + 1, dtype=np.int64)
+    for k in range(n):
+        gaps[k + 1] = gaps[k] + (0 if eligible[k] else 1)
+
+    sqrt_scale = math.sqrt(horizon / 60.0)
+    limit = n - horizon
+    for i in range(limit):
+        way = sides[i]
+        if way == 0:
+            continue
+        if gaps[i + horizon + 1] != gaps[i]:
+            continue
+        if raw[i, 4] <= 0 or raw[i + horizon, 4] <= 0:
+            continue
+        vol = vol_ticks[i]
+        if not np.isfinite(vol) or vol <= 0.0:
+            continue
+
+        scale = vol * sqrt_scale
+        if scale < 1.0:
+            scale = 1.0
+        stop_dist = stop_vol * scale
+        if stop_dist < 1.0:
+            stop_dist = 1.0
+        target_dist = target_vol * scale
+        if target_dist < 1.0:
+            target_dist = 1.0
+
+        entry_px = float(raw[i, 3])
+        if way > 0:
+            stop_px = entry_px - stop_dist * tick
+            target_px = entry_px + target_dist * tick
+        else:
+            stop_px = entry_px + stop_dist * tick
+            target_px = entry_px - target_dist * tick
+
+        decided = False
+        for j in range(i + 1, i + horizon + 1):
+            if raw[j, 4] <= 0:
+                continue
+            bar_open = float(raw[j, 0])
+            bar_high = float(raw[j, 1])
+            bar_low = float(raw[j, 2])
+            if way > 0:
+                stopped = bar_low <= stop_px
+                reached = bar_high >= target_px
+            else:
+                stopped = bar_high >= stop_px
+                reached = bar_low <= target_px
+            if stopped or reached:
+                if stopped and reached:
+                    ambiguous[i] = True
+                if stopped:
+                    if way > 0:
+                        fill_px = bar_open if bar_open < stop_px else stop_px
+                    else:
+                        fill_px = bar_open if bar_open > stop_px else stop_px
+                    hit_target[i] = 0.0
+                    pnl_ticks[i] = way * (fill_px - entry_px) / tick
+                    exit_reason[i] = np.int8(-1)
+                else:
+                    hit_target[i] = 1.0
+                    pnl_ticks[i] = way * (target_px - entry_px) / tick
+                    exit_reason[i] = np.int8(1)
+                decided = True
+                break
+
+        if not decided:
+            exit_px = float(raw[i + horizon, 3])
+            hit_target[i] = 0.0
+            pnl_ticks[i] = way * (exit_px - entry_px) / tick
+            exit_reason[i] = np.int8(0)
+
+    return hit_target, pnl_ticks, exit_reason, ambiguous
+
+
+def forward_bracket(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, side, tick):
+    """Strictly causal same-day volatility-scaled bracket outcome labels.
+
+    Requires full eligible coverage across `[i, i + horizon]`, observed entry and horizon
+    endpoint bars (`raw[:, 4] > 0`), and positive finite `vol_ticks[i]`. Stop and target
+    distances scale from `max(1.0, vol_ticks * sqrt(horizon / 60))` (each floored at 1 tick).
+    Simultaneous same-second stop and target touches are marked `ambiguous=True` and
+    conservatively resolved as stop hits (with gap-aware adverse fill if the bar opened
+    beyond the stop).
+
+    Returns `(hit_target, pnl_ticks, exit_reason, ambiguous)`.
+    """
+    raw_arr = np.ascontiguousarray(raw, dtype=np.int64)
+    elig_arr = np.ascontiguousarray(eligible, dtype=np.bool_)
+    vol_arr = np.ascontiguousarray(vol_ticks, dtype=np.float64)
+    n = len(elig_arr)
+    if raw_arr.ndim != 2 or raw_arr.shape != (n, 6):
+        raise ValueError("raw must have shape (n, 6)")
+    if len(vol_arr) != n:
+        raise ValueError("vol_ticks length must match raw")
+    if isinstance(horizon, bool) or not isinstance(horizon, (int, np.integer)) or int(horizon) <= 0:
+        raise ValueError("horizon must be a positive integer")
+    if not np.isfinite(stop_vol) or stop_vol <= 0 or not np.isfinite(target_vol) or target_vol <= 0:
+        raise ValueError("stop_vol and target_vol must be positive finite numbers")
+    if not np.isfinite(tick) or tick <= 0:
+        raise ValueError("tick must be a positive finite number")
+
+    if np.ndim(side) == 0:
+        if side not in (-1, 1):
+            raise ValueError("side must be -1 or +1")
+        sides = np.full(n, int(side), dtype=np.int8)
+    else:
+        sides = np.ascontiguousarray(side, dtype=np.int8)
+        if sides.shape != (n,) or not np.isin(sides, (-1, 0, 1)).all():
+            raise ValueError("side array must have length n with values in {-1, 0, 1}")
+
+    return _forward_bracket_kernel(
+        raw_arr,
+        elig_arr,
+        vol_arr,
+        int(horizon),
+        float(stop_vol),
+        float(target_vol),
+        sides,
+        float(tick),
+    )
+
+
+@dataclass
+class FittedGBDT:
+    """HistGradientBoosting wrapper handling all-NaN columns and constant targets."""
+
+    kind: str
+    estimator: object | None
+    active_columns: np.ndarray
+    width: int
+    params: dict
+    constant_value: float | None = None
+
+
+def _prepare_gbdt_inputs(x, y):
+    x_arr = np.asarray(x, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    if x_arr.ndim != 2:
+        raise ValueError("x_train must be a 2D array")
+    if y_arr.ndim != 1 or len(y_arr) != len(x_arr):
+        raise ValueError("y_train must be a 1D array matching x_train rows")
+    if x_arr.shape[1] == 0:
+        raise ValueError("x_train must have at least one feature column")
+    known = np.isfinite(y_arr)
+    if int(known.sum()) < 2:
+        raise ValueError("Fitting needs at least two eligible training examples")
+    return x_arr[known], y_arr[known]
+
+
+def _gbdt_params(n_samples, seed, overrides):
+    params = dict(GBDT_DEFAULTS)
+    params["random_state"] = int(seed)
+    if "min_samples_leaf" not in overrides:
+        params["min_samples_leaf"] = min(params["min_samples_leaf"], max(2, n_samples // 10))
+    params.update(overrides)
+    return params
+
+
+def fit_gbdt_regressor(x_train, y_train, *, seed=2026, **kwargs):
+    """Fit a regularized HistGradientBoostingRegressor on finite training targets."""
+    from sklearn.ensemble import HistGradientBoostingRegressor
+
+    x_clean, y_clean = _prepare_gbdt_inputs(x_train, y_train)
+    active = ~np.isnan(x_clean).all(axis=0)
+    params = _gbdt_params(len(y_clean), seed, kwargs)
+    if not active.any():
+        return FittedGBDT(
+            kind="gbdt_regressor",
+            estimator=None,
+            active_columns=active,
+            width=x_clean.shape[1],
+            params=params,
+            constant_value=float(np.mean(y_clean)),
+        )
+    estimator = HistGradientBoostingRegressor(**params)
+    estimator.fit(x_clean[:, active], y_clean)
+    return FittedGBDT(
+        kind="gbdt_regressor",
+        estimator=estimator,
+        active_columns=active,
+        width=x_clean.shape[1],
+        params=params,
+    )
+
+
+def predict_gbdt_regressor(model, x):
+    """Predict continuous targets from a fitted GBDT regressor."""
+    x_arr = np.asarray(x, dtype=np.float64)
+    if x_arr.ndim != 2 or x_arr.shape[1] != model.width:
+        raise ValueError(f"Expected 2D input with {model.width} columns")
+    if len(x_arr) == 0:
+        return np.empty(0, dtype=np.float64)
+    if model.estimator is None:
+        return np.full(len(x_arr), float(model.constant_value), dtype=np.float64)
+    return np.asarray(model.estimator.predict(x_arr[:, model.active_columns]), dtype=np.float64)
+
+
+def fit_gbdt_classifier(x_train, y_train, *, seed=2026, **kwargs):
+    """Fit a regularized HistGradientBoostingClassifier on binary `{0, 1}` targets."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    x_clean, y_clean = _prepare_gbdt_inputs(x_train, y_train)
+    binary = (y_clean > 0.5).astype(np.int8)
+    active = ~np.isnan(x_clean).all(axis=0)
+    params = _gbdt_params(len(binary), seed, kwargs)
+    classes = np.unique(binary)
+    if not active.any() or len(classes) < 2:
+        return FittedGBDT(
+            kind="gbdt_classifier",
+            estimator=None,
+            active_columns=active,
+            width=x_clean.shape[1],
+            params=params,
+            constant_value=float(binary.mean()),
+        )
+    estimator = HistGradientBoostingClassifier(**params)
+    estimator.fit(x_clean[:, active], binary)
+    return FittedGBDT(
+        kind="gbdt_classifier",
+        estimator=estimator,
+        active_columns=active,
+        width=x_clean.shape[1],
+        params=params,
+    )
+
+
+def predict_gbdt_proba(model, x):
+    """Predict positive-class probabilities in `[0.0, 1.0]` from a fitted GBDT classifier."""
+    x_arr = np.asarray(x, dtype=np.float64)
+    if x_arr.ndim != 2 or x_arr.shape[1] != model.width:
+        raise ValueError(f"Expected 2D input with {model.width} columns")
+    if len(x_arr) == 0:
+        return np.empty(0, dtype=np.float64)
+    if model.estimator is None:
+        return np.full(len(x_arr), float(model.constant_value), dtype=np.float64)
+    proba = np.asarray(
+        model.estimator.predict_proba(x_arr[:, model.active_columns])[:, 1], dtype=np.float64
+    )
+    return np.clip(proba, 0.0, 1.0)
+
+
+def _spearman(x, y):
+    if len(x) < 2:
+        return None
+    rx = rankdata(x)
+    ry = rankdata(y)
+    rx = rx - rx.mean()
+    ry = ry - ry.mean()
+    denom = float(np.sqrt((rx @ rx) * (ry @ ry)))
+    if denom <= 0.0 or not np.isfinite(denom):
+        return None
+    corr = float((rx @ ry) / denom)
+    return corr if np.isfinite(corr) else None
+
+
+def regression_metrics(y_true, pred, baseline_mean):
+    """Compute regression quality against a constant or per-row baseline forecast."""
+    y = np.asarray(y_true, dtype=np.float64)
+    p = np.asarray(pred, dtype=np.float64)
+    b = np.broadcast_to(np.asarray(baseline_mean, dtype=np.float64), y.shape)
+    ok = np.isfinite(y) & np.isfinite(p) & np.isfinite(b)
+    if not ok.any():
+        raise ValueError("Regression metrics require at least one finite observation")
+    y, p, b = y[ok], p[ok], b[ok]
+    err = p - y
+    base_err = b - y
+    mse = float(np.mean(err * err))
+    base_mse = float(np.mean(base_err * base_err))
+    return dict(
+        count=len(y),
+        mae=float(np.mean(np.abs(err))),
+        rmse=float(np.sqrt(mse)),
+        spearman=_spearman(p, y),
+        r2=float(1.0 - mse / base_mse) if base_mse > 0.0 else None,
+        baseline_mae=float(np.mean(np.abs(base_err))),
+        baseline_rmse=float(np.sqrt(base_mse)),
+    )
+
+
+def classification_metrics(y_true, proba, prevalence, *, bins=10):
+    """Compute Brier score, log loss, prevalence baselines, and calibration bins."""
+    y = np.asarray(y_true, dtype=np.float64)
+    p = np.asarray(proba, dtype=np.float64)
+    prev = np.broadcast_to(np.asarray(prevalence, dtype=np.float64), y.shape)
+    ok = np.isfinite(y) & np.isfinite(p) & np.isfinite(prev)
+    if not ok.any():
+        raise ValueError("Classification metrics require at least one finite observation")
+    y = (y[ok] > 0.5).astype(np.float64)
+    p = np.clip(p[ok], 0.0, 1.0)
+    prev = np.clip(prev[ok], 0.0, 1.0)
+
+    eps = 1e-15
+    p_clip = np.clip(p, eps, 1.0 - eps)
+    prev_clip = np.clip(prev, eps, 1.0 - eps)
+
+    brier = float(np.mean((p - y) ** 2))
+    baseline_brier = float(np.mean((prev - y) ** 2))
+    log_loss = float(-np.mean(y * np.log(p_clip) + (1.0 - y) * np.log(1.0 - p_clip)))
+    baseline_log_loss = float(-np.mean(y * np.log(prev_clip) + (1.0 - y) * np.log(1.0 - prev_clip)))
+
+    edges = np.linspace(0.0, 1.0, int(bins) + 1)
+    calibration = []
+    for k in range(int(bins)):
+        lo, hi = float(edges[k]), float(edges[k + 1])
+        in_bin = (p >= lo) & (p <= hi) if k == int(bins) - 1 else (p >= lo) & (p < hi)
+        c = int(in_bin.sum())
+        calibration.append(
+            dict(
+                low=round(lo, 6),
+                high=round(hi, 6),
+                count=c,
+                mean_predicted=float(p[in_bin].mean()) if c else None,
+                observed_rate=float(y[in_bin].mean()) if c else None,
+            )
+        )
+
+    return dict(
+        count=len(y),
+        brier=brier,
+        log_loss=log_loss,
+        baseline_brier=baseline_brier,
+        baseline_log_loss=baseline_log_loss,
+        brier_skill=float(1.0 - brier / baseline_brier) if baseline_brier > 0.0 else None,
+        log_loss_skill=float(1.0 - log_loss / baseline_log_loss)
+        if baseline_log_loss > 0.0
+        else None,
+        prevalence=float(prev.mean()),
+        actual_rate=float(y.mean()),
+        mean_predicted=float(p.mean()),
+        calibration_bins=calibration,
+    )

@@ -116,3 +116,163 @@ def test_replay_expires_pending_entry_at_a_segment_break(tmp_path, strategy, mon
     report = json.loads(replay.read_text())
     assert report["counts"]["matched"] == 2
     assert report["trades"] == 0 and report["outstanding"] is None
+
+
+def _build_nonlinear_dataset(tmp_path, *, num_days=6, rows_per_day=80):
+    from datetime import date, timedelta
+
+    product = tmp_path / "GC"
+    days = {}
+    base_day = date(2021, 11, 1)
+    rng = np.random.default_rng(7)
+    ordinal = 1
+    day_list = []
+    cur = base_day
+    while len(day_list) < num_days:
+        if cur.weekday() < 5:
+            day_list.append(cur.isoformat())
+        cur += timedelta(days=1)
+
+    for idx, day in enumerate(day_list):
+        day_dir = product / day
+        day_dir.mkdir(parents=True)
+        # Non-linear feature x in [-2, 2]: high |x| leads to upward jump over next 3 seconds.
+        x = rng.uniform(-2.0, 2.0, size=rows_per_day)
+        raw = np.zeros((rows_per_day, 6), dtype=np.int64)
+        # Build bars so row i -> row i+3 move is strongly linked to x[i]^2 - 1.3.
+        close = np.full(rows_per_day, 10_000, dtype=np.int64)
+        for i in range(rows_per_day - 3):
+            if abs(x[i]) > 1.2:
+                close[i + 3] = close[i] + 5
+            else:
+                close[i + 3] = close[i] - 3
+        raw[:, 0] = close
+        raw[:, 1] = close + np.where(np.abs(x) > 1.2, 6, 1)
+        raw[:, 2] = close - np.where(np.abs(x) > 1.2, 1, 5)
+        raw[:, 3] = close
+        raw[:, 4] = 1
+        vol_ticks = np.full(rows_per_day, 2.0 * np.sqrt(60.0 / 3.0), dtype=np.float64)
+        file = day_dir / "rows.npz"
+        np.savez(file, raw=raw, signal_x=x, gate=np.ones(rows_per_day), vol_ticks=vol_ticks)
+        start_ns = idx * 86_400 * SECOND
+        days[day] = dict(
+            id=day,
+            rows_sha=digest(file),
+            segments=[[start_ns, start_ns + rows_per_day * SECOND]],
+            first=ordinal,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            first_other_opens={},
+            tick=1,
+        )
+        ordinal += rows_per_day
+
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition="fixture",
+        days=days,
+        features={k: {} for k in ("signal_x", "gate", "vol_ticks")},
+    )
+    pin = fingerprint(seal)
+    (product / (pin + ".json")).write_text(json.dumps(seal))
+    spec = dict(
+        start=day_list[0],
+        end=day_list[-1],
+        product="GC",
+        pins={"GC": pin},
+        inputs=["signal_x"],
+        condition="gate >= 0",
+        horizon_seconds=3,
+        round_trip_ticks=0.5,
+        stop_vol=1.0,
+        target_vol=2.0,
+    )
+    config = tmp_path / "nl_strategy.json"
+    config.write_text(json.dumps(spec))
+    return config, day_list
+
+
+def test_second_fit_gbdt_lags_bracket_and_walk_forward(tmp_path):
+    from datetime import date
+
+    from backtest_runner import second_fit
+
+    config, day_list = _build_nonlinear_dataset(tmp_path)
+
+    # 1. GBDT regressor with lagged features on single split
+    path_reg = second_fit.run(
+        tmp_path,
+        config,
+        tmp_path / "fit_reg",
+        test_start=date.fromisoformat(day_list[4]),
+        model_type="gbdt",
+        target="ticks",
+        lags=(0, 2, 5),
+    )
+    reg = json.loads(path_reg.read_text())
+    assert reg["model_type"] == "gbdt"
+    assert reg["lags"] == [0, 2, 5]
+    assert reg["features"] == ["signal_x", "signal_x@lag2s", "signal_x@lag5s"]
+    assert reg["test_examples"] > 0 and reg["train_examples"] > 0
+    assert "spearman" in reg["test"]
+    assert reg["test"]["rmse_ticks"] < reg["baseline"]["rmse_ticks"]
+
+    # 2. GBDT classifier on volatility-scaled bracket target with expected net ticks
+    path_brk = second_fit.run(
+        tmp_path,
+        config,
+        tmp_path / "fit_brk",
+        test_start=date.fromisoformat(day_list[4]),
+        model_type="gbdt",
+        target="bracket",
+        lags=(0, 2),
+    )
+    brk = json.loads(path_brk.read_text())
+    assert brk["target_kind"] == "bracket"
+    assert brk["bracket_spec"] == {"stop_vol": 1.0, "target_vol": 2.0}
+    assert "brier" in brk["test"] and "log_loss" in brk["test"]
+    assert "brier" in brk["baseline"] and "log_loss" in brk["baseline"]
+    assert len(brk["test"]["calibration_bins"]) == 10
+    assert brk["bracket"]["cost_ticks"] == 0.5
+    assert "expected_net_ticks_mean" in brk["bracket"]
+    assert "realized_net_ticks_mean" in brk["bracket"]
+    # Idempotency check
+    assert (
+        second_fit.run(
+            tmp_path,
+            config,
+            tmp_path / "fit_brk",
+            test_start=date.fromisoformat(day_list[4]),
+            model_type="gbdt",
+            target="bracket",
+            lags=(0, 2),
+        )
+        == path_brk
+    )
+
+    # 3. Expanding-window walk-forward across clearing dates (whole-date purged)
+    path_wf = second_fit.run(
+        tmp_path,
+        config,
+        tmp_path / "fit_wf",
+        test_start=date.fromisoformat(day_list[2]),
+        model_type="gbdt",
+        target="bracket",
+        lags=(0, 2),
+        walk_forward_days=2,
+    )
+    wf = json.loads(path_wf.read_text())
+    assert wf["mode"] == "walk_forward"
+    assert wf["walk_forward_days"] == 2
+    assert wf["folds_evaluated"] == 2
+    assert len(wf["folds"]) == 2
+    # Expanding window: fold 1 trains strictly on days < day_list[2], fold 2 on days < day_list[4].
+    assert wf["folds"][0]["fit_through"] == day_list[1]
+    assert wf["folds"][0]["test_start"] == day_list[2]
+    assert wf["folds"][1]["fit_through"] == day_list[3]
+    assert wf["folds"][1]["test_start"] == day_list[4]
+    assert wf["folds"][1]["train_examples"] > wf["folds"][0]["train_examples"]
+    assert wf["test_examples"] == sum(f["test_examples"] for f in wf["folds"])
+    assert "brier" in wf["test"] and "expected_net_ticks_mean" in wf["bracket"]
