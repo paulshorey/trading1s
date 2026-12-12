@@ -1,31 +1,63 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageLayout } from "@/PageLayout";
-import { useData, type Pins, type Timeline } from "@/seconds/data";
+import {
+  parseExplorerHash,
+  useData,
+  type Pins,
+  type Timeline,
+} from "@/seconds/data";
 import { Explorer } from "@/seconds/Explorer";
 import { Inventory } from "@/seconds/Inventory";
 import "@/seconds/seconds.css";
 
 function App({ inventory }: { inventory: boolean }) {
-  const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
+  const [nav, setNav] = useState<{
+    hash: URLSearchParams;
+    key: number;
+    drawer: "snapshot" | "casebook" | null;
+  }>(() => ({
+    hash: parseExplorerHash(location.hash),
+    key: 0,
+    drawer: null,
+  }));
   const catalog = useData<{ products: string[]; pins: Pins }>(
     "seconds/catalog",
   );
   const products = catalog?.data?.products ?? [];
-  const [choice, choose] = useState(hash.get("p") ?? "GC");
+  const [choice, choose] = useState(() => nav.hash.get("p") ?? "GC");
   const product = products.includes(choice) ? choice : products[0];
+  const requestedPins =
+    product && catalog?.data
+      ? product === nav.hash.get("p") && nav.hash.has("pins")
+        ? nav.hash.get("pins")!
+        : JSON.stringify(catalog.data.pins)
+      : null;
   const data = useData<Timeline>(
-    product
+    product && requestedPins
       ? "seconds/timeline?" +
           new URLSearchParams({
             product,
-            pins:
-              product === hash.get("p") && hash.has("pins")
-                ? hash.get("pins")!
-                : JSON.stringify(catalog!.data!.pins),
+            pins: requestedPins,
           })
       : null,
   );
+
+  function openExplorerUrl(
+    explorerUrl: string,
+    keepDrawer: "snapshot" | "casebook" | null = null,
+  ) {
+    const nextHash = parseExplorerHash(explorerUrl);
+    const nextProduct = nextHash.get("p");
+    history.replaceState(null, "", "#" + nextHash.toString());
+    if (nextProduct) choose(nextProduct);
+    setNav((prev) => ({
+      hash: nextHash,
+      key: prev.key + 1,
+      drawer: keepDrawer,
+    }));
+  }
+
   const navigation = (
     <>
       <a className="site-brand" href="/">
@@ -51,7 +83,14 @@ function App({ inventory }: { inventory: boolean }) {
     <select
       aria-label="Product"
       value={product ?? ""}
-      onChange={(e) => choose(e.target.value)}
+      onChange={(e) => {
+        choose(e.target.value);
+        setNav((prev) => ({
+          hash: new URLSearchParams(),
+          key: prev.key + 1,
+          drawer: null,
+        }));
+      }}
     >
       {products.map((p) => (
         <option key={p}>{p}</option>
@@ -59,14 +98,27 @@ function App({ inventory }: { inventory: boolean }) {
     </select>
   );
   if (data?.data) {
-    const Page = inventory ? Inventory : Explorer;
+    if (inventory) {
+      return (
+        <Inventory
+          key={`${product}:${requestedPins}:${nav.key}`}
+          timeline={data.data}
+          product={product}
+          productPicker={productPicker}
+          navigation={navigation}
+        />
+      );
+    }
     return (
-      <Page
-        key={product}
+      <Explorer
+        key={`${product}:${requestedPins}:${nav.key}`}
         timeline={data.data}
         product={product}
         productPicker={productPicker}
         navigation={navigation}
+        initialHash={nav.hash}
+        initialDrawer={nav.drawer}
+        onOpenUrl={openExplorerUrl}
       />
     );
   }

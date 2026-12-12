@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api } from "@/api";
 import {
+  buildInspectQuery,
   writeApi,
   type Annotation,
   type ComparisonResponse,
@@ -51,20 +52,19 @@ export function SnapshotDrawer({
     setBusy(true);
     setStatus("");
     try {
-      const q = new URLSearchParams({
+      const q = buildInspectQuery({
         product,
-        start: String(start),
-        end: String(end),
-        step: String(step),
+        start,
+        end,
+        step,
         candle,
-        columns: selected.join(","),
-        pins: JSON.stringify(pins),
-        origin: location.origin,
+        selected,
+        pinned,
+        where,
+        pins,
+        note,
+        includeSeries,
       });
-      if (pinned !== null) q.set("at", String(pinned));
-      if (where) q.set("where", where);
-      if (note.trim()) q.set("note", note.trim());
-      if (includeSeries) q.set("series", "1");
       const data = await api<InspectResponse>("seconds/inspect?" + q);
       setSnapshot(data);
       if (copyAfter) {
@@ -160,9 +160,11 @@ export function CasebookDrawer({
   candle,
   selected,
   pinned,
+  lastVisibleT,
   where,
   pins,
   annotations,
+  annVersion,
   onReload,
   onJump,
   onApplyWhere,
@@ -175,9 +177,11 @@ export function CasebookDrawer({
   candle: string;
   selected: string[];
   pinned: number | null;
+  lastVisibleT: number | null;
   where: string;
   pins: Pins;
   annotations: Annotation[];
+  annVersion: number;
   onReload: () => void;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
@@ -189,12 +193,41 @@ export function CasebookDrawer({
   const [filterTag, setFilterTag] = useState("");
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
-  const [comparison, setComparison] = useState<ComparisonResponse>();
+  const [comparison, setComparison] = useState<{
+    key: string;
+    data: ComparisonResponse;
+  }>();
+  const compareSeqRef = useRef(0);
+  const compareAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      compareAbortRef.current?.abort();
+    };
+  }, []);
 
   const existingTags = [...new Set(annotations.map((a) => a.tag))].sort();
+  const activeTag = filterTag || existingTags[0] || "";
+  const comparisonKey = JSON.stringify({
+    product,
+    tag: activeTag,
+    columns: [...selected].sort(),
+    annVersion,
+  });
+  const activeComparison =
+    comparison && comparison.key === comparisonKey
+      ? comparison.data
+      : undefined;
   const visible = filterTag
     ? annotations.filter((a) => a.tag === filterTag)
     : annotations;
+
+  function invalidateComparison() {
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
+    compareSeqRef.current += 1;
+    setComparison(undefined);
+  }
 
   async function save() {
     const cleanTag = tag.trim().toLowerCase();
@@ -202,6 +235,12 @@ export function CasebookDrawer({
       setStatus("Enter a tag name (e.g. rsi_hl_bull_div).");
       return;
     }
+    const targetAt = pinned ?? lastVisibleT;
+    if (targetAt === null) {
+      setStatus("Pin a decision second or zoom to an active session first.");
+      return;
+    }
+    invalidateComparison();
     setBusy(true);
     setStatus("");
     try {
@@ -212,7 +251,7 @@ export function CasebookDrawer({
         note: note.trim(),
         start,
         end,
-        at: pinned ?? end,
+        at: targetAt,
         candle,
         step,
         columns: selected,
@@ -231,6 +270,7 @@ export function CasebookDrawer({
   }
 
   async function remove(id: string) {
+    invalidateComparison();
     setStatus("");
     try {
       await writeApi(
@@ -244,6 +284,16 @@ export function CasebookDrawer({
   }
 
   async function compare(targetTag: string) {
+    invalidateComparison();
+    const seq = compareSeqRef.current;
+    const controller = new AbortController();
+    compareAbortRef.current = controller;
+    const reqKey = JSON.stringify({
+      product,
+      tag: targetTag,
+      columns: [...selected].sort(),
+      annVersion,
+    });
     setBusy(true);
     setStatus("");
     try {
@@ -251,18 +301,25 @@ export function CasebookDrawer({
       if (selected.length) q.set("columns", selected.join(","));
       const data = await api<ComparisonResponse>(
         "seconds/annotations/compare?" + q,
+        { signal: controller.signal },
       );
-      setComparison(data);
+      if (seq !== compareSeqRef.current || controller.signal.aborted) return;
+      setComparison({ key: reqKey, data });
       const ok = await copyText(data.markdown);
+      if (seq !== compareSeqRef.current || controller.signal.aborted) return;
       setStatus(
         ok
           ? `Generalized #${targetTag} and copied Markdown for AI.`
           : `Generalized #${targetTag}; copy from the preview below.`,
       );
     } catch (err) {
+      if (controller.signal.aborted || seq !== compareSeqRef.current) return;
+      setComparison(undefined);
       setStatus(String(err));
     } finally {
-      setBusy(false);
+      if (seq === compareSeqRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -344,31 +401,47 @@ export function CasebookDrawer({
           )}
         </div>
       )}
-      {comparison && (
+      {activeComparison && (
         <div className="ai-comparison">
           <div className="ai-actions">
             <strong>
-              #{comparison.tag}: {comparison.counts.positive} pos /{" "}
-              {comparison.counts.negative} neg
+              #{activeComparison.tag}: {activeComparison.counts.positive} pos /{" "}
+              {activeComparison.counts.negative} neg
             </strong>
-            {comparison.candidate_condition && (
-              <button
-                type="button"
-                onClick={() => onApplyWhere(comparison.candidate_condition!)}
-              >
-                Test candidate in Find where
-              </button>
-            )}
+            {activeComparison.candidate_condition &&
+              (activeComparison.candidate_coverage?.positive_matched ?? 0) >
+                0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onApplyWhere(activeComparison.candidate_condition!)
+                  }
+                >
+                  Test candidate in Find where
+                </button>
+              )}
           </div>
-          {comparison.candidate_condition && (
-            <code className="ai-code">{comparison.candidate_condition}</code>
+          {activeComparison.candidate_condition && (
+            <code className="ai-code">
+              {activeComparison.candidate_condition}
+            </code>
+          )}
+          {activeComparison.candidate_coverage && (
+            <small className="ai-help">
+              Matches {activeComparison.candidate_coverage.positive_matched}/
+              {activeComparison.candidate_coverage.positive_total} positive (
+              {activeComparison.candidate_coverage.positive_missing} missing)
+              {activeComparison.candidate_coverage.negative_total > 0
+                ? ` · ${activeComparison.candidate_coverage.negative_matched}/${activeComparison.candidate_coverage.negative_total} negative (${activeComparison.candidate_coverage.negative_missing} missing)`
+                : ""}
+            </small>
           )}
           <textarea
             className="ai-preview"
             readOnly
             rows={8}
             aria-label="Comparison Markdown preview"
-            value={comparison.markdown}
+            value={activeComparison.markdown}
           />
         </div>
       )}

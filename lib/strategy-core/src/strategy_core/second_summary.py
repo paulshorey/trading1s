@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import conditions
@@ -300,13 +302,63 @@ def _best_threshold_clause(name: str, pos: np.ndarray, neg: np.ndarray, separati
     return f"{name} {op} {conditions.number(round(best_cut, 4))}"
 
 
+def _floor4(value: float) -> float:
+    return math.floor(value * 10_000.0) / 10_000.0
+
+
+def _ceil4(value: float) -> float:
+    return math.ceil(value * 10_000.0) / 10_000.0
+
+
+def _evaluate_clause_on_examples(expr: str, target: list[dict], negatives: list[dict]) -> dict:
+    """Measure exact matches and missing counts of a condition expression on tagged examples."""
+    clauses = conditions.parse(expr)
+    names = conditions.names(clauses)
+
+    def eval_group(group: list[dict]) -> tuple[int, int, int]:
+        if not group:
+            return 0, 0, 0
+        cols = {}
+        for col in names:
+            vals = []
+            for ex in group:
+                raw = ex.get("values", {}).get(col)
+                vals.append(float(raw) if raw is not None and np.isfinite(raw) else np.nan)
+            cols[col] = np.asarray(vals, np.float64)
+        match, defined = conditions.evaluate(clauses, cols.__getitem__)
+        matched = int(match.sum())
+        def_count = int(defined.sum())
+        return matched, def_count, len(group) - def_count
+
+    pos_m, pos_d, pos_miss = eval_group(target)
+    neg_m, neg_d, neg_miss = eval_group(negatives)
+    return dict(
+        positive_matched=pos_m,
+        positive_defined=pos_d,
+        positive_missing=pos_miss,
+        positive_total=len(target),
+        negative_matched=neg_m,
+        negative_defined=neg_d,
+        negative_missing=neg_miss,
+        negative_total=len(negatives),
+    )
+
+
+def _balanced_score(cov: dict) -> float:
+    pos_rate = cov["positive_matched"] / cov["positive_total"] if cov["positive_total"] else 0.0
+    if not cov["negative_total"]:
+        return pos_rate
+    neg_reject = (cov["negative_total"] - cov["negative_matched"]) / cov["negative_total"]
+    return 0.5 * (pos_rate + neg_reject)
+
+
 def generalize_examples(
     examples: list[dict],
     feature_names: list[str],
     *,
     discrete_names: set[str] | frozenset[str] = frozenset(),
 ) -> dict:
-    """Compare positive vs negative tagged examples and propose candidate condition clauses."""
+    """Compare positive vs negative tagged examples and propose verified candidate clauses."""
     positives = [e for e in examples if e.get("polarity") == "positive"]
     negatives = [e for e in examples if e.get("polarity") == "negative"]
     notes = [e for e in examples if e.get("polarity") not in ("positive", "negative")]
@@ -337,6 +389,7 @@ def generalize_examples(
             abs_separation=None,
             direction=None,
             suggested_clause=None,
+            clause_coverage=None,
         )
         if pos_vals and neg_vals:
             pos_arr = np.asarray(pos_vals, np.float64)
@@ -352,12 +405,18 @@ def generalize_examples(
                 neg_share = float((neg_arr == mode).mean())
                 if pos_share >= 0.7 and pos_share > neg_share:
                     clause = f"{name} = {conditions.number(mode)}"
+                    cov = _evaluate_clause_on_examples(clause, target, negatives)
                     entry["suggested_clause"] = clause
-                    suggested_clauses.append((pos_share - neg_share, clause))
+                    entry["clause_coverage"] = cov
+                    if cov["positive_matched"] > 0:
+                        suggested_clauses.append((pos_share - neg_share, clause))
             elif abs(sep) >= 0.3:
                 clause = _best_threshold_clause(name, pos_arr, neg_arr, sep)
+                cov = _evaluate_clause_on_examples(clause, target, negatives)
                 entry["suggested_clause"] = clause
-                suggested_clauses.append((abs(sep), clause))
+                entry["clause_coverage"] = cov
+                if cov["positive_matched"] > 0:
+                    suggested_clauses.append((abs(sep), clause))
         elif len(pos_vals) >= 2:
             pos_arr = np.asarray(pos_vals, np.float64)
             if is_disc:
@@ -366,19 +425,26 @@ def generalize_examples(
                 share = float((pos_arr == mode).mean())
                 if share >= 0.75:
                     clause = f"{name} = {conditions.number(mode)}"
+                    cov = _evaluate_clause_on_examples(clause, target, negatives)
                     entry["suggested_clause"] = clause
-                    suggested_clauses.append((share, clause))
+                    entry["clause_coverage"] = cov
+                    if cov["positive_matched"] > 0:
+                        suggested_clauses.append((share, clause))
             else:
-                lo, hi = float(np.percentile(pos_arr, 25)), float(np.percentile(pos_arr, 75))
-                clause = (
-                    f"{name} >= {conditions.number(round(lo, 4))}; "
-                    f"{name} <= {conditions.number(round(hi, 4))}"
-                )
+                lo = _floor4(float(pos_arr.min()))
+                hi = _ceil4(float(pos_arr.max()))
+                if lo == hi:
+                    clause = f"{name} = {conditions.number(lo)}"
+                else:
+                    clause = f"{name} >= {conditions.number(lo)}; {name} <= {conditions.number(hi)}"
+                cov = _evaluate_clause_on_examples(clause, target, negatives)
                 entry["suggested_clause"] = clause
-                # Rank tighter IQR/range features higher when no negatives exist.
-                span = float(pos_arr.max() - pos_arr.min())
-                tightness = 1.0 - ((hi - lo) / span if span > 0 else 0.0)
-                suggested_clauses.append((round(tightness, 4), clause))
+                entry["clause_coverage"] = cov
+                if cov["positive_matched"] > 0:
+                    # Rank narrower relative spread higher when no negative examples exist.
+                    scale = max(abs(float(pos_arr.mean())), 1.0)
+                    tightness = 1.0 / (1.0 + (hi - lo) / scale)
+                    suggested_clauses.append((round(tightness, 4), clause))
         features_out.append(entry)
     features_out.sort(
         key=lambda item: (
@@ -388,16 +454,44 @@ def generalize_examples(
         )
     )
     suggested_clauses.sort(key=lambda pair: (-pair[0], pair[1]))
-    # Keep candidate condition within conditions.MAX_CLAUSES clauses.
+    # Build a combined candidate greedily while verifying coverage against the motivating examples.
     picked: list[str] = []
     clause_count = 0
+    best_cov: dict | None = None
+    min_pos = max(1, math.ceil(0.5 * len(target))) if target else 1
     for _, expr in suggested_clauses:
         parts = [p.strip() for p in expr.split(";") if p.strip()]
         if clause_count + len(parts) > conditions.MAX_CLAUSES:
             continue
-        picked.extend(parts)
-        clause_count += len(parts)
-    candidate_condition = "; ".join(picked) if picked else None
+        trial = "; ".join([*picked, *parts])
+        cov = _evaluate_clause_on_examples(trial, target, negatives)
+        if cov["positive_matched"] < min_pos:
+            continue
+        if best_cov is None:
+            if negatives:
+                pos_rate = cov["positive_matched"] / cov["positive_total"]
+                neg_rate = cov["negative_matched"] / cov["negative_total"]
+                if pos_rate <= neg_rate:
+                    continue
+            picked.extend(parts)
+            clause_count += len(parts)
+            best_cov = cov
+        else:
+            if negatives:
+                if _balanced_score(cov) > _balanced_score(best_cov) or (
+                    cov["positive_matched"] >= best_cov["positive_matched"]
+                    and cov["negative_matched"] <= best_cov["negative_matched"]
+                ):
+                    picked.extend(parts)
+                    clause_count += len(parts)
+                    best_cov = cov
+            else:
+                if cov["positive_matched"] >= best_cov["positive_matched"]:
+                    picked.extend(parts)
+                    clause_count += len(parts)
+                    best_cov = cov
+    candidate_condition = "; ".join(picked) if picked and best_cov else None
+    candidate_coverage = best_cov if candidate_condition else None
     return dict(
         counts=dict(
             total=len(examples),
@@ -407,4 +501,5 @@ def generalize_examples(
         ),
         features=features_out,
         candidate_condition=candidate_condition,
+        candidate_coverage=candidate_coverage,
     )

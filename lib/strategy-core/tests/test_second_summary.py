@@ -85,7 +85,59 @@ def test_generalize_examples_separates_positives_from_negatives_with_valid_claus
     assert by_name["rsi_low_class_15"]["separation"] == 1.0
     assert by_name["rsi_low_class_15"]["suggested_clause"] == "rsi_low_class_15 = 1"
     assert by_name["rsi_15"]["suggested_clause"].startswith("rsi_15 <= ")
-    # Generated candidate condition must always parse cleanly under strategy_core.conditions.
+    # Generated candidate condition must always parse cleanly under strategy_core.conditions
+    # and match the motivating positive examples while rejecting negatives.
     assert result["candidate_condition"] is not None
     parsed = conditions.parse(result["candidate_condition"])
     assert len(parsed) >= 2
+    cov = result["candidate_coverage"]
+    assert cov == dict(
+        positive_matched=3,
+        positive_defined=3,
+        positive_missing=0,
+        positive_total=3,
+        negative_matched=0,
+        negative_defined=2,
+        negative_missing=0,
+        negative_total=2,
+    )
+
+
+def test_generalize_examples_two_positives_without_negatives_covers_both():
+    examples = [
+        dict(id="p1", polarity="positive", values=dict(x=10.0)),
+        dict(id="p2", polarity="positive", values=dict(x=20.0)),
+    ]
+    result = second_summary.generalize_examples(examples, ["x"])
+    assert result["candidate_condition"] == "x >= 10; x <= 20"
+    assert result["candidate_coverage"]["positive_matched"] == 2
+    assert result["candidate_coverage"]["positive_total"] == 2
+
+
+def test_generalize_examples_disjoint_clauses_do_not_drop_all_positives():
+    examples = [
+        dict(id="p1", polarity="positive", values=dict(a=10.0, b=0.0)),
+        dict(id="p2", polarity="positive", values=dict(a=0.0, b=10.0)),
+        dict(id="n1", polarity="negative", values=dict(a=0.0, b=0.0)),
+        dict(id="n2", polarity="negative", values=dict(a=0.0, b=0.0)),
+    ]
+    result = second_summary.generalize_examples(examples, ["a", "b"])
+    assert result["candidate_condition"] is not None
+    assert result["candidate_coverage"]["positive_matched"] >= 1
+    assert result["candidate_coverage"]["negative_matched"] == 0
+
+
+def test_generalize_examples_reports_missing_values_in_coverage():
+    examples = [
+        dict(id="p1", polarity="positive", values=dict(rsi_15=30.0)),
+        dict(id="p2", polarity="positive", values=dict(rsi_15=None)),
+        dict(id="p3", polarity="positive", values=dict(rsi_15=35.0)),
+        dict(id="n1", polarity="negative", values=dict(rsi_15=70.0)),
+        dict(id="n2", polarity="negative", values=dict(rsi_15=None)),
+    ]
+    result = second_summary.generalize_examples(examples, ["rsi_15"])
+    cov = result["candidate_coverage"]
+    assert cov["positive_matched"] == 2
+    assert cov["positive_missing"] == 1
+    assert cov["negative_matched"] == 0
+    assert cov["negative_missing"] == 1

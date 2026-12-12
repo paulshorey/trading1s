@@ -15,6 +15,7 @@ import { ChartLayout } from "@/ChartLayout";
 import { CasebookDrawer, SnapshotDrawer } from "@/seconds/AiTools";
 import { timeFormatter } from "@/signals/format";
 import {
+  buildInspectQuery,
   isDiscreteFeature,
   parseUtcInput,
   sessionOpenView,
@@ -26,6 +27,7 @@ import {
   type Annotation,
   type CalendarEvent,
   type EventsResponse,
+  type ExactPoint,
   type FindResponse,
   type InspectResponse,
   type Session,
@@ -64,6 +66,16 @@ const abstentionReason: Record<string, string> = {
   no_eligible_prior_volume:
     "Prior session has no eligible delivery with volume",
 };
+function exactDecisionStatus(point: ExactPoint) {
+  if (point.status === "pre_roll") return "Outgoing clearing session excluded";
+  if (point.status === "post_roll") return "Incoming clearing session excluded";
+  if (point.status === "abstain") {
+    const detail = point.reason && abstentionReason[point.reason];
+    return detail ? `No eligible delivery · ${detail}` : "No eligible delivery";
+  }
+  if (!point.covered) return "Coverage unavailable for this second";
+  return point.eligible ? "Decision eligible" : "Selected inputs unavailable";
+}
 function decisionStatus(block: Block, index: number) {
   if (block.status === "pre_roll") return "Outgoing clearing session excluded";
   if (block.status === "post_roll") return "Incoming clearing session excluded";
@@ -277,15 +289,24 @@ export function Explorer({
   product,
   productPicker,
   navigation,
+  initialHash,
+  initialDrawer = null,
+  onOpenUrl,
 }: {
   timeline: Timeline;
   product: string;
   productPicker: ReactNode;
   navigation: ReactNode;
+  initialHash?: URLSearchParams;
+  initialDrawer?: "snapshot" | "casebook" | null;
+  onOpenUrl?: (
+    explorerUrl: string,
+    keepDrawer?: "snapshot" | "casebook" | null,
+  ) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
-  const { axis, hash, initial } = useTimelineView(sessions);
+  const { axis, hash, initial } = useTimelineView(sessions, initialHash);
   const [view, setView] = useState<View>(initial);
   const [selected, setSelected] = useState(() => [
     ...new Set(
@@ -308,7 +329,9 @@ export function Explorer({
   const [where, setWhere] = useState(() => hash.get("w") ?? "");
   const [showWhere, setShowWhere] = useState(() => Boolean(hash.get("w")));
   const [showEvents, setShowEvents] = useState(true);
-  const [drawer, setDrawer] = useState<"snapshot" | "casebook" | null>(null);
+  const [drawer, setDrawer] = useState<"snapshot" | "casebook" | null>(
+    initialDrawer,
+  );
   const [utcJump, setUtcJump] = useState("");
   const [flash, setFlash] = useState("");
   const [annVersion, setAnnVersion] = useState(0);
@@ -426,15 +449,34 @@ export function Explorer({
     pins: timeline.pins,
   });
 
+  const pinnedQuery = useMemo(() => {
+    if (pinned === null) return null;
+    const q = new URLSearchParams({
+      product,
+      at: String(pinned),
+      candle,
+      columns: [...selected].sort().join(","),
+      pins: JSON.stringify(timeline.pins),
+    });
+    if (where) q.set("where", where);
+    return "seconds/point?" + q;
+  }, [pinned, product, candle, selected, timeline.pins, where]);
+  const pinnedResult = useData<{ point: ExactPoint | null }>(pinnedQuery);
+  const exactPinned = pinnedResult?.data?.point;
+
   const lookup = useMemo(
     () => blocks.flatMap((b) => b.t.map((_, i) => ({ b, i }))),
     [blocks],
   );
-  const pinnedPoint = useMemo(() => {
-    if (pinned === null) return undefined;
-    return lookup.find(({ b, i }) => b.t[i] === pinned);
-  }, [lookup, pinned]);
-  const point = pinnedPoint ?? (cursor === null ? undefined : lookup[cursor]);
+  const lastVisibleT = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const ts = blocks[i].t;
+      if (ts.length > 0) return ts[ts.length - 1];
+    }
+    return null;
+  }, [blocks]);
+  const hoverPoint =
+    pinned === null && cursor !== null ? lookup[cursor] : undefined;
 
   const toggle = (name: string) =>
     setSelected((s) =>
@@ -461,31 +503,54 @@ export function Explorer({
     setPinned(target);
   }
 
-  function submitUtcJump() {
+  async function submitUtcJump() {
     const parsed = parseUtcInput(utcJump);
     if (parsed === null) {
       setFlash("Use UTC format like 2021-11-24 15:00:00");
       return;
     }
-    setFlash("");
-    jumpToTimestamp(parsed);
+    setFlash("Resolving timestamp…");
+    try {
+      const q = new URLSearchParams({
+        product,
+        at: String(parsed),
+        candle,
+        columns: "",
+        pins: JSON.stringify(timeline.pins),
+        snap: "nearest",
+      });
+      const data = await api<{ point: ExactPoint | null }>(
+        "seconds/point?" + q,
+      );
+      if (!data.point) {
+        setFlash("No completed decision second found for that timestamp.");
+        return;
+      }
+      jumpToTimestamp(data.point.t);
+      setFlash(
+        data.point.snapped
+          ? `Snapped to ${data.point.t_utc}`
+          : `Pinned ${data.point.t_utc}`,
+      );
+    } catch (err) {
+      setFlash(String(err));
+    }
   }
 
   async function quickCopyForAi() {
     setFlash("Building snapshot…");
     try {
-      const q = new URLSearchParams({
+      const q = buildInspectQuery({
         product,
-        start: String(start),
-        end: String(end),
-        step: String(step),
+        start,
+        end,
+        step,
         candle,
-        columns: selected.join(","),
-        pins: JSON.stringify(timeline.pins),
-        origin: location.origin,
+        selected,
+        pinned,
+        where,
+        pins: timeline.pins,
       });
-      if (pinned !== null) q.set("at", String(pinned));
-      if (where) q.set("where", where);
       const data = await api<InspectResponse>("seconds/inspect?" + q);
       try {
         await navigator.clipboard.writeText(data.markdown);
@@ -507,6 +572,7 @@ export function Explorer({
       where,
       pins: JSON.stringify(timeline.pins),
       limit: "1",
+      step_only: "1",
       [direction === "next" ? "after" : "before"]: String(anchor),
     });
     try {
@@ -524,15 +590,17 @@ export function Explorer({
   }
 
   function jumpToAnnotation(ann: Annotation) {
+    if (onOpenUrl) {
+      onOpenUrl(ann.explorer_url, "casebook");
+      return;
+    }
     const validCols = ann.columns.filter((c) => c in timeline.features);
-    if (validCols.length) setSelected(validCols);
+    setSelected(validCols);
     if (ann.candle) setCandle(ann.candle);
     setManual(ann.step ?? 0);
-    if (ann.where) {
-      setWhere(ann.where);
-      setWhereDraft(ann.where);
-      setShowWhere(true);
-    }
+    setWhere(ann.where ?? "");
+    setWhereDraft(ann.where ?? "");
+    setShowWhere(Boolean(ann.where));
     const nextView = { u0: axis.toU(ann.start), u1: axis.toU(ann.end) };
     chart.current?.setView(nextView, true);
     setView(nextView);
@@ -549,34 +617,97 @@ export function Explorer({
   );
   const readout = (
     <div className="decision-readout">
-      {point ? (
+      {pinned !== null ? (
         <>
           <div className="readout-head">
             <strong>
-              {format(point.b.t[point.i], "full")} ·{" "}
-              {point.b.symbol ?? "No contract"}
+              {exactPinned
+                ? `${format(exactPinned.t, "full")} · ${exactPinned.symbol ?? "No contract"}`
+                : format(pinned, "full")}
             </strong>
-            {pinned !== null && (
-              <button
-                type="button"
-                className="readout-chip"
-                onClick={() => setPinned(null)}
-              >
-                Pinned ×
-              </button>
-            )}
+            <button
+              type="button"
+              className="readout-chip"
+              onClick={() => setPinned(null)}
+            >
+              Pinned ×
+            </button>
           </div>
-          <span>{decisionStatus(point.b, point.i)}</span>
-          {point.b.ohlc[point.i]?.[3] !== null && (
+          {pinnedResult?.error ? (
+            <span role="alert">{pinnedResult.error}</span>
+          ) : !pinnedResult ? (
+            <span>Loading pinned second…</span>
+          ) : exactPinned ? (
+            <>
+              <span>{exactDecisionStatus(exactPinned)}</span>
+              {exactPinned.candle_ohlc && (
+                <small className="readout-ohlc">
+                  O {exactPinned.candle_ohlc[0]} · H{" "}
+                  {exactPinned.candle_ohlc[1]} · L {exactPinned.candle_ohlc[2]}{" "}
+                  · C {exactPinned.candle_ohlc[3]}
+                </small>
+              )}
+              {exactPinned.raw_ohlcv && candle !== "display" && (
+                <small className="readout-ohlc">
+                  1s O {exactPinned.raw_ohlcv.open} · H{" "}
+                  {exactPinned.raw_ohlcv.high} · L {exactPinned.raw_ohlcv.low} ·
+                  C {exactPinned.raw_ohlcv.close} · V{" "}
+                  {exactPinned.raw_ohlcv.volume}
+                </small>
+              )}
+              {exactPinned.where_match !== null && (
+                <small>
+                  Condition:{" "}
+                  {exactPinned.where_match ? "matched" : "not matched"}
+                </small>
+              )}
+              {selected.map((k) => {
+                const rawVal = exactPinned.values[k];
+                const value =
+                  rawVal !== null && rawVal !== undefined
+                    ? rawVal.toFixed(4)
+                    : undefined;
+                const unavailable = value === undefined;
+                const detail = warmupDetail(exactPinned.session_warmup?.[k]);
+                return (
+                  <div className="decision-input" key={k}>
+                    <span>{k}</span>
+                    <span className="decision-value">{value ?? "—"}</span>
+                    {(unavailable || detail) && (
+                      <small>
+                        {unavailable ? inputRequirement(k, timeline) : ""}
+                        {unavailable ? detail : detail.replace(/^ · /, "")}
+                      </small>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ) : (
+            <span>No completed decision second at this timestamp.</span>
+          )}
+        </>
+      ) : hoverPoint ? (
+        <>
+          <div className="readout-head">
+            <strong>
+              {format(hoverPoint.b.t[hoverPoint.i], "full")} ·{" "}
+              {hoverPoint.b.symbol ?? "No contract"}
+            </strong>
+          </div>
+          <span>{decisionStatus(hoverPoint.b, hoverPoint.i)}</span>
+          {hoverPoint.b.ohlc[hoverPoint.i]?.[3] !== null && (
             <small className="readout-ohlc">
-              O {point.b.ohlc[point.i][0]} · H {point.b.ohlc[point.i][1]} · L{" "}
-              {point.b.ohlc[point.i][2]} · C {point.b.ohlc[point.i][3]}
+              O {hoverPoint.b.ohlc[hoverPoint.i][0]} · H{" "}
+              {hoverPoint.b.ohlc[hoverPoint.i][1]} · L{" "}
+              {hoverPoint.b.ohlc[hoverPoint.i][2]} · C{" "}
+              {hoverPoint.b.ohlc[hoverPoint.i][3]}
             </small>
           )}
           {selected.map((k) => {
-            const value = point.b.columns[k][point.i]?.toFixed(4);
+            const value = hoverPoint.b.columns[k][hoverPoint.i]?.toFixed(4);
             const unavailable = value === undefined;
-            const detail = warmupDetail(point.b.session_warmup?.[k]);
+            const detail = warmupDetail(hoverPoint.b.session_warmup?.[k]);
             return (
               <div className="decision-input" key={k}>
                 <span>{k}</span>
@@ -658,7 +789,7 @@ export function Explorer({
             className="utc-jump"
             onSubmit={(e) => {
               e.preventDefault();
-              submitUtcJump();
+              void submitUtcJump();
             }}
           >
             <input
@@ -786,9 +917,11 @@ export function Explorer({
           candle={candle}
           selected={selected}
           pinned={pinned}
+          lastVisibleT={lastVisibleT}
           where={where}
           pins={timeline.pins}
           annotations={annotations}
+          annVersion={annVersion}
           onReload={() => setAnnVersion((v) => v + 1)}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {

@@ -28,7 +28,7 @@ uv run research second-find GC --where "rsi_low_class_15 = 1; price_low_class_15
 uv run research second-annotations compare --tag rsi_hl_bull_div
 ```
 
-Corresponding API endpoints: `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
+Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
 
 ## Which rows qualify
 

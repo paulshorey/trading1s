@@ -47,13 +47,42 @@ export type Stretch = {
 export type FindResponse = {
   product: string;
   condition: string;
-  total_stretches: number;
-  matched_seconds: number;
-  defined_seconds: number;
-  matched_dates: number;
+  total_stretches: number | null;
+  matched_seconds: number | null;
+  defined_seconds: number | null;
+  matched_dates: number | null;
   next: Stretch | null;
   prev: Stretch | null;
   stretches: Stretch[];
+};
+export type ExactPoint = {
+  t: number;
+  t_utc: string;
+  requested_t: number;
+  snapped: boolean;
+  day: string;
+  symbol: string | null;
+  status: string;
+  reason: string | null;
+  covered: boolean;
+  printed: boolean;
+  eligible: boolean;
+  base_eligible: boolean;
+  raw_ohlcv: {
+    open: number;
+    high: number;
+    low: number;
+    close: number;
+    volume: number;
+  } | null;
+  candle_ohlc: number[] | null;
+  values: Record<string, number | null>;
+  unavailable: Record<
+    string,
+    { readiness?: string; session_warmup?: SessionWarmup }
+  >;
+  session_warmup: Record<string, SessionWarmup>;
+  where_match: boolean | null;
 };
 export type Polarity = "positive" | "negative" | "note";
 export type Annotation = {
@@ -88,12 +117,72 @@ export type InspectResponse = {
   };
   markdown: string;
 };
+export type CandidateCoverage = {
+  positive_matched: number;
+  positive_defined: number;
+  positive_missing: number;
+  positive_total: number;
+  negative_matched: number;
+  negative_defined: number;
+  negative_missing: number;
+  negative_total: number;
+};
 export type ComparisonResponse = {
   tag: string;
   counts: { total: number; positive: number; negative: number; note: number };
   candidate_condition: string | null;
+  candidate_coverage: CandidateCoverage | null;
   markdown: string;
 };
+
+export function parseExplorerHash(urlOrHash: string): URLSearchParams {
+  const hashIdx = urlOrHash.indexOf("#");
+  const fragment =
+    hashIdx >= 0 ? urlOrHash.slice(hashIdx + 1) : urlOrHash.replace(/^#/, "");
+  return new URLSearchParams(fragment);
+}
+
+export function buildInspectQuery({
+  product,
+  start,
+  end,
+  step,
+  candle,
+  selected,
+  pinned,
+  where,
+  pins,
+  note,
+  includeSeries,
+}: {
+  product: string;
+  start: number;
+  end: number;
+  step: number;
+  candle: string;
+  selected: string[];
+  pinned: number | null;
+  where: string;
+  pins: Pins;
+  note?: string;
+  includeSeries?: boolean;
+}): URLSearchParams {
+  const q = new URLSearchParams({
+    product,
+    start: String(start),
+    end: String(end),
+    step: String(step),
+    candle,
+    columns: selected.join(","),
+    pins: JSON.stringify(pins),
+    origin: location.origin,
+  });
+  if (pinned !== null) q.set("at", String(pinned));
+  if (where) q.set("where", where);
+  if (note && note.trim()) q.set("note", note.trim());
+  if (includeSeries) q.set("series", "1");
+  return q;
+}
 
 export function writeApi<T>(
   path: string,
@@ -163,8 +252,13 @@ export function useData<T>(url: string | null) {
   }, [url]);
   return result?.url === url ? result : undefined;
 }
-export function useTimelineView(sessions: Session[]) {
-  const [hash] = useState(() => new URLSearchParams(location.hash.slice(1)));
+export function useTimelineView(
+  sessions: Session[],
+  initialHash?: URLSearchParams,
+) {
+  const [hash] = useState(
+    () => initialHash ?? parseExplorerHash(location.hash),
+  );
   const axis = useMemo(
     () =>
       new TradingAxis(

@@ -190,19 +190,38 @@ def test_find_condition_and_window_match_shading(tmp_path):
     assert window["blocks"][0]["match"][-1] == 1.0
 
 
-def test_annotations_crud_development_guard_and_generalization(tmp_path):
+def test_annotations_crud_development_guard_and_generalization(tmp_path, monkeypatch):
     root, pins, day1_start, day2_start = _build_fixture(tmp_path)
     ann_path = tmp_path / "annotations.jsonl"
-    # Post-2022 confirmation/holdout timestamps must be rejected.
-    with pytest.raises(ValueError, match="development"):
+
+    # Closed interval / unpublished Saturday must be rejected.
+    sat = int(datetime(2021, 11, 27, 15, 0, tzinfo=UTC).timestamp())
+    with pytest.raises(ValueError, match="No completed decision second"):
         second_inspect.save_annotation(
             dict(
                 product="GC",
                 tag="rsi_hl",
                 polarity="positive",
-                start=int(datetime(2023, 2, 1, 14, 0, tzinfo=UTC).timestamp()),
-                end=int(datetime(2023, 2, 1, 15, 0, tzinfo=UTC).timestamp()),
-                at=int(datetime(2023, 2, 1, 14, 30, tzinfo=UTC).timestamp()),
+                start=sat - 60,
+                end=sat + 60,
+                at=sat,
+                columns=["rsi_15"],
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+
+    # Focus `at` outside (start, end] must be rejected.
+    with pytest.raises(ValueError, match="inside"):
+        second_inspect.save_annotation(
+            dict(
+                product="GC",
+                tag="rsi_hl",
+                polarity="positive",
+                start=day1_start,
+                end=day1_start + 30,
+                at=day1_start + 45,
                 columns=["rsi_15"],
                 pins=pins,
             ),
@@ -270,7 +289,10 @@ def test_annotations_crud_development_guard_and_generalization(tmp_path):
     assert comp["counts"] == dict(total=3, positive=2, negative=1, note=0)
     assert comp["candidate_condition"] is not None
     assert conditions.parse(comp["candidate_condition"])
+    assert comp["candidate_coverage"]["positive_matched"] == 2
+    assert comp["candidate_coverage"]["negative_matched"] == 0
     assert "Pattern Comparison" in comp["markdown"]
+    assert "Candidate coverage on tagged examples" in comp["markdown"]
 
     deleted = second_data.route(
         "annotations",
@@ -282,3 +304,580 @@ def test_annotations_crud_development_guard_and_generalization(tmp_path):
     assert deleted == dict(deleted=neg["id"], remaining=2)
     assert len(second_inspect.list_annotations(ann_path)) == 2
     assert any(item["id"] == pos1["id"] for item in second_inspect.list_annotations(ann_path))
+
+
+def test_annotation_clearing_date_evening_open_and_confirmation_guard_before_load(
+    tmp_path, monkeypatch
+):
+    """Sunday evening open of 2010-06-07 is accepted; confirmation date is rejected before load."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    # Sunday 2010-06-06 22:00:00 UTC is the evening open for clearing date 2010-06-07.
+    eve_start = int(datetime(2010, 6, 6, 22, 0, 0, tzinfo=UTC).timestamp())
+    conf_start = int(datetime(2023, 2, 1, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 20
+    days = {}
+    for day, start_s in (("2010-06-07", eve_start), ("2023-02-01", conf_start)):
+        folder = root / "GC" / day
+        folder.mkdir(parents=True)
+        raw = np.zeros((n, 6), np.int64)
+        raw[:, :4] = int(1200 * PX)
+        raw[:, 4] = 3
+        raw[:, 5] = 0
+        rsi_15 = np.full(n, 40.0)
+        path = folder / "rows.npz"
+        np.savez(path, raw=raw, candle_1m=raw, rsi_15=rsi_15)
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(path),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1,
+            symbol="GCQ0" if day == "2010-06-07" else "GCJ3",
+            delivery="2010-08" if day == "2010-06-07" else "2023-04",
+            status="active",
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    features = {
+        "rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes"),
+        "peer_ES_mom_60": dict(unit="atr", description="ES 60m mom", readiness="ES pin"),
+    }
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days=days,
+        features=features,
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+    pins = {"GC": pin, "ES": "b" * 64}
+    ann_path = tmp_path / "annotations.jsonl"
+
+    # 1. Sunday evening open (UTC date 2010-06-06, clearing date 2010-06-07) must be accepted,
+    #    and peer pin referenced only in `where` must be retained in saved `pins` and URL.
+    saved = second_inspect.save_annotation(
+        dict(
+            product="GC",
+            tag="eve_open",
+            polarity="positive",
+            start=eve_start,
+            end=eve_start + n,
+            at=eve_start + 1,
+            columns=["rsi_15"],
+            where="peer_ES_mom_60 > 0",
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert saved["day"] == "2010-06-07"
+    assert saved["at"] == eve_start + 1
+    assert saved["pins"] == pins
+    parsed = second_inspect.parse_explorer_url(saved["explorer_url"])
+    assert parsed["pins"] == pins
+
+    # 2. Opening instant `eve_start` (not a completed second) must be rejected.
+    with pytest.raises(ValueError, match="No completed decision second"):
+        second_inspect.save_annotation(
+            dict(
+                product="GC",
+                tag="eve_open",
+                polarity="positive",
+                start=eve_start - 1,
+                end=eve_start + n,
+                at=eve_start,
+                columns=["rsi_15"],
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+
+    # 3. Confirmation clearing date must be rejected BEFORE calling Dataset.day().
+    loaded_days: list[str] = []
+    real_day = second_data.Dataset.day
+
+    def spy_day(self, day, required):
+        loaded_days.append(day)
+        return real_day(self, day, required)
+
+    monkeypatch.setattr(second_data.Dataset, "day", spy_day)
+    with pytest.raises(ValueError, match="development"):
+        second_inspect.save_annotation(
+            dict(
+                product="GC",
+                tag="conf_leak",
+                polarity="positive",
+                start=conf_start,
+                end=conf_start + n,
+                at=conf_start + 5,
+                columns=["rsi_15"],
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+    assert "2023-02-01" not in loaded_days
+
+
+def test_exact_point_break_handling_and_snap_nearest(tmp_path):
+    """Opening instant and market break return None on exact lookup; explicit snap on nearest."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    s1 = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    s2 = s1 + 120  # 60s break between [s1, s1+60] and [s1+120, s1+180]
+    n = 120
+    folder = root / "GC" / "2021-11-22"
+    folder.mkdir(parents=True)
+    raw = np.zeros((n, 6), np.int64)
+    raw[:, :4] = int(1800 * PX)
+    raw[:, 4] = 4
+    raw[:, 5] = 0
+    rsi_15 = np.linspace(30.0, 50.0, n)
+    path = folder / "rows.npz"
+    np.savez(path, raw=raw, candle_1m=raw, rsi_15=rsi_15)
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days={
+            "2021-11-22": dict(
+                day="2021-11-22",
+                id="2021-11-22",
+                rows_sha=digest(path),
+                segments=[[s1 * SECOND, (s1 + 60) * SECOND], [s2 * SECOND, (s2 + 60) * SECOND]],
+                first=1,
+                symbol="GCZ1",
+                delivery="2021-12",
+                status="active",
+                reason="retain",
+                previous=None,
+                pending=None,
+                first_other_opens={},
+                tick=tick,
+                warmed=[],
+            )
+        },
+        features={"rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes")},
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+    pins = {"GC": pin}
+
+    # Exact lookup on opening instant s1 or inside break (s1 + 90) returns None.
+    assert second_inspect.read_point(root, "GC", s1, ["rsi_15"], pins=pins) is None
+    assert second_inspect.read_point(root, "GC", s1 + 90, ["rsi_15"], pins=pins) is None
+
+    # Exact lookup on an off-bucket completed second returns exact match with snapped=False.
+    exact = second_data.route(
+        "point",
+        {
+            "product": ["GC"],
+            "at": [str(s1 + 41)],
+            "columns": ["rsi_15"],
+            "pins": [json.dumps(pins)],
+        },
+        root=root,
+    )["point"]
+    assert exact["t"] == s1 + 41
+    assert exact["snapped"] is False
+
+    # Nearest lookup inside the break returns explicit snapped=True with requested_t preserved.
+    snapped = second_data.route(
+        "point",
+        {
+            "product": ["GC"],
+            "at": [str(s1 + 85)],
+            "columns": ["rsi_15"],
+            "pins": [json.dumps(pins)],
+            "snap": ["nearest"],
+        },
+        root=root,
+    )["point"]
+    assert snapped["snapped"] is True
+    assert snapped["requested_t"] == s1 + 85
+    assert snapped["t"] == s1 + 60
+
+
+def test_wide_snapshot_streams_exact_raw_price_and_condition_and_checks_calendar_edition(
+    tmp_path, monkeypatch
+):
+    """Exact and wide snapshots match 1s raw price & condition across early closes and 1h spikes."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    day1_start = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    # Day 2 is an early close (35s instead of 60s), and condition stays true across the boundary.
+    day2_start = day1_start + 60
+    days = {}
+    for day, start_s, n in (("2021-11-22", day1_start, 60), ("2021-11-23", day2_start, 35)):
+        folder = root / "GC" / day
+        folder.mkdir(parents=True)
+        close = (1800 + np.linspace(0, 2, n)) * PX
+        raw = np.zeros((n, 6), np.int64)
+        raw[:, 0] = close.astype(np.int64)
+        raw[:, 1] = (close + tick).astype(np.int64)
+        raw[:, 2] = (close - tick).astype(np.int64)
+        raw[:, 3] = close.astype(np.int64)
+        raw[:, 4] = 2
+        raw[:, 5] = 0
+        # Inject an out-of-window spike in candle_1h so wide snapshots cannot use it as raw price.
+        candle_1h = raw.copy()
+        candle_1h[:, 1] = int(9999 * PX)
+        rsi_15 = np.full(n, 35.0)
+        path = folder / "rows.npz"
+        np.savez(path, raw=raw, candle_1m=raw, candle_1h=candle_1h, rsi_15=rsi_15)
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(path),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1 if day == "2021-11-22" else 61,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    features = {"rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes")}
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days=days,
+        features=features,
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+    pins = {"GC": pin}
+
+    exact_report = second_inspect.inspect_window(
+        root,
+        "GC",
+        day1_start,
+        day2_start + 35,
+        ["rsi_15"],
+        candle="1h",
+        pins=pins,
+        where="rsi_15 < 40",
+        include_events=False,
+    )
+    # Force wide-window branch on the exact same 95-second window.
+    monkeypatch.setattr(second_inspect, "MAX_EXACT_SECONDS", 20)
+    wide_report = second_inspect.inspect_window(
+        root,
+        "GC",
+        day1_start,
+        day2_start + 35,
+        ["rsi_15"],
+        candle="1h",
+        pins=pins,
+        where="rsi_15 < 40",
+        include_events=False,
+    )
+    assert exact_report["price"] == wide_report["price"]
+    assert wide_report["price"]["scheduled_seconds"] == 95
+    assert wide_report["price"]["high"] < 1900.0  # never polluted by 9999 in candle_1h
+    assert exact_report["condition"] == wide_report["condition"]
+    # Boundary parity: runs split at clearing-date boundaries in both inspect and find.
+    assert wide_report["condition"]["total_stretches"] == 2
+    found = second_inspect.find_condition(root, "GC", "rsi_15 < 40", pins=pins)
+    assert found["total_stretches"] == 2
+    assert wide_report["meta"]["features_sampled"] is True
+    assert wide_report["features"]["rsi_15"]["sampled"] is True
+    wide_md = second_inspect.format_inspect_markdown(wide_report)
+    assert "sampled every" in wide_md
+    assert "Sampling note:" in wide_md
+
+    # Calendar edition provenance check: stale manifest edition must not mix runtime events.
+    stale_seal = dict(seal, edition="stale-edition-2020")
+    stale_pin = fingerprint(stale_seal)
+    (root / "GC" / (stale_pin + ".json")).write_text(json.dumps(stale_seal))
+    stale_pins = {"GC": stale_pin}
+    with pytest.raises(ValueError, match="reference calendar"):
+        second_data.route(
+            "events",
+            {
+                "product": ["GC"],
+                "start": [str(day1_start)],
+                "end": [str(day2_start + 35)],
+                "pins": [json.dumps(stale_pins)],
+            },
+            root=root,
+        )
+    stale_report = second_inspect.inspect_window(
+        root,
+        "GC",
+        day1_start,
+        day2_start + 35,
+        ["rsi_15"],
+        pins=stale_pins,
+        include_events=True,
+    )
+    assert stale_report["events"] == []
+    assert stale_report["meta"]["events_note"] is not None
+    assert "stale-edition-2020" in second_inspect.format_inspect_markdown(stale_report)
+
+
+def test_find_condition_directional_early_stop_and_cache(tmp_path, monkeypatch):
+    """Uncached directional step stops on first matching day; cache avoids reloading."""
+    root, pins, day1_start, _ = _build_fixture(tmp_path)
+    second_inspect._FIND_CACHE.clear()
+    loaded_days: list[str] = []
+    real_day = second_data.Dataset.day
+
+    def spy_day(self, day, required):
+        loaded_days.append(day)
+        return real_day(self, day, required)
+
+    monkeypatch.setattr(second_data.Dataset, "day", spy_day)
+
+    # Uncached step_only=True forward from day1_start must stop on day 1 without reading day 2.
+    step = second_inspect.find_condition(
+        root,
+        "GC",
+        "rsi_low_class_15 = 1",
+        pins=pins,
+        after=day1_start,
+        limit=1,
+        step_only=True,
+    )
+    assert step["next"] is not None
+    assert step["next"]["day"] == "2021-11-22"
+    assert loaded_days == ["2021-11-22"]
+
+    # Full query populates the compact cache once; subsequent Prev/Next clicks read 0 days.
+    loaded_days.clear()
+    full = second_inspect.find_condition(root, "GC", "rsi_low_class_15 = 1", pins=pins, limit=1)
+    assert full["total_stretches"] == 1
+    assert len(loaded_days) == 2
+
+    loaded_days.clear()
+    cached_next = second_inspect.find_condition(
+        root, "GC", "rsi_low_class_15 = 1", pins=pins, after=day1_start, limit=1, step_only=True
+    )
+    assert cached_next["next"]["start"] == day1_start + 41
+    assert loaded_days == []
+
+
+def test_annotations_http_csrf_gate_and_roundtrip(tmp_path, monkeypatch):
+    """POST and DELETE /api/seconds/annotations require X-Research-Client over HTTP."""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from backtest_runner import bar_cli
+
+    root, pins, day1_start, _ = _build_fixture(tmp_path)
+    ann_path = tmp_path / "annotations.jsonl"
+    monkeypatch.setattr(second_data, "STORE", root)
+    monkeypatch.setattr(second_inspect, "STORE", root)
+    monkeypatch.setattr(second_inspect, "ANNOTATIONS", ann_path)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_port}/api/seconds/annotations"
+    payload = json.dumps(
+        dict(
+            product="GC",
+            tag="csrf_check",
+            polarity="positive",
+            note="Via HTTP",
+            start=day1_start,
+            end=day1_start + 60,
+            at=day1_start + 45,
+            columns=["rsi_15"],
+            pins=pins,
+        )
+    ).encode()
+    try:
+        # Missing and incorrect headers must be rejected with 400 and leave no file.
+        for headers in (
+            {"Content-Type": "application/json"},
+            {"Content-Type": "application/json", bar_cli.WRITE_HEADER: "wrong-client"},
+        ):
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(
+                    urllib.request.Request(base, data=payload, method="POST", headers=headers)
+                )
+            assert err.value.code == 400
+        assert not ann_path.exists()
+
+        # Valid header saves and reads back via GET.
+        good = {"Content-Type": "application/json", bar_cli.WRITE_HEADER: "research-web"}
+        with urllib.request.urlopen(
+            urllib.request.Request(base, data=payload, method="POST", headers=good)
+        ) as resp:
+            created = json.load(resp)
+        with urllib.request.urlopen(f"{base}?product=GC") as resp:
+            listed = json.load(resp)["annotations"]
+        assert [a["id"] for a in listed] == [created["id"]]
+
+        # DELETE without or with wrong header must be rejected and leave record intact.
+        del_url = f"{base}?id={created['id']}"
+        for headers in ({}, {bar_cli.WRITE_HEADER: "wrong-client"}):
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(
+                    urllib.request.Request(del_url, method="DELETE", headers=headers)
+                )
+            assert err.value.code == 400
+        with urllib.request.urlopen(f"{base}?product=GC") as resp:
+            assert len(json.load(resp)["annotations"]) == 1
+
+        # DELETE with valid header removes record and reads back empty.
+        with urllib.request.urlopen(
+            urllib.request.Request(
+                del_url, method="DELETE", headers={bar_cli.WRITE_HEADER: "research-web"}
+            )
+        ) as resp:
+            assert json.load(resp)["deleted"] == created["id"]
+        with urllib.request.urlopen(f"{base}?product=GC") as resp:
+            assert json.load(resp)["annotations"] == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.slow
+def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
+    """Browser test: pinned off-bucket readout, revision-pinned reopen, compare staleness."""
+    import os
+    import shutil
+    import signal
+    import socket
+    import subprocess
+    import threading
+    import time
+    from http.server import ThreadingHTTPServer
+    from pathlib import Path
+
+    from backtest_runner import bar_cli
+
+    web = Path(__file__).resolve().parents[2] / "research-web"
+    script = web / "tests" / "seconds-ai.mjs"
+    node, pnpm = shutil.which("node"), shutil.which("pnpm")
+    if not node or not pnpm or not (web / "node_modules" / "playwright-core").exists():
+        pytest.skip("Node, pnpm or the research-web dependencies are not installed")
+
+    root, pins_a, day1_start, day2_start = _build_fixture(tmp_path)
+    rev_a = pins_a["GC"]
+    # Publish a second revision B (different manifest pin) as `current`, keeping rev A on disk.
+    manifest_a = json.loads((root / "GC" / (rev_a + ".json")).read_text())
+    manifest_b = json.loads(json.dumps(manifest_a))
+    manifest_b["features"]["rsi_15"]["description"] = "Updated Wilder RSI(14) revision B"
+    rev_b = fingerprint(manifest_b)
+    (root / "GC" / (rev_b + ".json")).write_text(json.dumps(manifest_b))
+    (root / "GC" / "current").write_text(rev_b)
+
+    ann_path = tmp_path / "annotations.jsonl"
+    # Pre-seed two positives (one saved under revision A with no condition!) and one negative.
+    saved_a = second_inspect.save_annotation(
+        dict(
+            product="GC",
+            tag="rsi_hl",
+            polarity="positive",
+            note="Revision A case without condition",
+            start=day1_start,
+            end=day1_start + 60,
+            at=day1_start + 45,
+            columns=["rsi_15", "rsi_low_class_15"],
+            pins=pins_a,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    second_inspect.save_annotation(
+        dict(
+            product="GC",
+            tag="rsi_hl",
+            polarity="positive",
+            note="Second positive",
+            start=day1_start,
+            end=day1_start + 60,
+            at=day1_start + 48,
+            columns=["rsi_15", "rsi_low_class_15"],
+            pins={"GC": rev_b},
+        ),
+        path=ann_path,
+        root=root,
+    )
+    neg = second_inspect.save_annotation(
+        dict(
+            product="GC",
+            tag="rsi_hl",
+            polarity="negative",
+            note="Only negative look-alike",
+            start=day2_start,
+            end=day2_start + 60,
+            at=day2_start + 45,
+            columns=["rsi_15", "rsi_low_class_15"],
+            pins={"GC": rev_b},
+        ),
+        path=ann_path,
+        root=root,
+    )
+
+    monkeypatch.setattr(second_data, "STORE", root)
+    monkeypatch.setattr(second_inspect, "STORE", root)
+    monkeypatch.setattr(second_inspect, "ANNOTATIONS", ann_path)
+
+    api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    env = os.environ | {"RESEARCH_WEB_PORT": str(port), "RESEARCH_API_PORT": str(api.server_port)}
+    page = subprocess.Popen(
+        [pnpm, "exec", "vite", "--host", "127.0.0.1"],
+        cwd=web,
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline:
+            if page.poll() is not None:
+                raise RuntimeError(f"Vite exited with {page.returncode}")
+            with socket.socket() as probe:
+                if probe.connect_ex(("127.0.0.1", port)) == 0:
+                    break
+            time.sleep(0.2)
+        run = subprocess.run(
+            [
+                node,
+                str(script),
+                f"http://127.0.0.1:{port}",
+                rev_a,
+                rev_b,
+                saved_a["id"],
+                neg["id"],
+                str(day1_start),
+            ],
+            cwd=web,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    finally:
+        os.killpg(page.pid, signal.SIGTERM)
+        page.wait(timeout=20)
+        api.shutdown()
+        api.server_close()
+    if run.returncode == 77:
+        pytest.skip(run.stderr.strip())
+    assert run.returncode == 0, run.stdout + run.stderr

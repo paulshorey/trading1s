@@ -301,9 +301,10 @@ def calendar_code():
     }
 
 
-def route(action, query, root=STORE, *, method="GET", body=None, annotations_path=None):
+def route(action, query, root=None, *, method="GET", body=None, annotations_path=None):
     from . import chart_overlays, second_inspect
 
+    root = STORE if root is None else Path(root)
     ann_path = annotations_path or second_inspect.ANNOTATIONS
     if action == "annotations":
         if method == "GET":
@@ -352,9 +353,25 @@ def route(action, query, root=STORE, *, method="GET", body=None, annotations_pat
     if action == "warmup":
         return dataset.session_warmup(query["day"][0], SESSION_HISTORY)
     if action == "events":
+        if dataset.spec["edition"] != calendar_edition():
+            raise ValueError("Rebuild to use the current reference calendar")
         start, end = int(query["start"][0]), int(query["end"][0])
         limit = min(chart_overlays.EVENT_LIMIT, int(query.get("limit", ["200"])[0]))
         return chart_overlays.events(product, start, end, limit)
+    if action == "point":
+        cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
+        return dict(
+            point=second_inspect.read_point(
+                root,
+                product,
+                second_inspect.parse_utc(query["at"][0]),
+                cols,
+                candle=query.get("candle", ["1m"])[0],
+                pins=pins,
+                where=query.get("where", [None])[0],
+                snap=query.get("snap", ["none"])[0],
+            )
+        )
     if action == "find":
         return second_inspect.find_condition(
             root,
@@ -366,6 +383,8 @@ def route(action, query, root=STORE, *, method="GET", body=None, annotations_pat
             after=int(query["after"][0]) if "after" in query else None,
             before=int(query["before"][0]) if "before" in query else None,
             limit=int(query.get("limit", ["50"])[0]),
+            origin=query.get("origin", [""])[0],
+            step_only=query.get("step_only", ["0"])[0] in ("1", "true", "yes"),
         )
     if action == "inspect":
         cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))

@@ -7,7 +7,9 @@ import json
 import os
 import re
 import tempfile
+import threading
 import uuid
+from collections import OrderedDict
 from datetime import UTC, date, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -20,7 +22,11 @@ from . import chart_overlays
 from .databento_common import ROOT
 from .periods import research_dates
 from .second_archive import STORE
-from .second_data import LEVELS, Dataset, revisions
+from .second_data import LEVELS, Dataset, calendar_edition, revisions
+
+_FIND_CACHE: OrderedDict[tuple, dict] = OrderedDict()
+_FIND_CACHE_LOCK = threading.Lock()
+_FIND_CACHE_MAX = 32
 
 ANNOTATIONS = ROOT / "data/research/annotations.jsonl"
 MAX_EXACT_SECONDS = 400_000
@@ -197,37 +203,103 @@ def _clean_float(value) -> float | None:
     return round(val, 6) if np.isfinite(val) else None
 
 
-def _read_exact_slice(dataset: Dataset, start: int, end: int, required: list[str], candle: str):
-    """Read exact 1-second arrays across all days overlapping (start, end]."""
+def _locate_second(
+    dataset: Dataset, target_t: int, *, snap: str = "none"
+) -> tuple[str, int, bool] | None:
+    """Resolve `target_t` to `(day, resolved_t, snapped)` on completed seconds `(lo, hi]`."""
+    if snap not in ("none", "nearest"):
+        raise ValueError("snap must be 'none' or 'nearest'")
+    t = int(target_t)
+    target_ns = t * SECOND
+    for day, meta in dataset.spec["days"].items():
+        for lo, hi in meta["segments"]:
+            if lo < target_ns <= hi:
+                return day, t, False
+    if snap == "none":
+        return None
+    best: tuple[int, int, str] | None = None
+    for day, meta in dataset.spec["days"].items():
+        for lo, hi in meta["segments"]:
+            first_s = lo // SECOND + 1
+            last_s = hi // SECOND
+            if first_s > last_s:
+                continue
+            cand = min(max(t, first_s), last_s)
+            key = (abs(cand - t), cand, day)
+            if best is None or key < best:
+                best = key
+    if best is None:
+        return None
+    return best[2], best[1], True
+
+
+def _stream_window(
+    dataset: Dataset,
+    start: int,
+    end: int,
+    cols: list[str],
+    clauses: list | None,
+    *,
+    max_exact_seconds: int = MAX_EXACT_SECONDS,
+) -> dict:
+    """Stream exact 1s raw price and condition reductions across partitions.
+
+    When total scheduled seconds in `(start, end]` do not exceed `max_exact_seconds`,
+    also collects exact 1s feature arrays for `cols`.
+    """
     start_ns = start * SECOND
     end_ns = end * SECOND
-    ends_parts = []
-    raw_parts = []
-    candle_parts = []
-    elig_parts = []
-    col_parts: dict[str, list[np.ndarray]] = {k: [] for k in required}
-    sessions = []
-    warmup_by_day: dict[str, dict] = {}
-    day_of_row = []
-    symbol_of_row = []
-    status_of_row = []
-    reason_of_row = []
-    ticks = []
-    total_rows = 0
-
-    for day, meta in dataset.spec["days"].items():
+    clause_cols = conditions.names(clauses) if clauses else []
+    overlapping: list[tuple[str, dict]] = []
+    total_scheduled = 0
+    for day, meta in sorted(dataset.spec["days"].items()):
         if meta["segments"][0][0] >= end_ns or meta["segments"][-1][1] <= start_ns:
             continue
-        record = dataset.day(day, required)
+        day_sched = sum(
+            max(0, min(hi, end_ns) - max(lo, start_ns)) // SECOND for lo, hi in meta["segments"]
+        )
+        if day_sched > 0:
+            overlapping.append((day, meta))
+            total_scheduled += day_sched
+
+    exact_features = total_scheduled <= max_exact_seconds
+    day_required = list(dict.fromkeys([*cols, *clause_cols])) if exact_features else clause_cols
+
+    sessions: list[dict] = []
+    ends_parts: list[np.ndarray] = []
+    col_parts: dict[str, list[np.ndarray]] = {k: [] for k in cols} if exact_features else {}
+    last_decision_t: int | None = None
+
+    # Exact 1s raw price streaming accumulators.
+    scheduled_seconds = 0
+    covered_seconds = 0
+    printed_seconds = 0
+    volume = 0
+    open_raw: int | None = None
+    open_t: int | None = None
+    close_raw: int | None = None
+    close_t: int | None = None
+    high_raw: int | None = None
+    high_t: int | None = None
+    low_raw: int | None = None
+    low_t: int | None = None
+    ticks_seen: set[int] = set()
+
+    # Exact 1s per-clearing-date condition accumulators (same boundary rule as `find_condition`).
+    cond_matched = 0
+    cond_defined = 0
+    cond_total_stretches = 0
+    cond_stretches: list[dict] = []
+
+    for day, meta in overlapping:
+        record = dataset.day(day, day_required)
         mask = (record.ends > start_ns) & (record.ends <= end_ns)
         if not mask.any():
             continue
         idx = np.flatnonzero(mask)
-        total_rows += len(idx)
-        if total_rows > MAX_EXACT_SECONDS:
-            return None
-        warmup = dataset.session_warmup(day, required)
-        warmup_by_day[day] = warmup
+        ends_s = record.ends[idx] // SECOND
+        raw = record.raw[idx]
+        last_decision_t = int(ends_s[-1])
         sessions.append(
             dict(
                 day=day,
@@ -239,64 +311,146 @@ def _read_exact_slice(dataset: Dataset, start: int, end: int, required: list[str
                 segments=[[a // SECOND, b // SECOND] for a, b in meta["segments"]],
             )
         )
-        ends_parts.append(record.ends[idx] // SECOND)
-        raw_parts.append(record.raw[idx])
-        elig_parts.append(record.eligible[idx])
-        for k in required:
-            col_parts[k].append(record.values[k][idx])
-        if candle in ("1m", "1h") and meta["symbol"]:
-            from .second_data import columns as load_columns
+        ticks_seen.add(int(meta["tick"]))
+        scheduled_seconds += len(idx)
+        covered = raw[:, 5] == 0
+        covered_seconds += int(covered.sum())
+        volume += int(raw[covered, 4].sum())
+        p_idx = np.flatnonzero(covered & (raw[:, 4] > 0))
+        if len(p_idx):
+            printed_seconds += len(p_idx)
+            first_i, last_i = int(p_idx[0]), int(p_idx[-1])
+            if open_raw is None:
+                open_raw = int(raw[first_i, 0])
+                open_t = int(ends_s[first_i])
+            close_raw = int(raw[last_i, 3])
+            close_t = int(ends_s[last_i])
+            day_hi_pos = int(p_idx[int(np.argmax(raw[p_idx, 1]))])
+            day_hi = int(raw[day_hi_pos, 1])
+            if high_raw is None or day_hi > high_raw:
+                high_raw = day_hi
+                high_t = int(ends_s[day_hi_pos])
+            day_lo_pos = int(p_idx[int(np.argmin(raw[p_idx, 2]))])
+            day_lo = int(raw[day_lo_pos, 2])
+            if low_raw is None or day_lo < low_raw:
+                low_raw = day_lo
+                low_t = int(ends_s[day_lo_pos])
 
-            key = "candle_" + candle
-            rolling = load_columns(dataset.root, dataset.product, meta, [key])[key]
-            candle_parts.append(rolling[idx])
-        else:
-            candle_parts.append(None)
-        day_of_row.extend([day] * len(idx))
-        symbol_of_row.extend([meta["symbol"]] * len(idx))
-        status_of_row.extend([meta["status"]] * len(idx))
-        reason_of_row.extend([meta.get("reason")] * len(idx))
-        ticks.append(meta["tick"])
+        if clauses is not None and meta["status"] == "active":
+            day_vals = {k: record.values[k][idx] for k in clause_cols}
+            match, defined = conditions.evaluate(clauses, day_vals.__getitem__)
+            elig = record.eligible[idx]
+            elig_match = elig & match
+            elig_defined = elig & defined
+            cond_defined += int(elig_defined.sum())
+            day_matched = int(elig_match.sum())
+            if day_matched:
+                cond_matched += day_matched
+                starts_i, ends_i = conditions.runs(elig_match)
+                cond_total_stretches += len(starts_i)
+                if len(cond_stretches) < 20:
+                    room = 20 - len(cond_stretches)
+                    for a, b in zip(starts_i[:room].tolist(), ends_i[:room].tolist(), strict=True):
+                        t0, t1 = int(ends_s[a]), int(ends_s[b])
+                        cond_stretches.append(
+                            dict(
+                                day=day,
+                                start=t0,
+                                end=t1,
+                                start_utc=fmt_utc(t0),
+                                end_utc=fmt_utc(t1),
+                                length_seconds=int(b - a + 1),
+                            )
+                        )
 
-    if not ends_parts:
-        return dict(
-            ends=np.empty(0, np.int64),
-            raw=np.empty((0, 6), np.int64),
-            candle=None,
-            eligible=np.empty(0, bool),
-            values={k: np.empty(0, np.float64) for k in required},
-            sessions=sessions,
-            warmup_by_day=warmup_by_day,
-            day_of_row=day_of_row,
-            symbol_of_row=symbol_of_row,
-            status_of_row=status_of_row,
-            reason_of_row=reason_of_row,
-            tick=1,
+        if exact_features:
+            ends_parts.append(ends_s)
+            for k in cols:
+                col_parts[k].append(record.values[k][idx])
+
+    tick = next(iter(ticks_seen)) if len(ticks_seen) == 1 else 0
+    if scheduled_seconds == 0 or open_raw is None:
+        price_summary = dict(
+            scheduled_seconds=scheduled_seconds,
+            covered_seconds=covered_seconds,
+            printed_seconds=0,
+            activity_share=0.0 if scheduled_seconds else None,
+            volume=volume,
+            tick_size=(tick / PX) if tick > 0 else None,
+            open=None,
+            high=None,
+            low=None,
+            close=None,
+            open_t=None,
+            high_t=None,
+            low_t=None,
+            close_t=None,
+            open_utc=None,
+            high_utc=None,
+            low_utc=None,
+            close_utc=None,
+            net_change=None,
+            net_ticks=None,
+            range_price=None,
+            range_ticks=None,
         )
-    rolling_all = None
-    if candle in ("1m", "1h"):
-        stacked = []
-        for part, raw in zip(candle_parts, raw_parts, strict=True):
-            if part is None:
-                empty = np.zeros((len(raw), 6), np.int64)
-                empty[:, 5] = 1
-                stacked.append(empty)
-            else:
-                stacked.append(part)
-        rolling_all = np.concatenate(stacked)
+    else:
+        assert (
+            high_raw is not None
+            and low_raw is not None
+            and close_raw is not None
+            and open_t is not None
+            and high_t is not None
+            and low_t is not None
+            and close_t is not None
+        )
+        price_summary = dict(
+            scheduled_seconds=scheduled_seconds,
+            covered_seconds=covered_seconds,
+            printed_seconds=printed_seconds,
+            activity_share=round(printed_seconds / scheduled_seconds, 6),
+            volume=volume,
+            tick_size=(tick / PX) if tick > 0 else None,
+            open=open_raw / PX,
+            high=high_raw / PX,
+            low=low_raw / PX,
+            close=close_raw / PX,
+            open_t=open_t,
+            high_t=high_t,
+            low_t=low_t,
+            close_t=close_t,
+            open_utc=fmt_utc(open_t),
+            high_utc=fmt_utc(high_t),
+            low_utc=fmt_utc(low_t),
+            close_utc=fmt_utc(close_t),
+            net_change=(close_raw - open_raw) / PX,
+            net_ticks=round((close_raw - open_raw) / tick, 4) if tick > 0 else None,
+            range_price=(high_raw - low_raw) / PX,
+            range_ticks=round((high_raw - low_raw) / tick, 4) if tick > 0 else None,
+        )
+
+    condition_summary = None
+    if clauses is not None:
+        condition_summary = dict(
+            condition=conditions.text(clauses),
+            matched_seconds=cond_matched,
+            defined_seconds=cond_defined,
+            match_share=round(cond_matched / cond_defined, 6) if cond_defined else None,
+            total_stretches=cond_total_stretches,
+            stretches=cond_stretches,
+        )
+
     return dict(
-        ends=np.concatenate(ends_parts),
-        raw=np.concatenate(raw_parts),
-        candle=rolling_all,
-        eligible=np.concatenate(elig_parts),
-        values={k: np.concatenate(v) for k, v in col_parts.items()},
+        exact_features=exact_features,
+        total_scheduled=total_scheduled,
         sessions=sessions,
-        warmup_by_day=warmup_by_day,
-        day_of_row=day_of_row,
-        symbol_of_row=symbol_of_row,
-        status_of_row=status_of_row,
-        reason_of_row=reason_of_row,
-        tick=ticks[-1],
+        price=price_summary,
+        condition=condition_summary,
+        last_decision_t=last_decision_t,
+        ends=np.concatenate(ends_parts) if ends_parts else np.empty(0, np.int64),
+        values={
+            k: (np.concatenate(v) if v else np.empty(0, np.float64)) for k, v in col_parts.items()
+        },
     )
 
 
@@ -318,23 +472,20 @@ def _read_single_point(
     columns: list[str],
     candle: str,
     clauses: list | None = None,
+    *,
+    snap: str = "none",
 ) -> dict | None:
-    """Read the exact decision second <= target_t (or nearest scheduled second in the day)."""
-    target_ns = target_t * SECOND
-    chosen_day = None
-    for day, meta in dataset.spec["days"].items():
-        if meta["segments"][0][0] <= target_ns <= meta["segments"][-1][1]:
-            chosen_day = day
-            break
-    if chosen_day is None:
+    """Read one completed decision second from `dataset` (exact or nearest)."""
+    located = _locate_second(dataset, target_t, snap=snap)
+    if located is None:
         return None
+    chosen_day, resolved_t, snapped = located
     extra = conditions.names(clauses) if clauses else []
     required = list(dict.fromkeys([*columns, *extra]))
     record = dataset.day(chosen_day, required)
-    pos = int(np.searchsorted(record.ends, target_ns, side="right")) - 1
-    if pos < 0:
-        pos = 0
-    if pos >= len(record.ends):
+    resolved_ns = resolved_t * SECOND
+    pos = int(np.searchsorted(record.ends, resolved_ns))
+    if pos >= len(record.ends) or int(record.ends[pos]) != resolved_ns:
         return None
     meta = dataset.spec["days"][chosen_day]
     warmup = dataset.session_warmup(chosen_day, columns)
@@ -369,9 +520,10 @@ def _read_single_point(
         where_match = bool(record.eligible[pos] and match[0])
     ready_all = bool(record.ready(columns)[pos]) if columns else bool(record.eligible[pos])
     return dict(
-        t=int(record.ends[pos] // SECOND),
-        t_utc=fmt_utc(int(record.ends[pos] // SECOND)),
+        t=resolved_t,
+        t_utc=fmt_utc(resolved_t),
         requested_t=int(target_t),
+        snapped=snapped,
         day=chosen_day,
         symbol=meta["symbol"],
         status=meta["status"],
@@ -394,8 +546,36 @@ def _read_single_point(
         candle_ohlc=candle_ohlc,
         values=vals,
         unavailable=unavailable,
+        session_warmup=warmup,
         where_match=where_match,
     )
+
+
+def read_point(
+    root: Path,
+    product: str,
+    target_t: int,
+    columns: list[str] | tuple[str, ...],
+    *,
+    candle: str = "1m",
+    pins: dict[str, str] | None = None,
+    where: str | None = None,
+    snap: str = "none",
+) -> dict | None:
+    """Shared exact-point reader used by the Explorer sidebar, UTC jump, snapshots, and casebook."""
+    if candle not in ("display", "1m", "1h"):
+        raise ValueError("Choose display, 1m, or 1h candles")
+    resolved_pins = _pick_pins(root, product, pins)
+    dataset = Dataset(root, product, resolved_pins)
+    cols = list(dict.fromkeys(c for c in columns if c))
+    if len(cols) > 24:
+        raise ValueError("Inspect at most 24 columns at once")
+    clauses = conditions.parse(where) if where and where.strip() else None
+    required = list(dict.fromkeys([*cols, *(conditions.names(clauses) if clauses else ())]))
+    unknown = set(required) - dataset.spec["features"].keys()
+    if unknown:
+        raise ValueError(f"Unknown inputs: {sorted(unknown)}")
+    return _read_single_point(dataset, target_t, cols, candle, clauses, snap=snap)
 
 
 def inspect_window(
@@ -433,96 +613,42 @@ def inspect_window(
         raise ValueError(f"Unknown inputs: {sorted(unknown)}")
 
     used_step = step if step in LEVELS else _choose_step(end - start, max_rows)
-    exact = _read_exact_slice(dataset, start, end, required, candle)
-    summary_resolution = 1
+    streamed = _stream_window(
+        dataset, start, end, cols, clauses, max_exact_seconds=MAX_EXACT_SECONDS
+    )
+    sessions = streamed["sessions"]
+    price_summary = streamed["price"]
+    condition_summary = streamed["condition"]
+    features_sampled = not streamed["exact_features"]
+    features_note: str | None = None
 
-    if exact is not None:
-        ends = exact["ends"]
-        raw = exact["raw"]
-        sessions = exact["sessions"]
-        price_summary = second_summary.summarize_price(ends, raw, exact["tick"])
-        for key in ("open_t", "high_t", "low_t", "close_t"):
-            price_summary[key.removesuffix("_t") + "_utc"] = fmt_utc(price_summary[key])
+    if not features_sampled:
+        summary_resolution = 1
+        ends = streamed["ends"]
         feature_summaries = {}
         for col in cols:
             spec = dataset.spec["features"][col]
             discrete = second_summary.is_discrete_feature(col, spec.get("unit"))
             summary = _format_feature_summary(
-                second_summary.summarize_series(ends, exact["values"][col], discrete=discrete)
+                second_summary.summarize_series(ends, streamed["values"][col], discrete=discrete)
             )
             summary.update(
                 unit=spec.get("unit"),
                 description=spec.get("description"),
                 readiness=spec.get("readiness"),
+                sampled=False,
             )
             feature_summaries[col] = summary
-        condition_summary = None
-        if clauses and len(ends):
-            match, defined = conditions.evaluate(clauses, exact["values"].__getitem__)
-            elig_match = exact["eligible"] & match
-            elig_defined = exact["eligible"] & defined
-            starts_i, ends_i = conditions.runs(elig_match)
-            stretches = [
-                dict(
-                    start=int(ends[int(a)]),
-                    end=int(ends[int(b)]),
-                    start_utc=fmt_utc(int(ends[int(a)])),
-                    end_utc=fmt_utc(int(ends[int(b)])),
-                    length_seconds=int(b - a + 1),
-                )
-                for a, b in zip(starts_i[:20], ends_i[:20], strict=True)
-            ]
-            defined_count = int(elig_defined.sum())
-            matched_count = int(elig_match.sum())
-            condition_summary = dict(
-                condition=conditions.text(clauses),
-                matched_seconds=matched_count,
-                defined_seconds=defined_count,
-                match_share=round(matched_count / defined_count, 6) if defined_count else None,
-                total_stretches=len(starts_i),
-                stretches=stretches,
-            )
-        focus_t = at if at is not None else (int(ends[-1]) if len(ends) else end)
     else:
-        # Wide multi-day range: summarize at the chart bucket resolution so inspection stays fast.
         summary_resolution = max(used_step, _choose_step(end - start, 4000))
-        bucketed = dataset.window(start, end, summary_resolution, cols, candle=candle)
+        features_note = (
+            f"Window has {streamed['total_scheduled']} scheduled seconds "
+            f"(>{MAX_EXACT_SECONDS}); input summaries use {summary_resolution}s bucket-end samples "
+            "while price and condition summaries remain exact 1s raw."
+        )
+        bucketed = dataset.window(start, end, summary_resolution, cols, candle="display")
         blocks = bucketed["blocks"]
-        sessions = [
-            dict(day=b["day"], symbol=b["symbol"], status=b["status"], reason=b["reason"])
-            for b in blocks
-        ]
         all_t = np.asarray([t for b in blocks for t in b["t"]], np.int64)
-        bars = [bar for b in blocks for bar in b["ohlc"]]
-        valid_bars = [
-            (t, bar) for t, bar in zip(all_t.tolist(), bars, strict=True) if bar[0] is not None
-        ]
-        if valid_bars:
-            hi_t, hi_bar = max(valid_bars, key=lambda item: item[1][1])
-            lo_t, lo_bar = min(valid_bars, key=lambda item: item[1][2])
-            price_summary = dict(
-                scheduled_seconds=len(all_t) * summary_resolution,
-                open=valid_bars[0][1][0],
-                high=hi_bar[1],
-                low=lo_bar[2],
-                close=valid_bars[-1][1][3],
-                open_t=valid_bars[0][0],
-                high_t=hi_t,
-                low_t=lo_t,
-                close_t=valid_bars[-1][0],
-                open_utc=fmt_utc(valid_bars[0][0]),
-                high_utc=fmt_utc(hi_t),
-                low_utc=fmt_utc(lo_t),
-                close_utc=fmt_utc(valid_bars[-1][0]),
-                net_change=round(valid_bars[-1][1][3] - valid_bars[0][1][0], 8),
-                range_price=round(hi_bar[1] - lo_bar[2], 8),
-                note=(
-                    f"Window exceeded {MAX_EXACT_SECONDS}s; "
-                    f"summarized at {summary_resolution}s buckets."
-                ),
-            )
-        else:
-            price_summary = dict(scheduled_seconds=0, open=None, high=None, low=None, close=None)
         feature_summaries = {}
         for col in cols:
             spec = dataset.spec["features"][col]
@@ -538,29 +664,42 @@ def inspect_window(
                 unit=spec.get("unit"),
                 description=spec.get("description"),
                 readiness=spec.get("readiness"),
+                sampled=True,
+                sample_step_seconds=summary_resolution,
             )
             feature_summaries[col] = summary
-        condition_summary = None
-        focus_t = at if at is not None else (int(all_t[-1]) if len(all_t) else end)
 
-    point = _read_single_point(dataset, focus_t, cols, candle, clauses)
+    focus_t = at if at is not None else streamed["last_decision_t"]
+    point = (
+        _read_single_point(dataset, focus_t, cols, candle, clauses, snap="none")
+        if focus_t is not None
+        else None
+    )
 
     events_out = []
+    events_note: str | None = None
     if include_events:
-        try:
-            ev = chart_overlays.events(product, start - 1800, end + 1800, limit=60)
-            events_out = [
-                dict(
-                    t=item[0],
-                    t_utc=fmt_utc(item[0]),
-                    event=item[1],
-                    status=item[2],
-                    local=item[3],
-                )
-                for item in ev["events"]
-            ]
-        except Exception:
-            events_out = []
+        runtime_edition = calendar_edition()
+        if dataset.spec["edition"] != runtime_edition:
+            events_note = (
+                f"Calendar events omitted: pinned dataset edition ({dataset.spec['edition']}) "
+                f"differs from runtime reference calendar ({runtime_edition})."
+            )
+        else:
+            try:
+                ev = chart_overlays.events(product, start - 1800, end + 1800, limit=60)
+                events_out = [
+                    dict(
+                        t=item[0],
+                        t_utc=fmt_utc(item[0]),
+                        event=item[1],
+                        status=item[2],
+                        local=item[3],
+                    )
+                    for item in ev["events"]
+                ]
+            except Exception:
+                events_out = []
 
     series_rows = None
     series_step = None
@@ -610,8 +749,13 @@ def inspect_window(
             candle=candle,
             step=step,
             summary_resolution_seconds=summary_resolution,
+            features_sampled=features_sampled,
+            features_note=features_note,
+            events_note=events_note,
+            requested_at=int(at) if at is not None else None,
             columns=cols,
             pins=minimal_pins,
+            edition=dataset.spec["edition"],
             explorer_url=explorer_url,
             inspect_command=f"uv run research second-inspect --url '{explorer_url}'",
         ),
@@ -690,6 +834,11 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
                     if wu:
                         note_cell += f" ({wu['available']}/{wu['required']} prior sessions)"
                 lines.append(f"| `{k}` | `{_fmt_num(v)}` | {note_cell} |")
+    elif m.get("requested_at") is not None:
+        lines.append("")
+        lines.append(
+            f"- **Focus second:** No completed decision second at `{fmt_utc(m['requested_at'])}`."
+        )
 
     price = report.get("price") or {}
     if price.get("open") is not None:
@@ -725,7 +874,14 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
     feats = report.get("features") or {}
     if feats:
         lines.append("")
-        lines.append("### Window Input Behavior")
+        if m.get("features_sampled"):
+            lines.append(
+                f"### Window Input Behavior (sampled every {m['summary_resolution_seconds']}s)"
+            )
+            if m.get("features_note"):
+                lines.append(f"- **Sampling note:** {m['features_note']}")
+        else:
+            lines.append("### Window Input Behavior")
         lines.append("| Input | Start → End (Δ) | Min @ UTC | Max @ UTC | Valid / Missing |")
         lines.append("| --- | --- | --- | --- | --- |")
         for name, s in feats.items():
@@ -778,9 +934,11 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             lines.append(f"- `{st['start_utc']}` → `{st['end_utc']}` ({st['length_seconds']}s)")
 
     events = report.get("events") or []
-    if events:
+    if events or m.get("events_note"):
         lines.append("")
         lines.append("### Nearby Reference Calendar Events (±30m)")
+        if m.get("events_note"):
+            lines.append(f"- {m['events_note']}")
         for ev in events[:15]:
             lines.append(f"- `{ev['t_utc']}` · `{ev['event']}` ({ev['status']})")
 
@@ -800,6 +958,58 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _make_stretch(
+    *,
+    product: str,
+    day: str,
+    symbol: str | None,
+    t0: int,
+    t1: int,
+    length: int,
+    req_cols: list[str],
+    canonical: str,
+    minimal_pins: dict[str, str],
+    origin: str,
+) -> dict:
+    return dict(
+        day=day,
+        symbol=symbol,
+        start=t0,
+        end=t1,
+        start_utc=fmt_utc(t0),
+        end_utc=fmt_utc(t1),
+        length_seconds=length,
+        explorer_url=build_explorer_url(
+            product=product,
+            start=t0 - 300,
+            end=max(t1 + 300, t0 + 600),
+            columns=req_cols,
+            at=t0,
+            where=canonical,
+            pins=minimal_pins,
+            origin=origin,
+        ),
+    )
+
+
+def _day_condition_runs(dataset: Dataset, day: str, clauses: list, req_cols: list[str]):
+    """Evaluate `clauses` on one active clearing date; stretches end at clearing-date boundaries."""
+    rows = dataset.day(day, req_cols)
+    match, defined = conditions.evaluate(clauses, rows.values.__getitem__)
+    elig_match = rows.eligible & match
+    elig_defined = rows.eligible & defined
+    defined_count = int(elig_defined.sum())
+    matched_count = int(elig_match.sum())
+    if not matched_count:
+        empty = np.empty(0, np.int64)
+        return matched_count, defined_count, empty, empty, empty
+    starts_i, ends_i = conditions.runs(elig_match)
+    starts_t = (rows.ends[starts_i] // SECOND).astype(np.int64)
+    ends_t = (rows.ends[ends_i] // SECOND).astype(np.int64)
+    lengths = (ends_i - starts_i + 1).astype(np.int64)
+    return matched_count, defined_count, starts_t, ends_t, lengths
+
+
 def find_condition(
     root: Path,
     product: str,
@@ -812,8 +1022,13 @@ def find_condition(
     before: int | None = None,
     limit: int = 50,
     origin: str = "",
+    step_only: bool = False,
 ) -> dict:
-    """Find stretches where a condition holds on eligible one-second decisions."""
+    """Find stretches where a condition holds on eligible one-second decisions.
+
+    A stretch is a contiguous run of eligible matching scheduled seconds within a single
+    active clearing date (the same boundary rule used by `inspect_window`).
+    """
     if limit < 1 or limit > 500:
         raise ValueError("limit must be between 1 and 500")
     clauses = conditions.parse(where)
@@ -826,73 +1041,176 @@ def find_condition(
         raise ValueError(f"Unknown inputs: {sorted(unknown)}")
     minimal_pins = _subset_pins(resolved_pins, product, req_cols)
 
-    all_stretches: list[dict] = []
-    matched_seconds = 0
-    defined_seconds = 0
-    matched_dates: set[str] = set()
+    cache_key = (
+        str(Path(root).resolve()),
+        product,
+        tuple(sorted(minimal_pins.items())),
+        canonical,
+        start_day,
+        end_day,
+    )
+    with _FIND_CACHE_LOCK:
+        cached = _FIND_CACHE.get(cache_key)
+        if cached is not None:
+            _FIND_CACHE.move_to_end(cache_key)
 
-    for day, meta in sorted(dataset.spec["days"].items()):
-        if start_day and day < start_day:
-            continue
-        if end_day and day > end_day:
-            continue
-        if meta["status"] != "active":
-            continue
-        rows = dataset.day(day, req_cols)
-        match, defined = conditions.evaluate(clauses, rows.values.__getitem__)
-        elig_match = rows.eligible & match
-        elig_defined = rows.eligible & defined
-        defined_seconds += int(elig_defined.sum())
-        day_matched = int(elig_match.sum())
-        if not day_matched:
-            continue
-        matched_seconds += day_matched
-        matched_dates.add(day)
-        starts_i, ends_i = conditions.runs(elig_match)
-        for a, b in zip(starts_i.tolist(), ends_i.tolist(), strict=True):
-            t0 = int(rows.ends[a] // SECOND)
-            t1 = int(rows.ends[b] // SECOND)
-            all_stretches.append(
-                dict(
-                    day=day,
-                    symbol=meta["symbol"],
-                    start=t0,
-                    end=t1,
-                    start_utc=fmt_utc(t0),
-                    end_utc=fmt_utc(t1),
-                    length_seconds=int(b - a + 1),
-                    explorer_url=build_explorer_url(
+    # Uncached directional step: scan in the requested direction and stop at the first hit.
+    if cached is None and step_only and (after is not None) != (before is not None):
+        days_iter = sorted(dataset.spec["days"].items())
+        if before is not None:
+            days_iter = list(reversed(days_iter))
+        hit = None
+        for day, meta in days_iter:
+            if start_day and day < start_day:
+                continue
+            if end_day and day > end_day:
+                continue
+            if meta["status"] != "active":
+                continue
+            if after is not None and meta["segments"][-1][1] // SECOND <= after:
+                continue
+            if before is not None and meta["segments"][0][0] // SECOND >= before:
+                continue
+            _, _, starts_t, ends_t, lengths = _day_condition_runs(dataset, day, clauses, req_cols)
+            if not len(starts_t):
+                continue
+            if after is not None:
+                pos = int(np.searchsorted(starts_t, after, side="right"))
+                if pos < len(starts_t):
+                    hit = _make_stretch(
                         product=product,
-                        start=t0 - 300,
-                        end=max(t1 + 300, t0 + 600),
-                        columns=req_cols,
-                        at=t0,
-                        where=canonical,
-                        pins=minimal_pins,
+                        day=day,
+                        symbol=meta["symbol"],
+                        t0=int(starts_t[pos]),
+                        t1=int(ends_t[pos]),
+                        length=int(lengths[pos]),
+                        req_cols=req_cols,
+                        canonical=canonical,
+                        minimal_pins=minimal_pins,
                         origin=origin,
-                    ),
-                )
-            )
+                    )
+                    break
+            else:
+                assert before is not None
+                pos = int(np.searchsorted(starts_t, before, side="left")) - 1
+                if pos >= 0:
+                    hit = _make_stretch(
+                        product=product,
+                        day=day,
+                        symbol=meta["symbol"],
+                        t0=int(starts_t[pos]),
+                        t1=int(ends_t[pos]),
+                        length=int(lengths[pos]),
+                        req_cols=req_cols,
+                        canonical=canonical,
+                        minimal_pins=minimal_pins,
+                        origin=origin,
+                    )
+                    break
+        return dict(
+            product=product,
+            condition=canonical,
+            pins=minimal_pins,
+            total_stretches=None,
+            matched_seconds=None,
+            defined_seconds=None,
+            matched_dates=None,
+            next=hit if after is not None else None,
+            prev=hit if before is not None else None,
+            stretches=[hit] if hit is not None else [],
+        )
 
-    next_match = (
-        next((s for s in all_stretches if s["start"] > after), None) if after is not None else None
-    )
-    prev_match = (
-        next((s for s in reversed(all_stretches) if s["start"] < before), None)
-        if before is not None
-        else None
-    )
+    if cached is None:
+        starts_parts: list[np.ndarray] = []
+        ends_parts: list[np.ndarray] = []
+        lengths_parts: list[np.ndarray] = []
+        day_idx_parts: list[np.ndarray] = []
+        day_meta: list[tuple[str, str | None]] = []
+        matched_seconds = 0
+        defined_seconds = 0
+        matched_dates = 0
+
+        for day, meta in sorted(dataset.spec["days"].items()):
+            if start_day and day < start_day:
+                continue
+            if end_day and day > end_day:
+                continue
+            if meta["status"] != "active":
+                continue
+            day_matched, day_defined, starts_t, ends_t, lengths = _day_condition_runs(
+                dataset, day, clauses, req_cols
+            )
+            defined_seconds += day_defined
+            if not day_matched:
+                continue
+            matched_seconds += day_matched
+            matched_dates += 1
+            d_i = len(day_meta)
+            day_meta.append((day, meta["symbol"]))
+            starts_parts.append(starts_t)
+            ends_parts.append(ends_t)
+            lengths_parts.append(lengths)
+            day_idx_parts.append(np.full(len(starts_t), d_i, np.int32))
+
+        cached = dict(
+            starts_t=np.concatenate(starts_parts) if starts_parts else np.empty(0, np.int64),
+            ends_t=np.concatenate(ends_parts) if ends_parts else np.empty(0, np.int64),
+            lengths=np.concatenate(lengths_parts) if lengths_parts else np.empty(0, np.int64),
+            day_idx=np.concatenate(day_idx_parts) if day_idx_parts else np.empty(0, np.int32),
+            day_meta=day_meta,
+            matched_seconds=matched_seconds,
+            defined_seconds=defined_seconds,
+            matched_dates=matched_dates,
+        )
+        with _FIND_CACHE_LOCK:
+            _FIND_CACHE[cache_key] = cached
+            _FIND_CACHE.move_to_end(cache_key)
+            while len(_FIND_CACHE) > _FIND_CACHE_MAX:
+                _FIND_CACHE.popitem(last=False)
+
+    starts_t = cached["starts_t"]
+    ends_t = cached["ends_t"]
+    lengths = cached["lengths"]
+    day_idx = cached["day_idx"]
+    day_meta = cached["day_meta"]
+
+    def materialize(idx: int) -> dict:
+        day, sym = day_meta[int(day_idx[idx])]
+        return _make_stretch(
+            product=product,
+            day=day,
+            symbol=sym,
+            t0=int(starts_t[idx]),
+            t1=int(ends_t[idx]),
+            length=int(lengths[idx]),
+            req_cols=req_cols,
+            canonical=canonical,
+            minimal_pins=minimal_pins,
+            origin=origin,
+        )
+
+    next_match = None
+    if after is not None and len(starts_t):
+        pos = int(np.searchsorted(starts_t, after, side="right"))
+        if pos < len(starts_t):
+            next_match = materialize(pos)
+    prev_match = None
+    if before is not None and len(starts_t):
+        pos = int(np.searchsorted(starts_t, before, side="left")) - 1
+        if pos >= 0:
+            prev_match = materialize(pos)
+
     return dict(
         product=product,
         condition=canonical,
         pins=minimal_pins,
-        total_stretches=len(all_stretches),
-        matched_seconds=matched_seconds,
-        defined_seconds=defined_seconds,
-        matched_dates=len(matched_dates),
+        total_stretches=len(starts_t),
+        matched_seconds=cached["matched_seconds"],
+        defined_seconds=cached["defined_seconds"],
+        matched_dates=cached["matched_dates"],
         next=next_match,
         prev=prev_match,
-        stretches=all_stretches[:limit],
+        stretches=[materialize(i) for i in range(min(limit, len(starts_t)))],
     )
 
 
@@ -908,10 +1226,10 @@ def _read_annotations(path: Path) -> list[dict]:
 
 
 def list_annotations(
-    path: Path = ANNOTATIONS, *, product: str | None = None, tag: str | None = None
+    path: Path | None = None, *, product: str | None = None, tag: str | None = None
 ) -> list[dict]:
     """List saved pattern annotations, newest first."""
-    items = _read_annotations(path)
+    items = _read_annotations(ANNOTATIONS if path is None else path)
     if product:
         items = [i for i in items if i.get("product") == product]
     if tag:
@@ -920,8 +1238,10 @@ def list_annotations(
     return items
 
 
-def save_annotation(payload: dict, *, path: Path = ANNOTATIONS, root: Path = STORE) -> dict:
+def save_annotation(payload: dict, *, path: Path | None = None, root: Path | None = None) -> dict:
     """Validate and append one developer pattern annotation on development data."""
+    path = ANNOTATIONS if path is None else path
+    root = STORE if root is None else root
     if not isinstance(payload, dict):
         raise ValueError("Annotation payload must be a JSON object")
     product = str(payload.get("product", "")).strip().upper()
@@ -943,6 +1263,8 @@ def save_annotation(payload: dict, *, path: Path = ANNOTATIONS, root: Path = STO
     if end <= start:
         raise ValueError("Annotation end must be after start")
     at = parse_utc(payload["at"]) if payload.get("at") is not None else end
+    if not (start < at <= end):
+        raise ValueError("Annotation focus `at` must fall inside (start, end]")
     candle = str(payload.get("candle") or "1m")
     if candle not in ("display", "1m", "1h"):
         raise ValueError("Choose display, 1m, or 1h candles")
@@ -954,23 +1276,34 @@ def save_annotation(payload: dict, *, path: Path = ANNOTATIONS, root: Path = STO
     if not isinstance(cols_raw, list):
         raise ValueError("columns must be a list")
     columns = list(dict.fromkeys(str(c).strip() for c in cols_raw if str(c).strip()))
-    where = str(payload.get("where") or "").strip() or None
-    if where:
-        where = conditions.text(conditions.parse(where))
+    where_raw = str(payload.get("where") or "").strip() or None
+    clauses = conditions.parse(where_raw) if where_raw else None
+    where = conditions.text(clauses) if clauses else None
+    where_cols = conditions.names(clauses) if clauses else []
+    all_cols = list(dict.fromkeys([*columns, *where_cols]))
     pins_in = payload.get("pins")
     resolved_pins = _pick_pins(root, product, pins_in if isinstance(pins_in, dict) else None)
     dataset = Dataset(root, product, resolved_pins)
-    unknown = set(columns) - dataset.spec["features"].keys()
+    unknown = set(all_cols) - dataset.spec["features"].keys()
     if unknown:
         raise ValueError(f"Unknown inputs: {sorted(unknown)}")
-    # Verify that the annotated date lies strictly in the development period.
-    at_day = datetime.fromtimestamp(at, UTC).date()
-    research_dates("development", at_day, at_day)
-    point = _read_single_point(dataset, at, columns, candle)
-    if point is not None:
-        d = date.fromisoformat(point["day"])
-        research_dates("development", d, d)
-    minimal_pins = _subset_pins(resolved_pins, product, columns)
+    # Resolve `at` to a completed second and check its clearing date before loading values.
+    located = _locate_second(dataset, at, snap="none")
+    if located is None:
+        raise ValueError(
+            f"No completed decision second at {fmt_utc(at)} in pinned {product} dataset"
+        )
+    clearing_day, resolved_t, _ = located
+    d = date.fromisoformat(clearing_day)
+    research_dates("development", d, d)
+    if not (start < resolved_t <= end):
+        raise ValueError("Annotation focus `at` must fall inside (start, end]")
+    point = _read_single_point(dataset, resolved_t, columns, candle, snap="none")
+    if point is None:
+        raise ValueError(
+            f"No completed decision second at {fmt_utc(resolved_t)} in pinned {product} dataset"
+        )
+    minimal_pins = _subset_pins(resolved_pins, product, all_cols)
     record = dict(
         id=uuid.uuid4().hex[:12],
         created_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -980,10 +1313,10 @@ def save_annotation(payload: dict, *, path: Path = ANNOTATIONS, root: Path = STO
         note=note,
         start=start,
         end=end,
-        at=point["t"] if point else at,
-        at_utc=fmt_utc(point["t"] if point else at),
-        day=point["day"] if point else at_day.isoformat(),
-        symbol=point["symbol"] if point else None,
+        at=point["t"],
+        at_utc=fmt_utc(point["t"]),
+        day=point["day"],
+        symbol=point["symbol"],
         candle=candle,
         step=step_val,
         columns=columns,
@@ -996,7 +1329,7 @@ def save_annotation(payload: dict, *, path: Path = ANNOTATIONS, root: Path = STO
             columns=columns,
             candle=candle,
             step=step_val,
-            at=point["t"] if point else at,
+            at=point["t"],
             where=where,
             pins=minimal_pins,
         ),
@@ -1010,8 +1343,9 @@ def save_annotation(payload: dict, *, path: Path = ANNOTATIONS, root: Path = STO
     return record
 
 
-def delete_annotation(annotation_id: str, *, path: Path = ANNOTATIONS) -> dict:
+def delete_annotation(annotation_id: str, *, path: Path | None = None) -> dict:
     """Remove an annotation by id atomically."""
+    path = ANNOTATIONS if path is None else path
     if not re.fullmatch(r"[a-f0-9]{12}", annotation_id):
         raise ValueError("Invalid annotation id")
     if not path.is_file():
@@ -1037,12 +1371,13 @@ def compare_annotations(
     root: Path,
     tag: str,
     *,
-    path: Path = ANNOTATIONS,
+    path: Path | None = None,
     product: str | None = None,
     columns: list[str] | tuple[str, ...] | None = None,
     lookback_seconds: int = 300,
 ) -> dict:
     """Inspect all tagged examples and generalize separating features & candidate conditions."""
+    path = ANNOTATIONS if path is None else path
     if lookback_seconds < 0 or lookback_seconds > 86400:
         raise ValueError("lookback_seconds must be between 0 and 86400")
     items = list_annotations(path, product=product, tag=tag)
@@ -1119,9 +1454,23 @@ def format_comparison_markdown(report: dict) -> str:
     ]
     if report.get("candidate_condition"):
         lines.append(f"- **Suggested candidate condition:** `{report['candidate_condition']}`")
+        cov = report.get("candidate_coverage")
+        if cov:
+            pos_part = (
+                f"`{cov['positive_matched']}/{cov['positive_total']}` positive matched "
+                f"(`{cov['positive_missing']}` missing)"
+            )
+            neg_part = (
+                f", `{cov['negative_matched']}/{cov['negative_total']}` negative matched "
+                f"(`{cov['negative_missing']}` missing)"
+                if cov.get("negative_total")
+                else ""
+            )
+            lines.append(f"- **Candidate coverage on tagged examples:** {pos_part}{neg_part}")
     lines.append("")
     lines.append(
-        "| Input | Pos median (p25..p75) | Neg median (p25..p75) | Separation | Suggested clause |"
+        "| Input | Pos median (p25..p75) | Neg median (p25..p75) "
+        "| Separation | Suggested clause (coverage) |"
     )
     lines.append("| --- | --- | --- | ---: | --- |")
     for feat in report["features"]:
@@ -1141,6 +1490,14 @@ def format_comparison_markdown(report: dict) -> str:
         )
         sep_str = f"`{feat['separation']:+.2f}`" if feat["separation"] is not None else "—"
         clause = f"`{feat['suggested_clause']}`" if feat.get("suggested_clause") else ""
+        cc = feat.get("clause_coverage")
+        if clause and cc:
+            neg_bit = (
+                f", {cc['negative_matched']}/{cc['negative_total']} neg"
+                if cc.get("negative_total")
+                else ""
+            )
+            clause += f" ({cc['positive_matched']}/{cc['positive_total']} pos{neg_bit})"
         lines.append(f"| `{feat['name']}` | {pos_str} | {neg_str} | {sep_str} | {clause} |")
     lines.append("")
     lines.append("### Tagged Instances")
