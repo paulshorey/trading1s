@@ -44,7 +44,7 @@ class JsonHandler(BaseHTTPRequestHandler):
             logging.exception("Research API failed")
             self.reply(500, {"error": self.failure_message})
 
-    do_GET = do_POST = dispatch
+    do_GET = do_POST = do_DELETE = dispatch
 
 
 def serve_json(port: int, handler: type[JsonHandler]) -> None:

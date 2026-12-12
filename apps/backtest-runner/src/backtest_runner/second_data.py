@@ -9,7 +9,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from strategy_core import calendar_features
+from strategy_core import calendar_features, conditions, second_summary
 from strategy_core import reference_calendar as rc
 from strategy_core.market import PX, SECOND
 
@@ -198,18 +198,25 @@ class Dataset:
             }
         return result
 
-    def window(self, start, end, step, required, candle="display"):
+    def window(self, start, end, step, required, candle="display", where=None):
         if candle not in ("display", "1m", "1h"):
             raise ValueError("Choose display, 1m, or 1h candles")
         if step not in LEVELS or end <= start or len(required) > 24:
             raise ValueError("Invalid chart range, resolution, or input count")
+        clauses = conditions.parse(where) if where and str(where).strip() else None
+        fetch = list(dict.fromkeys([*required, *(conditions.names(clauses) if clauses else ())]))
         blocks = []
         count = 0
         for day, meta in self.spec["days"].items():
             if meta["segments"][0][0] >= end * SECOND or meta["segments"][-1][1] <= start * SECOND:
                 continue
-            record = self.day(day, required)
+            record = self.day(day, fetch)
             warmup = self.session_warmup(day, required)
+            cond_match = cond_defined = None
+            if clauses is not None:
+                m_arr, d_arr = conditions.evaluate(clauses, record.values.__getitem__)
+                cond_match = record.eligible & m_arr
+                cond_defined = record.eligible & d_arr
             rolling = None
             if candle != "display" and meta["symbol"]:
                 key = "candle_" + candle
@@ -232,7 +239,13 @@ class Dataset:
                 begin = record.ends.searchsorted(starts * SECOND, side="right")
                 raw = record.raw
                 bars = []
+                matches = [] if clauses is not None else None
                 for a, b in zip(begin, at, strict=True):
+                    if matches is not None:
+                        denom = int(cond_defined[a : b + 1].sum())
+                        matches.append(
+                            round(int(cond_match[a : b + 1].sum()) / denom, 6) if denom else None
+                        )
                     if rolling is not None:
                         bar = rolling[b]
                         bars.append((bar[:4] / PX).tolist() if bar[5] == 0 else [None] * 4)
@@ -249,26 +262,30 @@ class Dataset:
                         if len(printed)
                         else [None] * 4
                     )
-                blocks.append(
-                    dict(
-                        day=day,
-                        symbol=meta["symbol"],
-                        status=meta["status"],
-                        reason=meta.get("reason"),
-                        session_warmup=warmup,
-                        previous=meta["previous"],
-                        start=starts.tolist(),
-                        t=edges.tolist(),
-                        ohlc=bars,
-                        eligible=record.ready(required)[at].tolist(),
-                        coverage=(record.raw[at, 5] == 0).tolist(),
-                        columns={
-                            k: [float(x) if np.isfinite(x) else None for x in v[at]]
-                            for k, v in record.values.items()
-                        },
-                    )
+                block = dict(
+                    day=day,
+                    symbol=meta["symbol"],
+                    status=meta["status"],
+                    reason=meta.get("reason"),
+                    session_warmup=warmup,
+                    previous=meta["previous"],
+                    start=starts.tolist(),
+                    t=edges.tolist(),
+                    ohlc=bars,
+                    eligible=record.ready(required)[at].tolist(),
+                    coverage=(record.raw[at, 5] == 0).tolist(),
+                    columns={
+                        k: [float(x) if np.isfinite(x) else None for x in record.values[k][at]]
+                        for k in required
+                    },
                 )
-        return dict(blocks=blocks, pins=self.pins)
+                if matches is not None:
+                    block["match"] = matches
+                blocks.append(block)
+        out = dict(blocks=blocks, pins=self.pins)
+        if clauses is not None:
+            out["condition"] = conditions.text(clauses)
+        return out
 
 
 @lru_cache(maxsize=1)
@@ -284,7 +301,36 @@ def calendar_code():
     }
 
 
-def route(action, query, root=STORE):
+def route(action, query, root=STORE, *, method="GET", body=None, annotations_path=None):
+    from . import chart_overlays, second_inspect
+
+    ann_path = annotations_path or second_inspect.ANNOTATIONS
+    if action == "annotations":
+        if method == "GET":
+            return dict(
+                annotations=second_inspect.list_annotations(
+                    ann_path,
+                    product=query.get("product", [None])[0],
+                    tag=query.get("tag", [None])[0],
+                )
+            )
+        if method == "POST":
+            return second_inspect.save_annotation(body, path=ann_path, root=root)
+        if method == "DELETE":
+            return second_inspect.delete_annotation(query["id"][0], path=ann_path)
+        raise FileNotFoundError("Unknown decision route")
+    if action == "annotations/compare" and method == "GET":
+        cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
+        return second_inspect.compare_annotations(
+            root,
+            query["tag"][0],
+            path=ann_path,
+            product=query.get("product", [None])[0],
+            columns=cols or None,
+            lookback_seconds=int(query.get("lookback", ["300"])[0]),
+        )
+    if method != "GET":
+        raise FileNotFoundError("Unknown decision route")
     pins = json.loads(query["pins"][0]) if "pins" in query else revisions(root)
     if action == "catalog":
         return dict(pins=pins, products=sorted(pins))
@@ -293,7 +339,10 @@ def route(action, query, root=STORE):
     if action == "timeline":
         return dict(
             pins=pins,
-            features=dataset.spec["features"],
+            features={
+                k: {**spec, "discrete": second_summary.is_discrete_feature(k, spec.get("unit"))}
+                for k, spec in dataset.spec["features"].items()
+            },
             sessions=[
                 {k: meta[k] for k in ("day", "symbol", "previous", "status", "pending")}
                 | {"segments": [[a // SECOND, b // SECOND] for a, b in meta["segments"]]}
@@ -302,6 +351,44 @@ def route(action, query, root=STORE):
         )
     if action == "warmup":
         return dataset.session_warmup(query["day"][0], SESSION_HISTORY)
+    if action == "events":
+        start, end = int(query["start"][0]), int(query["end"][0])
+        limit = min(chart_overlays.EVENT_LIMIT, int(query.get("limit", ["200"])[0]))
+        return chart_overlays.events(product, start, end, limit)
+    if action == "find":
+        return second_inspect.find_condition(
+            root,
+            product,
+            query["where"][0],
+            pins=pins,
+            start_day=query.get("start_day", [None])[0],
+            end_day=query.get("end_day", [None])[0],
+            after=int(query["after"][0]) if "after" in query else None,
+            before=int(query["before"][0]) if "before" in query else None,
+            limit=int(query.get("limit", ["50"])[0]),
+        )
+    if action == "inspect":
+        cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
+        step_raw = query.get("step", [None])[0]
+        at_raw = query.get("at", [None])[0]
+        report = second_inspect.inspect_window(
+            root,
+            product,
+            second_inspect.parse_utc(query["start"][0]),
+            second_inspect.parse_utc(query["end"][0]),
+            cols,
+            at=second_inspect.parse_utc(at_raw) if at_raw else None,
+            step=int(step_raw) if step_raw and int(step_raw) > 0 else None,
+            candle=query.get("candle", ["1m"])[0],
+            pins=pins,
+            where=query.get("where", [None])[0],
+            include_series=query.get("series", ["0"])[0] in ("1", "true", "yes"),
+            max_rows=min(300, max(1, int(query.get("max_rows", ["120"])[0]))),
+            origin=query.get("origin", [""])[0],
+        )
+        note = query.get("note", [None])[0]
+        report["markdown"] = second_inspect.format_inspect_markdown(report, note=note)
+        return report
     if action == "window":
         return dataset.window(
             int(query["start"][0]),
@@ -309,5 +396,6 @@ def route(action, query, root=STORE):
             int(query["step"][0]),
             list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(",")))),
             query.get("candle", ["display"])[0],
+            where=query.get("where", [None])[0],
         )
     raise FileNotFoundError("Unknown decision route")

@@ -1,0 +1,413 @@
+import { useState } from "react";
+import { api } from "@/api";
+import {
+  writeApi,
+  type Annotation,
+  type ComparisonResponse,
+  type InspectResponse,
+  type Pins,
+  type Polarity,
+} from "@/seconds/data";
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function SnapshotDrawer({
+  product,
+  start,
+  end,
+  step,
+  candle,
+  selected,
+  pinned,
+  where,
+  pins,
+  onClose,
+}: {
+  product: string;
+  start: number;
+  end: number;
+  step: number;
+  candle: string;
+  selected: string[];
+  pinned: number | null;
+  where: string;
+  pins: Pins;
+  onClose: () => void;
+}) {
+  const [note, setNote] = useState("");
+  const [includeSeries, setIncludeSeries] = useState(false);
+  const [snapshot, setSnapshot] = useState<InspectResponse>();
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function loadSnapshot(copyAfter: boolean) {
+    setBusy(true);
+    setStatus("");
+    try {
+      const q = new URLSearchParams({
+        product,
+        start: String(start),
+        end: String(end),
+        step: String(step),
+        candle,
+        columns: selected.join(","),
+        pins: JSON.stringify(pins),
+        origin: location.origin,
+      });
+      if (pinned !== null) q.set("at", String(pinned));
+      if (where) q.set("where", where);
+      if (note.trim()) q.set("note", note.trim());
+      if (includeSeries) q.set("series", "1");
+      const data = await api<InspectResponse>("seconds/inspect?" + q);
+      setSnapshot(data);
+      if (copyAfter) {
+        const ok = await copyText(data.markdown);
+        setStatus(
+          ok
+            ? "Copied Markdown snapshot to clipboard."
+            : "Clipboard unavailable; copy from the preview below.",
+        );
+      }
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="ai-drawer" aria-label="AI Snapshot">
+      <header className="ai-drawer-head">
+        <strong>AI Snapshot</strong>
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </header>
+      <p className="ai-help">
+        Captures the exact pinned decision second, 1s raw price summary, input
+        turning points, state transitions, calendar events, and a CLI command so
+        an AI agent sees the exact data you are looking at.
+      </p>
+      <label className="ai-field">
+        <span>Developer note (included in snapshot)</span>
+        <textarea
+          rows={2}
+          placeholder="e.g. RSI made a higher low around 15:10 while price swept the prior low"
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+        />
+      </label>
+      <div className="ai-actions">
+        <label className="ai-check">
+          <input
+            type="checkbox"
+            checked={includeSeries}
+            onChange={(e) => setIncludeSeries(e.target.checked)}
+          />
+          <span>Include sampled rows</span>
+        </label>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => void loadSnapshot(true)}
+        >
+          {busy ? "Building…" : "Build & Copy Markdown"}
+        </button>
+        {snapshot && (
+          <button
+            type="button"
+            onClick={async () => {
+              const ok = await copyText(snapshot.meta.inspect_command);
+              setStatus(
+                ok ? "Copied CLI command." : snapshot.meta.inspect_command,
+              );
+            }}
+          >
+            Copy CLI command
+          </button>
+        )}
+      </div>
+      {status && (
+        <p className="ai-status" role="status">
+          {status}
+        </p>
+      )}
+      {snapshot && (
+        <textarea
+          className="ai-preview"
+          readOnly
+          rows={12}
+          aria-label="Snapshot Markdown preview"
+          value={snapshot.markdown}
+        />
+      )}
+    </section>
+  );
+}
+
+export function CasebookDrawer({
+  product,
+  start,
+  end,
+  step,
+  candle,
+  selected,
+  pinned,
+  where,
+  pins,
+  annotations,
+  onReload,
+  onJump,
+  onApplyWhere,
+  onClose,
+}: {
+  product: string;
+  start: number;
+  end: number;
+  step: number;
+  candle: string;
+  selected: string[];
+  pinned: number | null;
+  where: string;
+  pins: Pins;
+  annotations: Annotation[];
+  onReload: () => void;
+  onJump: (ann: Annotation) => void;
+  onApplyWhere: (condition: string) => void;
+  onClose: () => void;
+}) {
+  const [tag, setTag] = useState("");
+  const [polarity, setPolarity] = useState<Polarity>("positive");
+  const [note, setNote] = useState("");
+  const [filterTag, setFilterTag] = useState("");
+  const [status, setStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [comparison, setComparison] = useState<ComparisonResponse>();
+
+  const existingTags = [...new Set(annotations.map((a) => a.tag))].sort();
+  const visible = filterTag
+    ? annotations.filter((a) => a.tag === filterTag)
+    : annotations;
+
+  async function save() {
+    const cleanTag = tag.trim().toLowerCase();
+    if (!cleanTag) {
+      setStatus("Enter a tag name (e.g. rsi_hl_bull_div).");
+      return;
+    }
+    setBusy(true);
+    setStatus("");
+    try {
+      await writeApi<Annotation>("seconds/annotations", "POST", {
+        product,
+        tag: cleanTag,
+        polarity,
+        note: note.trim(),
+        start,
+        end,
+        at: pinned ?? end,
+        candle,
+        step,
+        columns: selected,
+        where: where || null,
+        pins,
+      });
+      setNote("");
+      setFilterTag(cleanTag);
+      setStatus(`Saved ${polarity} example under #${cleanTag}.`);
+      onReload();
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(id: string) {
+    setStatus("");
+    try {
+      await writeApi(
+        "seconds/annotations?" + new URLSearchParams({ id }),
+        "DELETE",
+      );
+      onReload();
+    } catch (err) {
+      setStatus(String(err));
+    }
+  }
+
+  async function compare(targetTag: string) {
+    setBusy(true);
+    setStatus("");
+    try {
+      const q = new URLSearchParams({ tag: targetTag, product });
+      if (selected.length) q.set("columns", selected.join(","));
+      const data = await api<ComparisonResponse>(
+        "seconds/annotations/compare?" + q,
+      );
+      setComparison(data);
+      const ok = await copyText(data.markdown);
+      setStatus(
+        ok
+          ? `Generalized #${targetTag} and copied Markdown for AI.`
+          : `Generalized #${targetTag}; copy from the preview below.`,
+      );
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="ai-drawer" aria-label="Pattern Casebook">
+      <header className="ai-drawer-head">
+        <strong>Pattern Casebook ({annotations.length})</strong>
+        <button type="button" onClick={onClose}>
+          Close
+        </button>
+      </header>
+      <p className="ai-help">
+        Tag positive setups and false-positive look-alikes on development dates.
+        Click a candle first to pin an exact trigger second, then generalize a
+        tag into separating inputs and candidate clauses.
+      </p>
+      <div className="ai-form-row">
+        <input
+          list="casebook-tags"
+          placeholder="Tag (e.g. rsi_hl_bull_div)"
+          aria-label="Pattern tag"
+          value={tag}
+          onChange={(e) => setTag(e.target.value)}
+        />
+        <datalist id="casebook-tags">
+          {existingTags.map((t) => (
+            <option key={t} value={t} />
+          ))}
+        </datalist>
+        <select
+          aria-label="Example polarity"
+          value={polarity}
+          onChange={(e) => setPolarity(e.target.value as Polarity)}
+        >
+          <option value="positive">Positive setup</option>
+          <option value="negative">False positive</option>
+          <option value="note">Note</option>
+        </select>
+        <button type="button" disabled={busy} onClick={() => void save()}>
+          {pinned !== null ? "Tag pinned second" : "Tag view end"}
+        </button>
+      </div>
+      <input
+        className="ai-note-input"
+        placeholder="What pattern or sequence do you see here?"
+        aria-label="Pattern note"
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+      />
+      {status && (
+        <p className="ai-status" role="status">
+          {status}
+        </p>
+      )}
+      {existingTags.length > 0 && (
+        <div className="ai-actions">
+          <label>
+            Filter{" "}
+            <select
+              value={filterTag}
+              onChange={(e) => setFilterTag(e.target.value)}
+            >
+              <option value="">All tags</option>
+              {existingTags.map((t) => (
+                <option key={t} value={t}>
+                  #{t}
+                </option>
+              ))}
+            </select>
+          </label>
+          {(filterTag || existingTags[0]) && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void compare(filterTag || existingTags[0])}
+            >
+              Compare #{filterTag || existingTags[0]} & Copy for AI
+            </button>
+          )}
+        </div>
+      )}
+      {comparison && (
+        <div className="ai-comparison">
+          <div className="ai-actions">
+            <strong>
+              #{comparison.tag}: {comparison.counts.positive} pos /{" "}
+              {comparison.counts.negative} neg
+            </strong>
+            {comparison.candidate_condition && (
+              <button
+                type="button"
+                onClick={() => onApplyWhere(comparison.candidate_condition!)}
+              >
+                Test candidate in Find where
+              </button>
+            )}
+          </div>
+          {comparison.candidate_condition && (
+            <code className="ai-code">{comparison.candidate_condition}</code>
+          )}
+          <textarea
+            className="ai-preview"
+            readOnly
+            rows={8}
+            aria-label="Comparison Markdown preview"
+            value={comparison.markdown}
+          />
+        </div>
+      )}
+      <div className="ai-ann-list">
+        {visible.length === 0 ? (
+          <p className="input-empty">No saved annotations for {product} yet.</p>
+        ) : (
+          visible.map((ann) => (
+            <div key={ann.id} className="ai-ann-row">
+              <button
+                type="button"
+                className="ai-ann-jump"
+                onClick={() => onJump(ann)}
+              >
+                <span className={`ai-pill ai-pill-${ann.polarity}`}>
+                  {ann.polarity === "positive"
+                    ? "+"
+                    : ann.polarity === "negative"
+                      ? "−"
+                      : "•"}
+                </span>
+                <span>
+                  <strong>#{ann.tag}</strong> · {ann.at_utc.slice(0, 19)}{" "}
+                  {ann.symbol ?? ""}
+                  {ann.note ? <small> — {ann.note}</small> : null}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="ai-ann-del"
+                aria-label={`Delete annotation ${ann.id}`}
+                onClick={() => void remove(ann.id)}
+              >
+                ×
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
+}

@@ -164,10 +164,24 @@ class BarHandler(JsonHandler):
             return jobs()
         if self.command == "GET" and path == "/api/health":
             return {"status": "ok", "schema": "ohlcv-1s"}
-        if self.command == "GET" and path.startswith("/api/seconds/"):
+        if path.startswith("/api/seconds/"):
             from .second_data import route
 
-            return route(path.removeprefix("/api/seconds/"), parse_qs(url.query, max_num_fields=8))
+            body = None
+            if self.command in ("POST", "DELETE"):
+                if self.headers.get(WRITE_HEADER) != "research-web":
+                    raise ValueError(f"Send {WRITE_HEADER}: research-web to modify annotations")
+                if self.command == "POST":
+                    size = int(self.headers.get("Content-Length", 0))
+                    if not 0 < size <= 65536:
+                        raise ValueError("Request body must be between 1 and 65536 bytes")
+                    body = json.loads(self.rfile.read(size))
+            return route(
+                path.removeprefix("/api/seconds/"),
+                parse_qs(url.query, max_num_fields=16),
+                method=self.command,
+                body=body,
+            )
         # Historical explorer endpoints serve the explicit archive routes.
         if self.command == "GET" and path.startswith("/api/signals/"):
             return signals_route(
@@ -210,6 +224,55 @@ def main() -> None:
         run.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
         if name == "second-fit":
             run.add_argument("--test-start", type=date.fromisoformat, required=True)
+    inspect_cmd = sub.add_parser(
+        "second-inspect",
+        help="Inspect a UTC timestamp, window, or pasted /signals/# URL on one-second decisions",
+    )
+    inspect_cmd.add_argument("--url", help="Pasted /signals/#... explorer URL or hash")
+    inspect_cmd.add_argument("--product", help="Product symbol, e.g. GC")
+    inspect_cmd.add_argument("--start", help="Window start (UTC ISO timestamp or epoch seconds)")
+    inspect_cmd.add_argument("--end", help="Window end (UTC ISO timestamp or epoch seconds)")
+    inspect_cmd.add_argument(
+        "--at", help="Focus decision second (UTC ISO timestamp or epoch seconds)"
+    )
+    inspect_cmd.add_argument(
+        "--span",
+        type=int,
+        default=900,
+        help="Default half-window around --at when --start/--end are omitted (seconds)",
+    )
+    inspect_cmd.add_argument("--step", type=int, help="Optional chart bucket step in seconds")
+    inspect_cmd.add_argument("--candle", choices=("display", "1m", "1h"), help="Candle mode")
+    inspect_cmd.add_argument("--columns", help="Comma-separated input names")
+    inspect_cmd.add_argument("--where", help="Optional condition string, e.g. 'rsi_15 < 35'")
+    inspect_cmd.add_argument("--series", action="store_true", help="Include sampled series rows")
+    inspect_cmd.add_argument("--max-rows", type=int, default=120)
+    inspect_cmd.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    inspect_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
+
+    find_cmd = sub.add_parser(
+        "second-find",
+        help="Find stretches where a condition holds on eligible one-second decisions",
+    )
+    find_cmd.add_argument("product")
+    find_cmd.add_argument("--where", required=True, help="Condition clauses, e.g. 'rsi_15 < 35'")
+    find_cmd.add_argument("--start-day", help="First clearing date YYYY-MM-DD")
+    find_cmd.add_argument("--end-day", help="Last clearing date YYYY-MM-DD")
+    find_cmd.add_argument("--limit", type=int, default=50)
+    find_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
+
+    ann_cmd = sub.add_parser(
+        "second-annotations",
+        help="List or generalize tagged developer pattern annotations",
+    )
+    ann_cmd.add_argument("action", choices=("list", "compare"))
+    ann_cmd.add_argument("--product", help="Filter by product")
+    ann_cmd.add_argument("--tag", help="Pattern tag (required for compare)")
+    ann_cmd.add_argument("--columns", help="Comma-separated columns to compare")
+    ann_cmd.add_argument("--lookback", type=int, default=300, help="Lookback delta window (s)")
+    ann_cmd.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    ann_cmd.add_argument("--file", type=Path, help="Path to annotations JSONL file")
+    ann_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
     audit = sub.add_parser("audit-day", help="Check native records for one outright and UTC day")
     audit.add_argument("product")
     audit.add_argument("contract")
@@ -400,6 +463,90 @@ def main() -> None:
             from .second_study import run
 
             print(run(args.store, args.spec, args.output, replay=args.command == "second-replay"))
+            return
+        if args.command == "second-inspect":
+            from . import second_inspect
+
+            parsed = second_inspect.parse_explorer_url(args.url) if args.url else {}
+            product = args.product or parsed.get("product")
+            if not product:
+                raise ValueError("Provide --url or --product")
+            at = second_inspect.parse_utc(args.at) if args.at else parsed.get("at")
+            start = second_inspect.parse_utc(args.start) if args.start else parsed.get("start")
+            end = second_inspect.parse_utc(args.end) if args.end else parsed.get("end")
+            if start is None or end is None:
+                if at is None:
+                    raise ValueError("Provide --url, --at, or both --start and --end")
+                start = at - args.span if start is None else start
+                end = at + args.span if end is None else end
+            columns = (
+                [c.strip() for c in args.columns.split(",") if c.strip()]
+                if args.columns is not None
+                else parsed.get("columns") or ["rsi_15", "mom_60"]
+            )
+            report = second_inspect.inspect_window(
+                args.store,
+                product,
+                start,
+                end,
+                columns,
+                at=at,
+                step=args.step if args.step is not None else parsed.get("step"),
+                candle=args.candle or parsed.get("candle") or "1m",
+                pins=parsed.get("pins"),
+                where=args.where if args.where is not None else parsed.get("where"),
+                include_series=args.series,
+                max_rows=args.max_rows,
+            )
+            if args.format == "markdown":
+                print(second_inspect.format_inspect_markdown(report), end="")
+            else:
+                print(json.dumps(report, indent=2))
+            return
+        if args.command == "second-find":
+            from . import second_inspect
+
+            found = second_inspect.find_condition(
+                args.store,
+                args.product,
+                args.where,
+                start_day=args.start_day,
+                end_day=args.end_day,
+                limit=args.limit,
+            )
+            print(json.dumps(found, indent=2))
+            return
+        if args.command == "second-annotations":
+            from . import second_inspect
+
+            ann_file = args.file or second_inspect.ANNOTATIONS
+            if args.action == "list":
+                print(
+                    json.dumps(
+                        second_inspect.list_annotations(
+                            ann_file, product=args.product, tag=args.tag
+                        ),
+                        indent=2,
+                    )
+                )
+                return
+            if not args.tag:
+                raise ValueError("Provide --tag for second-annotations compare")
+            cols = (
+                [c.strip() for c in args.columns.split(",") if c.strip()] if args.columns else None
+            )
+            comp = second_inspect.compare_annotations(
+                args.store,
+                args.tag,
+                path=ann_file,
+                product=args.product,
+                columns=cols,
+                lookback_seconds=args.lookback,
+            )
+            if args.format == "markdown":
+                print(comp["markdown"], end="")
+            else:
+                print(json.dumps(comp, indent=2))
             return
         if args.command == "audit-activity":
             from .activity_audit import activity_report
