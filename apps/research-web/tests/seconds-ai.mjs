@@ -200,21 +200,88 @@ try {
   await drawerAfterReopen
     .getByText(/Evaluated on current chart pins/)
     .waitFor();
+  const compPreview = await drawerAfterReopen
+    .getByLabel("Comparison Markdown preview")
+    .inputValue();
+  if (!compPreview.includes(revA) || !compPreview.includes("Evaluated pins:")) {
+    failures.push(
+      `comparison markdown missing evaluated revA pin: ${compPreview}`,
+    );
+  }
   await applyBtn.waitFor();
-  const findApplied = page.waitForResponse(
-    (r) => r.url().includes("/api/seconds/find") && r.url().includes(revA),
-  );
+
+  // Fail the first Find request with 500, then retry Apply with the identical condition and
+  // verify Find on revision A covers BOTH tagged positive timestamps.
+  let failFindOnce = true;
+  expectCompareError = true;
+  await page.route("**/api/seconds/find*", async (route) => {
+    if (failFindOnce && route.request().url().includes(revA)) {
+      failFindOnce = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Simulated find failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
   await applyBtn.click();
   await page.getByLabel("Condition clauses").waitFor();
-  const findData = await (await findApplied).json();
-  if (!findData.total_stretches || findData.total_stretches < 1) {
+  await page.getByText(/Simulated find failure/).waitFor();
+  expectCompareError = false;
+
+  const findRetry = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/find") &&
+      r.url().includes(revA) &&
+      r.status() === 200,
+  );
+  await page.getByRole("button", { name: "Apply" }).click();
+  const findData = await (await findRetry).json();
+  if (findData.total_stretches < 2) {
     failures.push(
-      `applied candidate matched 0 stretches on revision A: ${JSON.stringify(findData)}`,
+      `retried Find on revA returned fewer than 2 stretches: ${JSON.stringify(findData)}`,
+    );
+  }
+  // Verify the applied candidate actually covers BOTH tagged positive timestamps on revA
+  // (and 0 on shifted revB), confirming comparison and Find used revA's actual values.
+  const fullCheck = await page.evaluate(
+    async ([cond, a, b]) => {
+      const qA = new URLSearchParams({
+        product: "GC",
+        where: cond,
+        pins: JSON.stringify({ GC: a }),
+        limit: "10",
+      });
+      const qB = new URLSearchParams({
+        product: "GC",
+        where: cond,
+        pins: JSON.stringify({ GC: b }),
+        limit: "10",
+      });
+      const [resA, resB] = await Promise.all([
+        fetch("/api/seconds/find?" + qA).then((r) => r.json()),
+        fetch("/api/seconds/find?" + qB).then((r) => r.json()),
+      ]);
+      return { resA, resB };
+    },
+    [findData.condition, revA, revB],
+  );
+  const covers45 = fullCheck.resA.stretches?.some(
+    (st) => st.start <= day1Start + 45 && day1Start + 45 <= st.end,
+  );
+  const covers48 = fullCheck.resA.stretches?.some(
+    (st) => st.start <= day1Start + 48 && day1Start + 48 <= st.end,
+  );
+  if (!covers45 || !covers48 || fullCheck.resB.total_stretches !== 0) {
+    failures.push(
+      `candidate coverage mismatch between revA and revB: ${JSON.stringify(fullCheck)}`,
     );
   }
 
-  // 5. Delayed Save serialization test: Delete must be disabled while Save is in flight,
-  //    and after Save completes, the new case appears in the list and controls re-enable.
+  // 5. Delayed Save serialization across drawer close/reopen AND Explorer remount on case jump.
   await page.getByRole("button", { name: /Tags \(2\)/ }).click();
   const drawerForSave = page.getByRole("region", { name: "Pattern Casebook" });
   await drawerForSave.waitFor();
@@ -238,21 +305,53 @@ try {
     .getByRole("button", { name: /Tag pinned second|Tag view end/ })
     .click();
   await saveSeen;
-  const savedDelBtn = drawerForSave.getByRole("button", {
-    name: `Delete annotation ${savedAId}`,
-  });
-  if (!(await savedDelBtn.isDisabled())) {
-    failures.push("Delete stayed enabled while Save was in flight");
+
+  // Close and reopen Tags while Save is still in flight: write controls must stay disabled.
+  await drawerForSave.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: /Tags \(2\)/ }).click();
+  const reopenedDrawer = page.getByRole("region", { name: "Pattern Casebook" });
+  await reopenedDrawer.waitFor();
+  if (
+    !(await reopenedDrawer
+      .getByRole("button", { name: `Delete annotation ${savedAId}` })
+      .isDisabled())
+  ) {
+    failures.push(
+      "Delete became enabled after closing/reopening Tags during Save",
+    );
   }
+
+  // Jump to a saved case while Save is still in flight (remounts Explorer!).
+  await reopenedDrawer
+    .getByRole("button", { name: /Revision A case without condition/ })
+    .click();
+  const jumpedDrawer = page.getByRole("region", { name: "Pattern Casebook" });
+  await jumpedDrawer.waitFor();
+  if (
+    !(await jumpedDrawer
+      .getByRole("button", { name: `Delete annotation ${savedAId}` })
+      .isDisabled())
+  ) {
+    failures.push(
+      "Delete became enabled after remounting Explorer during Save",
+    );
+  }
+
+  // Release Save: the remounted Explorer must reload annotations (Tags (3)) and re-enable Delete.
   releaseSave?.();
   await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
-  await drawerForSave.getByText(/Delayed write note/).waitFor();
-  if (await savedDelBtn.isDisabled()) {
+  await jumpedDrawer.getByText(/Delayed write note/).waitFor();
+  if (
+    await jumpedDrawer
+      .getByRole("button", { name: `Delete annotation ${savedAId}` })
+      .isDisabled()
+  ) {
     failures.push("Delete stayed disabled after Save completed");
   }
 
   // 6. Clipboard fallback test: when clipboard.writeText rejects, Copy for AI opens
-  //    the Snapshot drawer with the already-built Markdown prefilled.
+  //    the Snapshot drawer with the already-built Markdown prefilled; dismissing via Escape
+  //    clears the fallback so reopening Snapshot starts empty.
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: () => Promise.reject(new Error("denied")) },
@@ -267,6 +366,19 @@ try {
     .inputValue();
   if (!previewVal.includes("## Trading1s Snapshot")) {
     failures.push(`clipboard fallback did not prefill snapshot: ${previewVal}`);
+  }
+  await page.keyboard.press("Escape");
+  if ((await snapDrawer.count()) !== 0) {
+    failures.push("Escape did not close Snapshot drawer");
+  }
+  await page.getByRole("button", { name: "Snapshot", exact: true }).click();
+  await snapDrawer.waitFor();
+  if (
+    (await snapDrawer.getByLabel("Snapshot Markdown preview").count()) !== 0
+  ) {
+    failures.push(
+      "reopening Snapshot after Escape still showed stale fallback preview",
+    );
   }
 
   // Verify savedAId is still intact in the casebook.

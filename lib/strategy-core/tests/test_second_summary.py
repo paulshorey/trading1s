@@ -162,3 +162,22 @@ def test_generalize_examples_does_not_credit_ineligible_negatives():
     assert cov["negative_matched"] == 0
     # Feature entry has no evaluable negatives, so separation is None (not fake separation).
     assert result["features"][0]["separation"] is None
+
+
+def test_generalize_examples_preserves_evaluable_negatives_when_adding_clauses():
+    examples = [
+        dict(id="p1", polarity="positive", values=dict(price_low_class_15=1.0, mom_60=-2.0)),
+        dict(id="p2", polarity="positive", values=dict(price_low_class_15=1.0, mom_60=2.0)),
+        dict(id="n1", polarity="negative", values=dict(price_low_class_15=0.0, mom_60=None)),
+        dict(id="n2", polarity="negative", values=dict(price_low_class_15=1.0, mom_60=None)),
+    ]
+    result = second_summary.generalize_examples(
+        examples,
+        ["price_low_class_15", "mom_60"],
+        discrete_names={"price_low_class_15"},
+    )
+    assert result["candidate_condition"] == "price_low_class_15 = 1"
+    cov = result["candidate_coverage"]
+    assert cov["positive_matched"] == 2
+    assert cov["negative_defined"] == 2
+    assert cov["negative_matched"] == 1

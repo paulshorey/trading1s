@@ -292,6 +292,9 @@ export function Explorer({
   initialHash,
   initialDrawer = null,
   onOpenUrl,
+  annVersion = 0,
+  annWriteBusy = false,
+  onAnnotationWrite,
 }: {
   timeline: Timeline;
   product: string;
@@ -303,6 +306,9 @@ export function Explorer({
     explorerUrl: string,
     keepDrawer?: "snapshot" | "casebook" | null,
   ) => void;
+  annVersion?: number;
+  annWriteBusy?: boolean;
+  onAnnotationWrite?: <T>(fn: () => Promise<T>) => Promise<T>;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -327,15 +333,38 @@ export function Explorer({
   });
   const [whereDraft, setWhereDraft] = useState(() => hash.get("w") ?? "");
   const [where, setWhere] = useState(() => hash.get("w") ?? "");
+  const [findNonce, setFindNonce] = useState(0);
   const [showWhere, setShowWhere] = useState(() => Boolean(hash.get("w")));
   const [showEvents, setShowEvents] = useState(true);
-  const [drawer, setDrawer] = useState<"snapshot" | "casebook" | null>(
-    initialDrawer,
+  const [drawer, setDrawer] = useState<
+    | { kind: "snapshot"; initial?: InspectResponse }
+    | { kind: "casebook" }
+    | null
+  >(() =>
+    initialDrawer === "casebook"
+      ? { kind: "casebook" }
+      : initialDrawer === "snapshot"
+        ? { kind: "snapshot" }
+        : null,
   );
-  const [prefilledSnapshot, setPrefilledSnapshot] = useState<InspectResponse>();
   const [utcJump, setUtcJump] = useState("");
   const [flash, setFlash] = useState("");
-  const [annVersion, setAnnVersion] = useState(0);
+  const [localAnnVersion, setLocalAnnVersion] = useState(0);
+  const effectiveAnnVersion = annVersion + localAnnVersion;
+  const stepSeqRef = useRef(0);
+  const stepAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    stepSeqRef.current += 1;
+    stepAbortRef.current?.abort();
+    stepAbortRef.current = null;
+  }, [where, product]);
+
+  useEffect(() => {
+    return () => {
+      stepAbortRef.current?.abort();
+    };
+  }, []);
 
   const minStep = (view.u1 - view.u0) / 4500;
   const step =
@@ -378,7 +407,7 @@ export function Explorer({
 
   const annResult = useData<{ annotations: Annotation[] }>(
     "seconds/annotations?" +
-      new URLSearchParams({ product, v: String(annVersion) }),
+      new URLSearchParams({ product, v: String(effectiveAnnVersion) }),
   );
   const annotations = useMemo(
     () => annResult?.data?.annotations ?? [],
@@ -393,6 +422,7 @@ export function Explorer({
             where,
             pins: JSON.stringify(timeline.pins),
             limit: "1",
+            r: String(findNonce),
           })
       : null,
   );
@@ -557,8 +587,7 @@ export function Explorer({
         await navigator.clipboard.writeText(data.markdown);
         setFlash("Copied AI snapshot!");
       } catch {
-        setPrefilledSnapshot(data);
-        setDrawer("snapshot");
+        setDrawer({ kind: "snapshot", initial: data });
         setFlash("Opened snapshot drawer to copy.");
       }
     } catch (err) {
@@ -568,6 +597,10 @@ export function Explorer({
 
   async function stepMatch(direction: "next" | "prev") {
     if (!where) return;
+    stepAbortRef.current?.abort();
+    const controller = new AbortController();
+    stepAbortRef.current = controller;
+    const reqId = ++stepSeqRef.current;
     const anchor = pinned ?? (direction === "next" ? end : start);
     const q = new URLSearchParams({
       product,
@@ -578,7 +611,10 @@ export function Explorer({
       [direction === "next" ? "after" : "before"]: String(anchor),
     });
     try {
-      const data = await api<FindResponse>("seconds/find?" + q);
+      const data = await api<FindResponse>("seconds/find?" + q, {
+        signal: controller.signal,
+      });
+      if (reqId !== stepSeqRef.current || controller.signal.aborted) return;
       const hit = direction === "next" ? data.next : data.prev;
       if (!hit) {
         setFlash(`No ${direction} match for condition.`);
@@ -587,6 +623,7 @@ export function Explorer({
       setFlash("");
       jumpToTimestamp(hit.start, Math.max(450, hit.length_seconds));
     } catch (err) {
+      if (controller.signal.aborted || reqId !== stepSeqRef.current) return;
       setFlash(String(err));
     }
   }
@@ -821,18 +858,22 @@ export function Explorer({
           </button>
           <button
             type="button"
-            aria-pressed={drawer === "snapshot"}
+            aria-pressed={drawer?.kind === "snapshot"}
             onClick={() =>
-              setDrawer((d) => (d === "snapshot" ? null : "snapshot"))
+              setDrawer((d) =>
+                d?.kind === "snapshot" ? null : { kind: "snapshot" },
+              )
             }
           >
             Snapshot
           </button>
           <button
             type="button"
-            aria-pressed={drawer === "casebook"}
+            aria-pressed={drawer?.kind === "casebook"}
             onClick={() =>
-              setDrawer((d) => (d === "casebook" ? null : "casebook"))
+              setDrawer((d) =>
+                d?.kind === "casebook" ? null : { kind: "casebook" },
+              )
             }
           >
             Tags ({annotations.length})
@@ -859,6 +900,7 @@ export function Explorer({
           onSubmit={(e) => {
             e.preventDefault();
             setWhere(whereDraft.trim());
+            setFindNonce((n) => n + 1);
           }}
         >
           <input
@@ -896,7 +938,7 @@ export function Explorer({
           )}
         </form>
       )}
-      {drawer === "snapshot" && (
+      {drawer?.kind === "snapshot" && (
         <SnapshotDrawer
           product={product}
           start={start}
@@ -907,14 +949,11 @@ export function Explorer({
           pinned={pinned}
           where={where}
           pins={timeline.pins}
-          initialSnapshot={prefilledSnapshot}
-          onClose={() => {
-            setPrefilledSnapshot(undefined);
-            setDrawer(null);
-          }}
+          initialSnapshot={drawer.initial}
+          onClose={() => setDrawer(null)}
         />
       )}
-      {drawer === "casebook" && (
+      {drawer?.kind === "casebook" && (
         <CasebookDrawer
           product={product}
           start={start}
@@ -927,12 +966,15 @@ export function Explorer({
           where={where}
           pins={timeline.pins}
           annotations={annotations}
-          annVersion={annVersion}
-          onReload={() => setAnnVersion((v) => v + 1)}
+          annVersion={effectiveAnnVersion}
+          writeBusy={annWriteBusy}
+          onAnnotationWrite={onAnnotationWrite}
+          onReload={() => setLocalAnnVersion((v) => v + 1)}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {
             setWhereDraft(cond);
             setWhere(cond);
+            setFindNonce((n) => n + 1);
             setShowWhere(true);
             setDrawer(null);
           }}

@@ -884,6 +884,25 @@ def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_pr
         assert "Window Input Behavior (per delivery" in md
         assert "state flips:" not in md
 
+    # 1b. Wide sampled snapshot ending before the first coarse bucket of the incoming delivery
+    #     must still emit an explicit zero-sample entry for the incoming delivery.
+    monkeypatch.setattr(second_inspect, "MAX_EXACT_SECONDS", 5)
+    partial_roll = second_inspect.inspect_window(
+        root,
+        "GC",
+        d1,
+        d2 + 5,
+        ["rsi_15"],
+        step=60,
+        pins=pins,
+        include_events=False,
+    )
+    by_d = {entry["delivery"]: entry for entry in partial_roll["features"]["rsi_15"]["by_delivery"]}
+    assert set(by_d.keys()) == {"2021-12", "2022-02"}
+    assert by_d["2022-02"]["count"] == 0
+    assert by_d["2022-02"]["valid"] == 0
+    monkeypatch.setattr(second_inspect, "MAX_EXACT_SECONDS", 400_000)
+
     # 2. Two positives on excluded pre_roll day must NOT produce a candidate condition.
     for offset in (5, 10):
         second_inspect.save_annotation(

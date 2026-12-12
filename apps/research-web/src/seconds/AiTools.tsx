@@ -180,6 +180,8 @@ export function CasebookDrawer({
   pins,
   annotations,
   annVersion,
+  writeBusy: externalWriteBusy = false,
+  onAnnotationWrite,
   onReload,
   onJump,
   onApplyWhere,
@@ -197,6 +199,8 @@ export function CasebookDrawer({
   pins: Pins;
   annotations: Annotation[];
   annVersion: number;
+  writeBusy?: boolean;
+  onAnnotationWrite?: <T>(fn: () => Promise<T>) => Promise<T>;
   onReload: () => void;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
@@ -216,8 +220,9 @@ export function CasebookDrawer({
   }>();
   const activeOpRef = useRef(0);
   const compareAbortRef = useRef<AbortController | null>(null);
-  const busy = pendingOp !== null;
-  const writeBusy = pendingOp === "save" || pendingOp === "delete";
+  const writeBusy =
+    externalWriteBusy || pendingOp === "save" || pendingOp === "delete";
+  const busy = writeBusy || pendingOp === "compare";
 
   useEffect(() => {
     return () => {
@@ -258,6 +263,15 @@ export function CasebookDrawer({
     }
   }
 
+  async function performWrite<T>(fn: () => Promise<T>): Promise<T> {
+    if (onAnnotationWrite) {
+      return onAnnotationWrite(fn);
+    }
+    const res = await fn();
+    onReload();
+    return res;
+  }
+
   async function save() {
     if (writeBusy) return;
     const cleanTag = tag.trim().toLowerCase();
@@ -272,25 +286,26 @@ export function CasebookDrawer({
     }
     const op = beginOperation("save");
     try {
-      await writeApi<Annotation>("seconds/annotations", "POST", {
-        product,
-        tag: cleanTag,
-        polarity,
-        note: note.trim(),
-        start,
-        end,
-        at: targetAt,
-        candle,
-        step,
-        columns: selected,
-        where: where || null,
-        pins,
-      });
+      await performWrite(() =>
+        writeApi<Annotation>("seconds/annotations", "POST", {
+          product,
+          tag: cleanTag,
+          polarity,
+          note: note.trim(),
+          start,
+          end,
+          at: targetAt,
+          candle,
+          step,
+          columns: selected,
+          where: where || null,
+          pins,
+        }),
+      );
       if (op !== activeOpRef.current) return;
       setNote("");
       setFilterTag(cleanTag);
       setStatus(`Saved ${polarity} example under #${cleanTag}.`);
-      onReload();
     } catch (err) {
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {
@@ -302,12 +317,12 @@ export function CasebookDrawer({
     if (writeBusy) return;
     const op = beginOperation("delete");
     try {
-      await writeApi(
-        "seconds/annotations?" + new URLSearchParams({ id }),
-        "DELETE",
+      await performWrite(() =>
+        writeApi(
+          "seconds/annotations?" + new URLSearchParams({ id }),
+          "DELETE",
+        ),
       );
-      if (op !== activeOpRef.current) return;
-      onReload();
     } catch (err) {
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {

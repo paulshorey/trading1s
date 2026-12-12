@@ -534,7 +534,10 @@ def generalize_examples(
             clause_count += len(parts)
             best_cov = cov
         else:
-            if cov["negative_defined"] > 0 and best_cov["negative_defined"] > 0:
+            if best_cov["negative_defined"] > 0:
+                # Never add a clause that discards evaluable negative evidence.
+                if cov["negative_defined"] < best_cov["negative_defined"]:
+                    continue
                 if _balanced_score(cov) > _balanced_score(best_cov) or (
                     cov["positive_matched"] >= best_cov["positive_matched"]
                     and cov["negative_matched"] <= best_cov["negative_matched"]

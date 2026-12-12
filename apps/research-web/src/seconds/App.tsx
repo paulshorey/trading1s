@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageLayout } from "@/PageLayout";
 import {
@@ -21,6 +21,27 @@ function App({ inventory }: { inventory: boolean }) {
     key: 0,
     drawer: null,
   }));
+  // Own casebook write serialization and list invalidation above the keyed Explorer
+  // so closing Tags or remounting Explorer on a case jump cannot overlap writes or drop reloads.
+  const [annVersion, setAnnVersion] = useState(0);
+  const [annWriteBusy, setAnnWriteBusy] = useState(false);
+  const annWriteLockRef = useRef(false);
+
+  async function runAnnotationWrite<T>(fn: () => Promise<T>): Promise<T> {
+    if (annWriteLockRef.current) {
+      throw new Error("A casebook write is already in progress.");
+    }
+    annWriteLockRef.current = true;
+    setAnnWriteBusy(true);
+    try {
+      const result = await fn();
+      setAnnVersion((v) => v + 1);
+      return result;
+    } finally {
+      annWriteLockRef.current = false;
+      setAnnWriteBusy(false);
+    }
+  }
   const catalog = useData<{ products: string[]; pins: Pins }>(
     "seconds/catalog",
   );
@@ -119,6 +140,9 @@ function App({ inventory }: { inventory: boolean }) {
         initialHash={nav.hash}
         initialDrawer={nav.drawer}
         onOpenUrl={openExplorerUrl}
+        annVersion={annVersion}
+        annWriteBusy={annWriteBusy}
+        onAnnotationWrite={runAnnotationWrite}
       />
     );
   }

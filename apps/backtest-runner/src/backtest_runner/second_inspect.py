@@ -277,10 +277,8 @@ def _stream_window(
     day_required = list(dict.fromkeys([*cols, *clause_cols])) if exact_features else clause_cols
 
     sessions: list[dict] = []
-    ends_parts: list[np.ndarray] = []
-    col_parts: dict[str, list[np.ndarray]] = {k: [] for k in cols} if exact_features else {}
-    ends_by_delivery: dict[str, list[np.ndarray]] = {}
-    cols_by_delivery: dict[str, dict[str, list[np.ndarray]]] = {}
+    ends_by_group: dict[str, list[np.ndarray]] = {}
+    cols_by_group: dict[str, dict[str, list[np.ndarray]]] = {}
     last_decision_t: int | None = None
 
     # Exact 1s raw price streaming accumulators (per delivery so rolls never look like price moves).
@@ -354,14 +352,11 @@ def _stream_window(
                         )
 
         if exact_features:
-            ends_parts.append(ends_s)
+            group_key = delivery or ""
+            ends_by_group.setdefault(group_key, []).append(ends_s)
+            g_cols = cols_by_group.setdefault(group_key, {k: [] for k in cols})
             for k in cols:
-                col_parts[k].append(record.values[k][idx])
-            if delivery:
-                ends_by_delivery.setdefault(delivery, []).append(ends_s)
-                d_cols = cols_by_delivery.setdefault(delivery, {k: [] for k in cols})
-                for k in cols:
-                    d_cols[k].append(record.values[k][idx])
+                g_cols[k].append(record.values[k][idx])
 
     def _with_utc(summary: dict) -> dict:
         out = dict(summary)
@@ -422,6 +417,38 @@ def _stream_window(
             stretches=cond_stretches,
         )
 
+    if len(delivery_order) > 1:
+        ends_out = np.empty(0, np.int64)
+        values_out = {k: np.empty(0, np.float64) for k in cols}
+        ends_by_deliv_out = {
+            d: (np.concatenate(ends_by_group[d]) if d in ends_by_group else np.empty(0, np.int64))
+            for d in delivery_order
+        }
+        values_by_deliv_out = {
+            d: {
+                k: (
+                    np.concatenate(cols_by_group[d][k])
+                    if d in cols_by_group
+                    else np.empty(0, np.float64)
+                )
+                for k in cols
+            }
+            for d in delivery_order
+        }
+    else:
+        all_ends = [arr for parts in ends_by_group.values() for arr in parts]
+        ends_out = np.concatenate(all_ends) if all_ends else np.empty(0, np.int64)
+        values_out = {
+            k: (
+                np.concatenate([arr for g in cols_by_group.values() for arr in g[k]])
+                if cols_by_group
+                else np.empty(0, np.float64)
+            )
+            for k in cols
+        }
+        ends_by_deliv_out = {}
+        values_by_deliv_out = {}
+
     return dict(
         exact_features=exact_features,
         total_scheduled=total_scheduled,
@@ -431,21 +458,10 @@ def _stream_window(
         price=price_summary,
         condition=condition_summary,
         last_decision_t=last_decision_t,
-        ends=np.concatenate(ends_parts) if ends_parts else np.empty(0, np.int64),
-        values={
-            k: (np.concatenate(v) if v else np.empty(0, np.float64)) for k, v in col_parts.items()
-        },
-        ends_by_delivery={
-            d: (np.concatenate(parts) if parts else np.empty(0, np.int64))
-            for d, parts in ends_by_delivery.items()
-        },
-        values_by_delivery={
-            d: {
-                k: (np.concatenate(parts) if parts else np.empty(0, np.float64))
-                for k, parts in d_cols.items()
-            }
-            for d, d_cols in cols_by_delivery.items()
-        },
+        ends=ends_out,
+        values=values_out,
+        ends_by_delivery=ends_by_deliv_out,
+        values_by_delivery=values_by_deliv_out,
     )
 
 
@@ -733,18 +749,19 @@ def inspect_window(
                     (
                         d,
                         delivery_symbol.get(d),
-                        np.asarray([t for b in blocks_by_delivery[d] for t in b["t"]], np.int64),
+                        np.asarray(
+                            [t for b in blocks_by_delivery.get(d, ()) for t in b["t"]], np.int64
+                        ),
                         np.asarray(
                             [
                                 np.nan if v is None else float(v)
-                                for b in blocks_by_delivery[d]
+                                for b in blocks_by_delivery.get(d, ())
                                 for v in b["columns"][col]
                             ],
                             np.float64,
                         ),
                     )
                     for d in delivery_order
-                    if d in blocks_by_delivery
                 ]
                 if cross_delivery
                 else None
@@ -1716,12 +1733,15 @@ def compare_annotations(
         saved_pins = item.get("pins") or {}
         if pins is not None:
             eval_pins = _pick_pins(root, prod, pins)
-            if saved_pins.get(prod) and saved_pins.get(prod) != eval_pins.get(prod):
-                pin_mismatches += 1
         else:
             eval_pins = _pick_pins(root, prod, saved_pins or None)
         dataset = Dataset(root, prod, eval_pins)
         valid_cols = [c for c in feature_names if c in dataset.spec["features"]]
+        if pins is not None:
+            saved_relevant = _subset_pins(saved_pins, prod, valid_cols)
+            eval_relevant = _subset_pins(eval_pins, prod, valid_cols)
+            if saved_relevant != eval_relevant:
+                pin_mismatches += 1
         for c in valid_cols:
             if second_summary.is_discrete_feature(c, dataset.spec["features"][c].get("unit")):
                 discrete_names.add(c)
@@ -1791,10 +1811,13 @@ def format_comparison_markdown(report: dict) -> str:
             f"`{c['negative']}` negative look-alikes, `{c['note']}` notes)"
         ),
     ]
+    if report.get("evaluated_pins"):
+        pins_str = json.dumps(report["evaluated_pins"], separators=(",", ":"), sort_keys=True)
+        lines.append(f"- **Evaluated pins:** `{pins_str}`")
     if report.get("pin_mismatches"):
         lines.append(
             f"- **Dataset revision note:** Evaluated on the current chart pins "
-            f"(`{report['pin_mismatches']}` example(s) were saved under a different revision)."
+            f"(`{report['pin_mismatches']}` example(s) were saved under different pins)."
         )
     if report.get("candidate_condition"):
         lines.append(f"- **Suggested candidate condition:** `{report['candidate_condition']}`")
@@ -1838,11 +1861,11 @@ def format_comparison_markdown(report: dict) -> str:
         cc = feat.get("clause_coverage")
         if clause and cc:
             neg_bit = (
-                f", {cc['negative_matched']}/{cc['negative_total']} neg"
+                f", {cc['negative_matched']}/{cc['negative_defined']} neg"
                 if cc.get("negative_total")
                 else ""
             )
-            clause += f" ({cc['positive_matched']}/{cc['positive_total']} pos{neg_bit})"
+            clause += f" ({cc['positive_matched']}/{cc['positive_defined']} pos{neg_bit})"
         lines.append(f"| `{feat['name']}` | {pos_str} | {neg_str} | {sep_str} | {clause} |")
     lines.append("")
     lines.append("### Tagged Instances")
