@@ -15,7 +15,20 @@ Open [the explorer](http://localhost:4400/signals/) or [the inventory](http://lo
 
 Hover over a decision to see the delivery, any session exclusion or coverage gap, and the readiness requirement for each unavailable input. Peer inputs identify the dataset pin they require.
 
-`GET /api/seconds/catalog` returns each product's current dataset fingerprint. Pin that mapping for a reproducible read. `GET /api/seconds/timeline?product=GC` returns definitions, readiness requirements, segments, contracts and exclusions. `GET /api/seconds/window` takes product, start and end in UTC seconds, display step, comma-separated columns and optionally candle (`display`, `1m`, `1h`) and pins (a JSON object). The interval is open on the left and closed on the right.
+`GET /api/seconds/catalog` returns each product's current dataset fingerprint. Pin that mapping for a reproducible read. `GET /api/seconds/timeline?product=GC` returns definitions, readiness requirements, segments, contracts and exclusions. `GET /api/seconds/window` takes product, start and end in UTC seconds, display step, comma-separated columns and optionally candle (`display`, `1m`, `1h`), `where` (condition clauses to shade matching buckets) and pins (a JSON object). The interval is open on the left and closed on the right.
+
+### Inspecting charts with AI agents
+
+Click any candle in `/signals/` to pin a decision second (the URL hash records `p`, `a`, `b`, `c`, `candle`, `s`, `at`, `w` and `pins`), jump directly to a UTC timestamp, toggle calendar events, search conditions with **Find where**, copy a structured Markdown snapshot via **Copy for AI** / **Snapshot**, or save and generalize positive and negative pattern examples in **Tags** (`data/research/annotations.jsonl`, development dates only).
+
+```sh
+uv run research second-inspect --url '/signals/#...'
+uv run research second-inspect --product GC --start 2021-11-23T14:30:00Z --end 2021-11-23T15:30:00Z --at 2021-11-23T15:10:00Z --columns rsi_15,rsi_low_class_15,mom_60
+uv run research second-find GC --where "rsi_low_class_15 = 1; price_low_class_15 = -1; rsi_15 < 45"
+uv run research second-annotations compare --tag rsi_hl_bull_div
+```
+
+Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
 
 ## Which rows qualify
 

@@ -1,22 +1,35 @@
 import type { ReactNode } from "react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   TimeChart,
   type Content,
   type Layer,
+  type Pane,
   type TimeChartHandle,
   type View,
+  type VLine,
 } from "@lib/research-charts";
+import { api } from "@/api";
 import { ChartInputs } from "@/seconds/ChartInputs";
 import { ChartLayout } from "@/ChartLayout";
+import { CasebookDrawer, SnapshotDrawer } from "@/seconds/AiTools";
 import { timeFormatter } from "@/signals/format";
 import {
+  buildInspectQuery,
+  isDiscreteFeature,
+  parseUtcInput,
   sessionOpenView,
   useData,
   useLocation,
   useTimelineView,
   viewBounds,
   warmupDetail,
+  type Annotation,
+  type CalendarEvent,
+  type EventsResponse,
+  type ExactPoint,
+  type FindResponse,
+  type InspectResponse,
   type Session,
   type SessionWarmup,
   type Timeline,
@@ -35,6 +48,7 @@ type Block = {
   columns: Record<string, (number | null)[]>;
   eligible: boolean[];
   coverage: boolean[];
+  match?: (number | null)[];
 };
 const format = timeFormatter("UTC");
 const levels = [1, 5, 15, 30, 60, 300, 900, 3600, 14400, 86400];
@@ -52,6 +66,16 @@ const abstentionReason: Record<string, string> = {
   no_eligible_prior_volume:
     "Prior session has no eligible delivery with volume",
 };
+function exactDecisionStatus(point: ExactPoint) {
+  if (point.status === "pre_roll") return "Outgoing clearing session excluded";
+  if (point.status === "post_roll") return "Incoming clearing session excluded";
+  if (point.status === "abstain") {
+    const detail = point.reason && abstentionReason[point.reason];
+    return detail ? `No eligible delivery · ${detail}` : "No eligible delivery";
+  }
+  if (!point.covered) return "Coverage unavailable for this second";
+  return point.eligible ? "Decision eligible" : "Selected inputs unavailable";
+}
 function decisionStatus(block: Block, index: number) {
   if (block.status === "pre_roll") return "Outgoing clearing session excluded";
   if (block.status === "post_roll") return "Incoming clearing session excluded";
@@ -71,13 +95,49 @@ function inputRequirement(name: string, timeline: Timeline) {
     ? `Pinned ${peer} dataset · ${timeline.features[name].readiness}`
     : `${peer} dataset pin missing`;
 }
+function stripColor(value: number | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  if (value > 0) return "#53b896";
+  if (value < 0) return "#df7360";
+  return "#4b5a63";
+}
+function referenceLines(name: string): Layer | null {
+  if (/^rsi_(1|15|60)$/.test(name)) {
+    return {
+      type: "hlines",
+      items: [
+        { y: 70, color: "#768a9444", dash: [3, 3] },
+        { y: 50, color: "#768a9433", dash: [2, 4] },
+        { y: 30, color: "#768a9444", dash: [3, 3] },
+      ],
+    };
+  }
+  if (
+    /^(mom_|ret_atr_|flow_|rsi_change_|support_distance_|peer_)/.test(name) ||
+    name === "prev_high" ||
+    name === "prev_low" ||
+    name === "from_open"
+  ) {
+    return {
+      type: "hlines",
+      items: [{ y: 0, color: "#768a9444", dash: [3, 3] }],
+    };
+  }
+  return null;
+}
 function content(
   blocks: Block[],
   names: string[],
+  timeline: Timeline,
   step: number,
   sessions: Session[],
+  pinned: number | null,
+  events: CalendarEvent[],
+  annotations: Annotation[],
+  where: string,
 ): Content {
   const snap = blocks.flatMap((b) => b.t);
+  const snapStarts = blocks.flatMap((b) => b.start);
   const prices: Layer[] = blocks.map((b) => ({
     type: "candles",
     t: b.t,
@@ -89,50 +149,139 @@ function content(
     up: "#70ceb1",
     down: "#f28972",
   }));
+
+  const discrete: string[] = [];
+  const continuous: string[] = [];
+  for (const name of names) {
+    if (isDiscreteFeature(name, timeline.features[name])) discrete.push(name);
+    else continuous.push(name);
+  }
+
+  const hasMatch = Boolean(where) && blocks.some((b) => b.match !== undefined);
+  const matchBands = hasMatch
+    ? blocks.flatMap((b) =>
+        (b.match ?? []).flatMap((share, i) => {
+          if (share === null || share <= 0) return [];
+          const alpha = Math.round(28 + Math.min(1, share) * 72)
+            .toString(16)
+            .padStart(2, "0");
+          return [{ t0: b.start[i], t1: b.t[i], color: `#63c7a9${alpha}` }];
+        }),
+      )
+    : [];
+
+  const panes: Pane[] = [
+    { id: "price", title: "Price", weight: 3, layers: prices },
+  ];
+
+  if (discrete.length > 0 || hasMatch) {
+    const rowCount = discrete.length + (hasMatch ? 1 : 0);
+    panes.push({
+      id: "signals",
+      title: "Signals",
+      height: Math.max(44, rowCount * 16 + 18),
+      layers: blocks.map((b): Layer => {
+        const rows = discrete.map((name) => ({
+          label: name,
+          color: (i: number) => stripColor(b.columns[name]?.[i]),
+        }));
+        if (hasMatch) {
+          rows.unshift({
+            label: "condition",
+            color: (i: number) => {
+              const share = b.match?.[i];
+              if (share === null || share === undefined) return null;
+              return share > 0 ? "#63c7a9" : "#253139";
+            },
+          });
+        }
+        return { type: "strips", t: b.t, starts: b.start, step, rows };
+      }),
+    });
+  }
+
+  for (let i = 0; i < continuous.length; i++) {
+    const name = continuous[i];
+    const layers: Layer[] = blocks.map(
+      (b): Layer => ({
+        type: "line",
+        t: b.t,
+        y: b.columns[name],
+        color: ["#a1c7ff", "#edb569", "#a4d7b8"][i % 3],
+        gap: step * 2,
+      }),
+    );
+    const ref = referenceLines(name);
+    if (ref) layers.unshift(ref);
+    panes.push({
+      id: name,
+      title: name,
+      weight: 1,
+      layers,
+    });
+  }
+
+  const vlines: VLine[] = sessions.flatMap(
+    ({ status, symbol, previous, pending, segments }) => {
+      if (status !== "pre_roll" && status !== "post_roll") return [];
+      const before = status === "pre_roll" ? (symbol ?? previous) : previous;
+      const after = status === "pre_roll" ? pending : symbol;
+      return [
+        {
+          t: segments[0][0],
+          color: "#ffbd65",
+          label: before && after ? `Roll ${before} → ${after}` : undefined,
+        },
+      ];
+    },
+  );
+  for (const [t, name] of events) {
+    vlines.push({
+      t,
+      color: "#89b7e866",
+      dash: [3, 3],
+      label: name,
+    });
+  }
+  for (const ann of annotations) {
+    vlines.push({
+      t: ann.at,
+      color:
+        ann.polarity === "positive"
+          ? "#70ceb1cc"
+          : ann.polarity === "negative"
+            ? "#f28972cc"
+            : "#a1c7ffcc",
+      dash: [2, 2],
+      label: `#${ann.tag}`,
+    });
+  }
+  if (pinned !== null) {
+    vlines.push({
+      t: pinned,
+      color: "#a3dcca",
+      label: "Pinned",
+    });
+  }
+
   return {
     snap,
-    snapStarts: blocks.flatMap((b) => b.start),
+    snapStarts,
     snapStep: step,
-    bands: sessions
-      .filter((s) => s.status !== "active")
-      .flatMap((s) =>
-        s.segments.map(([t0, t1]) => ({
-          t0,
-          t1,
-          color: s.status === "abstain" ? "#878f991c" : "#ffae3825",
-        })),
-      ),
-    vlines: sessions.flatMap(
-      ({ status, symbol, previous, pending, segments }) => {
-        if (status !== "pre_roll" && status !== "post_roll") return [];
-        const before = status === "pre_roll" ? (symbol ?? previous) : previous;
-        const after = status === "pre_roll" ? pending : symbol;
-        return [
-          {
-            t: segments[0][0],
-            color: "#ffbd65",
-            label: before && after ? `Roll ${before} → ${after}` : undefined,
-          },
-        ];
-      },
-    ),
-    panes: [
-      { id: "price", title: "Price", weight: 3, layers: prices },
-      ...names.map((name, i) => ({
-        id: name,
-        title: name,
-        weight: 1,
-        layers: blocks.map(
-          (b): Layer => ({
-            type: "line",
-            t: b.t,
-            y: b.columns[name],
-            color: ["#a1c7ff", "#edb569", "#a4d7b8"][i % 3],
-            gap: step * 2,
-          }),
+    bands: [
+      ...sessions
+        .filter((s) => s.status !== "active")
+        .flatMap((s) =>
+          s.segments.map(([t0, t1]) => ({
+            t0,
+            t1,
+            color: s.status === "abstain" ? "#878f991c" : "#ffae3825",
+          })),
         ),
-      })),
+      ...matchBands,
     ],
+    vlines,
+    panes,
   };
 }
 export function Explorer({
@@ -140,32 +289,111 @@ export function Explorer({
   product,
   productPicker,
   navigation,
+  initialHash,
+  initialDrawer = null,
+  onOpenUrl,
+  annVersion,
+  annWriteBusy,
+  annWriteError,
+  onClearWriteError,
+  onReloadAnnotations,
+  onAnnotationWrite,
+  getPendingSaveId,
+  clearPendingSaveId,
 }: {
   timeline: Timeline;
   product: string;
   productPicker: ReactNode;
   navigation: ReactNode;
+  initialHash?: URLSearchParams;
+  initialDrawer?: "snapshot" | "casebook" | null;
+  onOpenUrl: (
+    explorerUrl: string,
+    keepDrawer?: "snapshot" | "casebook" | null,
+  ) => void;
+  annVersion: number;
+  annWriteBusy: boolean;
+  annWriteError: string | null;
+  onClearWriteError: () => void;
+  onReloadAnnotations: () => void;
+  onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
+  getPendingSaveId: (draftKey: string) => string;
+  clearPendingSaveId: (draftKey: string) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
-  const { axis, hash, initial } = useTimelineView(sessions);
+  const { axis, hash, initial } = useTimelineView(sessions, initialHash);
   const [view, setView] = useState<View>(initial);
   const [selected, setSelected] = useState(() => [
     ...new Set(
-      (hash.get("c") ?? "rsi_15,mom_60")
+      (hash.has("c") ? (hash.get("c") ?? "") : "rsi_15,mom_60")
         .split(",")
         .filter((k) => k in timeline.features),
     ),
   ]);
   const [cursor, setCursor] = useState<number | null>(null);
+  const [pinned, setPinned] = useState<number | null>(() => {
+    const v = Number(hash.get("at"));
+    return Number.isFinite(v) && v > 0 ? Math.trunc(v) : null;
+  });
   const [candle, setCandle] = useState(hash.get("candle") ?? "1m");
-  const [manual, setManual] = useState(0);
+  const [manual, setManual] = useState(() => {
+    const v = Number(hash.get("s"));
+    return levels.includes(v) ? v : 0;
+  });
+  const [whereDraft, setWhereDraft] = useState(() => hash.get("w") ?? "");
+  const [where, setWhere] = useState(() => hash.get("w") ?? "");
+  const [findNonce, setFindNonce] = useState(0);
+  const [showWhere, setShowWhere] = useState(() => Boolean(hash.get("w")));
+  const [showEvents, setShowEvents] = useState(true);
+  const [drawer, setDrawer] = useState<
+    | { kind: "snapshot"; initial?: InspectResponse }
+    | { kind: "casebook" }
+    | null
+  >(() =>
+    initialDrawer === "casebook"
+      ? { kind: "casebook" }
+      : initialDrawer === "snapshot"
+        ? { kind: "snapshot" }
+        : null,
+  );
+  const [utcJump, setUtcJump] = useState("");
+  const [flash, setFlash] = useState("");
+  const stepSeqRef = useRef(0);
+  const stepAbortRef = useRef<AbortController | null>(null);
+  const copySeqRef = useRef(0);
+  const copyAbortRef = useRef<AbortController | null>(null);
+
+  function cancelStep() {
+    stepSeqRef.current += 1;
+    stepAbortRef.current?.abort();
+    stepAbortRef.current = null;
+  }
+
+  function cancelCopy() {
+    copySeqRef.current += 1;
+    copyAbortRef.current?.abort();
+    copyAbortRef.current = null;
+  }
+
+  useEffect(() => {
+    cancelStep();
+  }, [where, product]);
+
+  useEffect(() => {
+    return () => {
+      cancelStep();
+      cancelCopy();
+    };
+  }, []);
+
   const minStep = (view.u1 - view.u0) / 4500;
   const step =
     levels.find(
       (v) => v >= Math.max(minStep, manual || (view.u1 - view.u0) / 1200),
     ) ?? 86400;
   const { start, end } = viewBounds(axis, view);
+
   const params = new URLSearchParams({
     product,
     start: String(start),
@@ -175,22 +403,141 @@ export function Explorer({
     columns: [...selected].sort().join(","),
     pins: JSON.stringify(timeline.pins),
   });
-  const result = useData<{ blocks: Block[] }>("seconds/window?" + params);
+  if (where) {
+    params.set("where", where);
+    if (findNonce > 0) params.set("r", String(findNonce));
+  }
+  const result = useData<{ blocks: Block[]; condition?: string }>(
+    "seconds/window?" + params,
+  );
   const blocks = useMemo(() => result?.data?.blocks ?? [], [result]);
+
+  const eventsResult = useData<EventsResponse>(
+    showEvents
+      ? "seconds/events?" +
+          new URLSearchParams({
+            product,
+            start: String(start),
+            end: String(end),
+            limit: "80",
+            pins: JSON.stringify(timeline.pins),
+          })
+      : null,
+  );
+  const events = useMemo(
+    () => (showEvents ? (eventsResult?.data?.events ?? []) : []),
+    [showEvents, eventsResult],
+  );
+
+  const annResult = useData<{ annotations: Annotation[] }>(
+    "seconds/annotations?" +
+      new URLSearchParams({ product, v: String(annVersion) }),
+  );
+  const annotations = useMemo(
+    () => annResult?.data?.annotations ?? [],
+    [annResult],
+  );
+
+  const findResult = useData<FindResponse>(
+    where
+      ? "seconds/find?" +
+          new URLSearchParams({
+            product,
+            where,
+            pins: JSON.stringify(timeline.pins),
+            limit: "1",
+            r: String(findNonce),
+          })
+      : null,
+  );
+
   const model = useMemo(
-    () => content(blocks, selected, step, sessions),
-    [blocks, selected, step, sessions],
+    () =>
+      content(
+        blocks,
+        selected,
+        timeline,
+        step,
+        sessions,
+        pinned,
+        events,
+        annotations,
+        where,
+      ),
+    [
+      blocks,
+      selected,
+      timeline,
+      step,
+      sessions,
+      pinned,
+      events,
+      annotations,
+      where,
+    ],
   );
   useLayoutEffect(() => {
     chart.current?.setView(initial);
     if (chart.current) setView(chart.current.getView());
   }, [initial]);
-  useLocation({ product, start, end, selected, candle, pins: timeline.pins });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        cancelStep();
+        cancelCopy();
+        setPinned(null);
+        setDrawer(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  useLocation({
+    product,
+    start,
+    end,
+    selected,
+    candle,
+    step: manual,
+    pinned,
+    where,
+    pins: timeline.pins,
+  });
+
+  const pinnedQuery = useMemo(() => {
+    if (pinned === null) return null;
+    const q = new URLSearchParams({
+      product,
+      at: String(pinned),
+      candle,
+      columns: [...selected].sort().join(","),
+      pins: JSON.stringify(timeline.pins),
+    });
+    if (where) {
+      q.set("where", where);
+      if (findNonce > 0) q.set("r", String(findNonce));
+    }
+    return "seconds/point?" + q;
+  }, [pinned, product, candle, selected, timeline.pins, where, findNonce]);
+  const pinnedResult = useData<{ point: ExactPoint | null }>(pinnedQuery);
+  const exactPinned = pinnedResult?.data?.point;
+
   const lookup = useMemo(
     () => blocks.flatMap((b) => b.t.map((_, i) => ({ b, i }))),
     [blocks],
   );
-  const point = cursor === null ? undefined : lookup[cursor];
+  const lastVisibleT = useMemo(() => {
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const ts = blocks[i].t;
+      if (ts.length > 0) return ts[ts.length - 1];
+    }
+    return null;
+  }, [blocks]);
+  const hoverPoint =
+    pinned === null && cursor !== null ? lookup[cursor] : undefined;
+
   const toggle = (name: string) =>
     setSelected((s) =>
       s.includes(name)
@@ -199,10 +546,141 @@ export function Explorer({
           ? [...s, name]
           : s,
     );
+
   function move(day: string) {
+    cancelStep();
     const session = sessions.find((s) => s.day === day);
     if (session) chart.current?.setView(sessionOpenView(axis, session), true);
   }
+
+  function jumpToTimestamp(target: number, halfSpan = 900) {
+    const u = axis.toU(target);
+    const nextView = {
+      u0: Math.max(0, u - halfSpan),
+      u1: Math.min(axis.total, u + halfSpan),
+    };
+    chart.current?.setView(nextView, true);
+    setView(nextView);
+    setPinned(target);
+  }
+
+  async function submitUtcJump() {
+    cancelStep();
+    const parsed = parseUtcInput(utcJump);
+    if (parsed === null) {
+      setFlash("Use UTC format like 2021-11-24 15:00:00");
+      return;
+    }
+    const reqId = ++stepSeqRef.current;
+    const controller = new AbortController();
+    stepAbortRef.current = controller;
+    setFlash("Resolving timestamp…");
+    try {
+      const q = new URLSearchParams({
+        product,
+        at: String(parsed),
+        candle,
+        columns: "",
+        pins: JSON.stringify(timeline.pins),
+        snap: "nearest",
+      });
+      const data = await api<{ point: ExactPoint | null }>(
+        "seconds/point?" + q,
+        { signal: controller.signal },
+      );
+      if (reqId !== stepSeqRef.current || controller.signal.aborted) return;
+      if (!data.point) {
+        setFlash("No completed decision second found for that timestamp.");
+        return;
+      }
+      jumpToTimestamp(data.point.t);
+      setFlash(
+        data.point.snapped
+          ? `Snapped to ${data.point.t_utc}`
+          : `Pinned ${data.point.t_utc}`,
+      );
+    } catch (err) {
+      if (controller.signal.aborted || reqId !== stepSeqRef.current) return;
+      setFlash(String(err));
+    }
+  }
+
+  async function quickCopyForAi() {
+    cancelCopy();
+    const seq = copySeqRef.current;
+    const controller = new AbortController();
+    copyAbortRef.current = controller;
+    setFlash("Building snapshot…");
+    try {
+      const q = buildInspectQuery({
+        product,
+        start,
+        end,
+        step,
+        candle,
+        selected,
+        pinned,
+        where,
+        pins: timeline.pins,
+      });
+      const data = await api<InspectResponse>("seconds/inspect?" + q, {
+        signal: controller.signal,
+      });
+      if (seq !== copySeqRef.current || controller.signal.aborted) return;
+      try {
+        await navigator.clipboard.writeText(data.markdown);
+        if (seq !== copySeqRef.current || controller.signal.aborted) return;
+        setFlash("Copied AI snapshot!");
+      } catch {
+        if (seq !== copySeqRef.current || controller.signal.aborted) return;
+        setDrawer({ kind: "snapshot", initial: data });
+        setFlash("Opened snapshot drawer to copy.");
+      }
+    } catch (err) {
+      if (controller.signal.aborted || seq !== copySeqRef.current) return;
+      setFlash(String(err));
+    }
+  }
+
+  async function stepMatch(direction: "next" | "prev") {
+    if (!where) return;
+    stepAbortRef.current?.abort();
+    const controller = new AbortController();
+    stepAbortRef.current = controller;
+    const reqId = ++stepSeqRef.current;
+    const anchor = pinned ?? (direction === "next" ? end : start);
+    const q = new URLSearchParams({
+      product,
+      where,
+      pins: JSON.stringify(timeline.pins),
+      limit: "1",
+      step_only: "1",
+      [direction === "next" ? "after" : "before"]: String(anchor),
+    });
+    try {
+      const data = await api<FindResponse>("seconds/find?" + q, {
+        signal: controller.signal,
+      });
+      if (reqId !== stepSeqRef.current || controller.signal.aborted) return;
+      const hit = direction === "next" ? data.next : data.prev;
+      if (!hit) {
+        setFlash(`No ${direction} match for condition.`);
+        return;
+      }
+      setFlash("");
+      jumpToTimestamp(hit.start, Math.max(450, hit.length_seconds));
+    } catch (err) {
+      if (controller.signal.aborted || reqId !== stepSeqRef.current) return;
+      setFlash(String(err));
+    }
+  }
+
+  function jumpToAnnotation(ann: Annotation) {
+    cancelStep();
+    cancelCopy();
+    onOpenUrl(ann.explorer_url, "casebook");
+  }
+
   const inputOptions = (
     <ChartInputs
       features={timeline.features}
@@ -213,17 +691,105 @@ export function Explorer({
   );
   const readout = (
     <div className="decision-readout">
-      {point ? (
+      {pinned !== null ? (
         <>
-          <strong>
-            {format(point.b.t[point.i], "full")} ·{" "}
-            {point.b.symbol ?? "No contract"}
-          </strong>
-          <span>{decisionStatus(point.b, point.i)}</span>
+          <div className="readout-head">
+            <strong>
+              {exactPinned
+                ? `${format(exactPinned.t, "full")} · ${exactPinned.symbol ?? "No contract"}`
+                : format(pinned, "full")}
+            </strong>
+            <button
+              type="button"
+              className="readout-chip"
+              onClick={() => {
+                cancelStep();
+                setPinned(null);
+              }}
+            >
+              Pinned ×
+            </button>
+          </div>
+          {pinnedResult?.error ? (
+            <span role="alert">{pinnedResult.error}</span>
+          ) : !pinnedResult ? (
+            <span>Loading pinned second…</span>
+          ) : exactPinned ? (
+            <>
+              <span>{exactDecisionStatus(exactPinned)}</span>
+              {exactPinned.candle_ohlc && (
+                <small className="readout-ohlc">
+                  O {exactPinned.candle_ohlc[0]} · H{" "}
+                  {exactPinned.candle_ohlc[1]} · L {exactPinned.candle_ohlc[2]}{" "}
+                  · C {exactPinned.candle_ohlc[3]}
+                </small>
+              )}
+              {exactPinned.raw_ohlcv && candle !== "display" && (
+                <small className="readout-ohlc">
+                  1s O {exactPinned.raw_ohlcv.open} · H{" "}
+                  {exactPinned.raw_ohlcv.high} · L {exactPinned.raw_ohlcv.low} ·
+                  C {exactPinned.raw_ohlcv.close} · V{" "}
+                  {exactPinned.raw_ohlcv.volume}
+                </small>
+              )}
+              {exactPinned.where_defined !== null &&
+                exactPinned.where_defined !== undefined && (
+                  <small>
+                    Condition:{" "}
+                    {!exactPinned.where_defined
+                      ? "unevaluable"
+                      : exactPinned.where_match
+                        ? "matched"
+                        : "not matched"}
+                  </small>
+                )}
+              {selected.map((k) => {
+                const rawVal = exactPinned.values[k];
+                const value =
+                  rawVal !== null && rawVal !== undefined
+                    ? rawVal.toFixed(4)
+                    : undefined;
+                const unavailable = value === undefined;
+                const detail = warmupDetail(exactPinned.session_warmup?.[k]);
+                return (
+                  <div className="decision-input" key={k}>
+                    <span>{k}</span>
+                    <span className="decision-value">{value ?? "—"}</span>
+                    {(unavailable || detail) && (
+                      <small>
+                        {unavailable ? inputRequirement(k, timeline) : ""}
+                        {unavailable ? detail : detail.replace(/^ · /, "")}
+                      </small>
+                    )}
+                  </div>
+                );
+              })}
+            </>
+          ) : (
+            <span>No completed decision second at this timestamp.</span>
+          )}
+        </>
+      ) : hoverPoint ? (
+        <>
+          <div className="readout-head">
+            <strong>
+              {format(hoverPoint.b.t[hoverPoint.i], "full")} ·{" "}
+              {hoverPoint.b.symbol ?? "No contract"}
+            </strong>
+          </div>
+          <span>{decisionStatus(hoverPoint.b, hoverPoint.i)}</span>
+          {hoverPoint.b.ohlc[hoverPoint.i]?.[3] !== null && (
+            <small className="readout-ohlc">
+              O {hoverPoint.b.ohlc[hoverPoint.i][0]} · H{" "}
+              {hoverPoint.b.ohlc[hoverPoint.i][1]} · L{" "}
+              {hoverPoint.b.ohlc[hoverPoint.i][2]} · C{" "}
+              {hoverPoint.b.ohlc[hoverPoint.i][3]}
+            </small>
+          )}
           {selected.map((k) => {
-            const value = point.b.columns[k][point.i]?.toFixed(4);
+            const value = hoverPoint.b.columns[k][hoverPoint.i]?.toFixed(4);
             const unavailable = value === undefined;
-            const detail = warmupDetail(point.b.session_warmup?.[k]);
+            const detail = warmupDetail(hoverPoint.b.session_warmup?.[k]);
             return (
               <div className="decision-input" key={k}>
                 <span>{k}</span>
@@ -239,7 +805,7 @@ export function Explorer({
           })}
         </>
       ) : (
-        "Hover over a candle to inspect its delivery, eligibility and input values."
+        "Hover over a candle to inspect values, or click to pin a decision second for AI inspection."
       )}
     </div>
   );
@@ -301,6 +867,67 @@ export function Explorer({
                 ))}
             </select>
           </label>
+          <form
+            className="utc-jump"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitUtcJump();
+            }}
+          >
+            <input
+              aria-label="Jump to UTC timestamp"
+              placeholder="Jump UTC (YYYY-MM-DD HH:MM:SS)"
+              value={utcJump}
+              onChange={(e) => setUtcJump(e.target.value)}
+            />
+          </form>
+          <label className="control-toggle">
+            <input
+              type="checkbox"
+              checked={showEvents}
+              onChange={(e) => setShowEvents(e.target.checked)}
+            />
+            <span>Events</span>
+          </label>
+          <button
+            type="button"
+            aria-pressed={showWhere}
+            onClick={() => setShowWhere((v) => !v)}
+          >
+            Find where
+          </button>
+          <button type="button" onClick={() => void quickCopyForAi()}>
+            Copy for AI
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawer?.kind === "snapshot"}
+            onClick={() => {
+              cancelCopy();
+              setDrawer((d) =>
+                d?.kind === "snapshot" ? null : { kind: "snapshot" },
+              );
+            }}
+          >
+            Snapshot
+          </button>
+          <button
+            type="button"
+            aria-pressed={drawer?.kind === "casebook"}
+            onClick={() => {
+              cancelCopy();
+              setDrawer((d) =>
+                d?.kind === "casebook" ? null : { kind: "casebook" },
+              );
+            }}
+          >
+            Tags ({annResult?.error ? "!" : annotations.length})
+          </button>
+          {flash && (
+            <span className="control-flash" role="status">
+              {flash}
+            </span>
+          )}
         </>
       }
       readout={readout}
@@ -312,6 +939,107 @@ export function Explorer({
         ) : null
       }
     >
+      {showWhere && (
+        <form
+          className="where-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            setWhere(whereDraft.trim());
+            setFindNonce((n) => n + 1);
+          }}
+        >
+          <input
+            aria-label="Condition clauses"
+            placeholder="e.g. rsi_low_class_15 = 1; price_low_class_15 = -1; rsi_15 < 45"
+            value={whereDraft}
+            onChange={(e) => setWhereDraft(e.target.value)}
+          />
+          <button type="submit">Apply</button>
+          {where && (
+            <>
+              <button type="button" onClick={() => void stepMatch("prev")}>
+                ◀ Prev
+              </button>
+              <button type="button" onClick={() => void stepMatch("next")}>
+                Next ▶
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setWhere("");
+                  setWhereDraft("");
+                }}
+              >
+                Clear
+              </button>
+              <span className="where-stats">
+                {findResult?.error
+                  ? findResult.error
+                  : findResult?.data
+                    ? `${findResult.data.total_stretches} stretches · ${findResult.data.matched_dates} dates`
+                    : "Searching…"}
+              </span>
+            </>
+          )}
+        </form>
+      )}
+      {drawer?.kind === "snapshot" && (
+        <SnapshotDrawer
+          product={product}
+          start={start}
+          end={end}
+          step={step}
+          candle={candle}
+          selected={selected}
+          pinned={pinned}
+          where={where}
+          pins={timeline.pins}
+          initialSnapshot={drawer.initial}
+          onClose={() => {
+            cancelCopy();
+            setDrawer(null);
+          }}
+        />
+      )}
+      {drawer?.kind === "casebook" && (
+        <CasebookDrawer
+          product={product}
+          start={start}
+          end={end}
+          step={step}
+          candle={candle}
+          selected={selected}
+          pinned={pinned}
+          lastVisibleT={lastVisibleT}
+          where={where}
+          pins={timeline.pins}
+          annotations={annotations}
+          annotationsError={annResult?.error}
+          annotationsLoading={!annResult}
+          annVersion={annVersion}
+          writeBusy={annWriteBusy}
+          writeError={annWriteError}
+          onClearWriteError={onClearWriteError}
+          onReloadAnnotations={onReloadAnnotations}
+          onAnnotationWrite={onAnnotationWrite}
+          getPendingSaveId={getPendingSaveId}
+          clearPendingSaveId={clearPendingSaveId}
+          onJump={jumpToAnnotation}
+          onApplyWhere={(cond) => {
+            cancelStep();
+            cancelCopy();
+            setWhereDraft(cond);
+            setWhere(cond);
+            setFindNonce((n) => n + 1);
+            setShowWhere(true);
+            setDrawer(null);
+          }}
+          onClose={() => {
+            cancelCopy();
+            setDrawer(null);
+          }}
+        />
+      )}
       <div className="plot">
         <TimeChart
           ref={chart}
@@ -319,10 +1047,20 @@ export function Explorer({
           content={model}
           minSpan={10}
           formatTime={format}
+          onNavigate={cancelStep}
           onView={(v, settled) => {
+            if (!settled) cancelStep();
             if (settled) setView(v);
           }}
           onCursor={(c) => setCursor(c?.index ?? null)}
+          onClick={(c) => {
+            if (c?.index === null || c?.index === undefined) return;
+            const clicked = lookup[c.index];
+            if (!clicked) return;
+            cancelStep();
+            const ts = clicked.b.t[clicked.i];
+            setPinned((prev) => (prev === ts ? null : ts));
+          }}
           label="One-second decision chart"
         />
       </div>
