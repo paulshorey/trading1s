@@ -29,6 +29,7 @@ export function SnapshotDrawer({
   pinned,
   where,
   pins,
+  initialSnapshot,
   onClose,
 }: {
   product: string;
@@ -40,13 +41,27 @@ export function SnapshotDrawer({
   pinned: number | null;
   where: string;
   pins: Pins;
+  initialSnapshot?: InspectResponse;
   onClose: () => void;
 }) {
   const [note, setNote] = useState("");
   const [includeSeries, setIncludeSeries] = useState(false);
-  const [snapshot, setSnapshot] = useState<InspectResponse>();
-  const [status, setStatus] = useState("");
+  const [snapshot, setSnapshot] = useState<InspectResponse | undefined>(
+    initialSnapshot,
+  );
+  const [status, setStatus] = useState(
+    initialSnapshot
+      ? "Clipboard unavailable; copy from the preview below."
+      : "",
+  );
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (initialSnapshot) {
+      setSnapshot(initialSnapshot);
+      setStatus("Clipboard unavailable; copy from the preview below.");
+    }
+  }, [initialSnapshot]);
 
   async function loadSnapshot(copyAfter: boolean) {
     setBusy(true);
@@ -192,13 +207,17 @@ export function CasebookDrawer({
   const [note, setNote] = useState("");
   const [filterTag, setFilterTag] = useState("");
   const [status, setStatus] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pendingOp, setPendingOp] = useState<
+    "save" | "delete" | "compare" | null
+  >(null);
   const [comparison, setComparison] = useState<{
     key: string;
     data: ComparisonResponse;
   }>();
   const activeOpRef = useRef(0);
   const compareAbortRef = useRef<AbortController | null>(null);
+  const busy = pendingOp !== null;
+  const writeBusy = pendingOp === "save" || pendingOp === "delete";
 
   useEffect(() => {
     return () => {
@@ -212,6 +231,7 @@ export function CasebookDrawer({
     product,
     tag: activeTag,
     columns: [...selected].sort(),
+    pins,
     annVersion,
   });
   const activeComparison =
@@ -222,23 +242,24 @@ export function CasebookDrawer({
     ? annotations.filter((a) => a.tag === filterTag)
     : annotations;
 
-  function beginOperation(): number {
+  function beginOperation(kind: "save" | "delete" | "compare"): number {
     compareAbortRef.current?.abort();
     compareAbortRef.current = null;
     const op = ++activeOpRef.current;
     setComparison(undefined);
-    setBusy(true);
+    setPendingOp(kind);
     setStatus("");
     return op;
   }
 
   function finishOperation(op: number) {
     if (op === activeOpRef.current) {
-      setBusy(false);
+      setPendingOp(null);
     }
   }
 
   async function save() {
+    if (writeBusy) return;
     const cleanTag = tag.trim().toLowerCase();
     if (!cleanTag) {
       setStatus("Enter a tag name (e.g. rsi_hl_bull_div).");
@@ -249,7 +270,7 @@ export function CasebookDrawer({
       setStatus("Pin a decision second or zoom to an active session first.");
       return;
     }
-    const op = beginOperation();
+    const op = beginOperation("save");
     try {
       await writeApi<Annotation>("seconds/annotations", "POST", {
         product,
@@ -278,7 +299,8 @@ export function CasebookDrawer({
   }
 
   async function remove(id: string) {
-    const op = beginOperation();
+    if (writeBusy) return;
+    const op = beginOperation("delete");
     try {
       await writeApi(
         "seconds/annotations?" + new URLSearchParams({ id }),
@@ -294,17 +316,23 @@ export function CasebookDrawer({
   }
 
   async function compare(targetTag: string) {
-    const op = beginOperation();
+    if (busy) return;
+    const op = beginOperation("compare");
     const controller = new AbortController();
     compareAbortRef.current = controller;
     const reqKey = JSON.stringify({
       product,
       tag: targetTag,
       columns: [...selected].sort(),
+      pins,
       annVersion,
     });
     try {
-      const q = new URLSearchParams({ tag: targetTag, product });
+      const q = new URLSearchParams({
+        tag: targetTag,
+        product,
+        pins: JSON.stringify(pins),
+      });
       if (selected.length) q.set("columns", selected.join(","));
       const data = await api<ComparisonResponse>(
         "seconds/annotations/compare?" + q,
@@ -434,13 +462,21 @@ export function CasebookDrawer({
           {activeComparison.candidate_coverage && (
             <small className="ai-help">
               Matches {activeComparison.candidate_coverage.positive_matched}/
-              {activeComparison.candidate_coverage.positive_total} positive (
-              {activeComparison.candidate_coverage.positive_missing} missing)
+              {activeComparison.candidate_coverage.positive_defined} evaluable
+              positive ({activeComparison.candidate_coverage.positive_missing}{" "}
+              missing, {activeComparison.candidate_coverage.positive_ineligible}{" "}
+              ineligible)
               {activeComparison.candidate_coverage.negative_total > 0
-                ? ` · ${activeComparison.candidate_coverage.negative_matched}/${activeComparison.candidate_coverage.negative_total} negative (${activeComparison.candidate_coverage.negative_missing} missing)`
+                ? ` · ${activeComparison.candidate_coverage.negative_matched}/${activeComparison.candidate_coverage.negative_defined} evaluable negative (${activeComparison.candidate_coverage.negative_missing} missing, ${activeComparison.candidate_coverage.negative_ineligible} ineligible)`
                 : ""}
             </small>
           )}
+          {activeComparison.pin_mismatches ? (
+            <small className="ai-help">
+              Evaluated on current chart pins ({activeComparison.pin_mismatches}{" "}
+              saved under a different revision).
+            </small>
+          ) : null}
           <textarea
             className="ai-preview"
             readOnly
@@ -477,6 +513,7 @@ export function CasebookDrawer({
               <button
                 type="button"
                 className="ai-ann-del"
+                disabled={writeBusy}
                 aria-label={`Delete annotation ${ann.id}`}
                 onClick={() => void remove(ann.id)}
               >

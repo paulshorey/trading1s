@@ -143,3 +143,22 @@ def test_generalize_examples_reports_missing_values_in_coverage():
     assert cov["positive_missing"] == 1
     assert cov["negative_matched"] == 0
     assert cov["negative_missing"] == 1
+
+
+def test_generalize_examples_does_not_credit_ineligible_negatives():
+    examples = [
+        dict(id="p1", polarity="positive", eligible=True, values=dict(x=1.0)),
+        dict(id="p2", polarity="positive", eligible=True, values=dict(x=1.0)),
+        *[
+            dict(id=f"n{i}", polarity="negative", eligible=False, values=dict(x=1.0))
+            for i in range(10)
+        ],
+    ]
+    result = second_summary.generalize_examples(examples, ["x"])
+    cov = result["candidate_coverage"]
+    assert cov["positive_matched"] == 2
+    assert cov["negative_defined"] == 0
+    assert cov["negative_ineligible"] == 10
+    assert cov["negative_matched"] == 0
+    # Feature entry has no evaluable negatives, so separation is None (not fake separation).
+    assert result["features"][0]["separation"] is None

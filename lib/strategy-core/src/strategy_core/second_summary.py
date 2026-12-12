@@ -398,9 +398,9 @@ def _evaluate_clause_on_examples(expr: str, target: list[dict], negatives: list[
 
 def _balanced_score(cov: dict) -> float:
     pos_rate = cov["positive_matched"] / cov["positive_total"] if cov["positive_total"] else 0.0
-    if not cov["negative_total"]:
+    if cov["negative_defined"] <= 0:
         return pos_rate
-    neg_reject = (cov["negative_total"] - cov["negative_matched"]) / cov["negative_total"]
+    neg_reject = (cov["negative_defined"] - cov["negative_matched"]) / cov["negative_defined"]
     return 0.5 * (pos_rate + neg_reject)
 
 
@@ -524,16 +524,17 @@ def generalize_examples(
         if cov["positive_matched"] < min_pos:
             continue
         if best_cov is None:
-            if negatives:
-                pos_rate = cov["positive_matched"] / cov["positive_total"]
-                neg_rate = cov["negative_matched"] / cov["negative_total"]
+            if cov["negative_defined"] > 0:
+                pos_denom = cov["positive_defined"] or cov["positive_total"]
+                pos_rate = cov["positive_matched"] / pos_denom if pos_denom else 0.0
+                neg_rate = cov["negative_matched"] / cov["negative_defined"]
                 if pos_rate <= neg_rate:
                     continue
             picked.extend(parts)
             clause_count += len(parts)
             best_cov = cov
         else:
-            if negatives:
+            if cov["negative_defined"] > 0 and best_cov["negative_defined"] > 0:
                 if _balanced_score(cov) > _balanced_score(best_cov) or (
                     cov["positive_matched"] >= best_cov["positive_matched"]
                     and cov["negative_matched"] <= best_cov["negative_matched"]

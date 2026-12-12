@@ -57,16 +57,17 @@ try {
 
   const readout = page.locator(".decision-readout");
   await readout.getByRole("button", { name: /Pinned/ }).waitFor();
-  await readout.getByText("38.0000").waitFor();
+  // On revision B (rsi_15 shifted +10), index 40 (14:00:41) is 48.0000 vs bucket end 62.0000.
+  await readout.getByText("48.0000").waitFor();
   const readoutText = await readout.textContent();
-  if (!readoutText?.includes("14:00:41") || !readoutText?.includes("38.0000")) {
+  if (!readoutText?.includes("14:00:41") || !readoutText?.includes("48.0000")) {
     failures.push(
-      `pinned readout did not show exact second 14:00:41 value 38.0000: ${readoutText}`,
+      `pinned readout did not show exact second 14:00:41 value 48.0000: ${readoutText}`,
     );
   }
-  if (readoutText?.includes("52.0000")) {
+  if (readoutText?.includes("62.0000")) {
     failures.push(
-      `pinned readout showed 60s bucket-end value 52.0000: ${readoutText}`,
+      `pinned readout showed 60s bucket-end value 62.0000: ${readoutText}`,
     );
   }
 
@@ -77,7 +78,7 @@ try {
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.4);
     await page.waitForTimeout(150);
     const afterHover = await readout.textContent();
-    if (!afterHover?.includes("14:00:41") || !afterHover?.includes("38.0000")) {
+    if (!afterHover?.includes("14:00:41") || !afterHover?.includes("48.0000")) {
       failures.push(`hover overwrote pinned readout: ${afterHover}`);
     }
   }
@@ -189,13 +190,84 @@ try {
   }
   expectCompareError = false;
 
-  // Final retry succeeds: refreshed comparison shows 2 pos / 0 neg and actionable apply button.
+  // Final retry succeeds: refreshed comparison shows 2 pos / 0 neg evaluated on revision A pins,
+  // and applying the candidate triggers Find where on revision A returning matches.
   await compareBtn.click();
   await drawerAfterReopen.getByText(/#rsi_hl: 2 pos \/ 0 neg/).waitFor();
-  await drawerAfterReopen.getByText(/Matches 2\/2 positive/).waitFor();
+  await drawerAfterReopen
+    .getByText(/Matches 2\/2 evaluable positive/)
+    .waitFor();
+  await drawerAfterReopen
+    .getByText(/Evaluated on current chart pins/)
+    .waitFor();
   await applyBtn.waitFor();
+  const findApplied = page.waitForResponse(
+    (r) => r.url().includes("/api/seconds/find") && r.url().includes(revA),
+  );
   await applyBtn.click();
   await page.getByLabel("Condition clauses").waitFor();
+  const findData = await (await findApplied).json();
+  if (!findData.total_stretches || findData.total_stretches < 1) {
+    failures.push(
+      `applied candidate matched 0 stretches on revision A: ${JSON.stringify(findData)}`,
+    );
+  }
+
+  // 5. Delayed Save serialization test: Delete must be disabled while Save is in flight,
+  //    and after Save completes, the new case appears in the list and controls re-enable.
+  await page.getByRole("button", { name: /Tags \(2\)/ }).click();
+  const drawerForSave = page.getByRole("region", { name: "Pattern Casebook" });
+  await drawerForSave.waitFor();
+  let releaseSave;
+  let sawSave;
+  const saveSeen = new Promise((resolve) => {
+    sawSave = resolve;
+  });
+  await page.route("**/api/seconds/annotations", async (route) => {
+    if (route.request().method() === "POST") {
+      sawSave();
+      await new Promise((resolve) => {
+        releaseSave = resolve;
+      });
+    }
+    await route.continue();
+  });
+  await drawerForSave.getByLabel("Pattern tag").fill("rsi_hl");
+  await drawerForSave.getByLabel("Pattern note").fill("Delayed write note");
+  await drawerForSave
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await saveSeen;
+  const savedDelBtn = drawerForSave.getByRole("button", {
+    name: `Delete annotation ${savedAId}`,
+  });
+  if (!(await savedDelBtn.isDisabled())) {
+    failures.push("Delete stayed enabled while Save was in flight");
+  }
+  releaseSave?.();
+  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+  await drawerForSave.getByText(/Delayed write note/).waitFor();
+  if (await savedDelBtn.isDisabled()) {
+    failures.push("Delete stayed disabled after Save completed");
+  }
+
+  // 6. Clipboard fallback test: when clipboard.writeText rejects, Copy for AI opens
+  //    the Snapshot drawer with the already-built Markdown prefilled.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => Promise.reject(new Error("denied")) },
+      configurable: true,
+    });
+  });
+  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
+  const snapDrawer = page.getByRole("region", { name: "AI Snapshot" });
+  await snapDrawer.waitFor();
+  const previewVal = await snapDrawer
+    .getByLabel("Snapshot Markdown preview")
+    .inputValue();
+  if (!previewVal.includes("## Trading1s Snapshot")) {
+    failures.push(`clipboard fallback did not prefill snapshot: ${previewVal}`);
+  }
 
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {

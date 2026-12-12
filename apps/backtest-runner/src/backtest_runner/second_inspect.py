@@ -279,6 +279,8 @@ def _stream_window(
     sessions: list[dict] = []
     ends_parts: list[np.ndarray] = []
     col_parts: dict[str, list[np.ndarray]] = {k: [] for k in cols} if exact_features else {}
+    ends_by_delivery: dict[str, list[np.ndarray]] = {}
+    cols_by_delivery: dict[str, dict[str, list[np.ndarray]]] = {}
     last_decision_t: int | None = None
 
     # Exact 1s raw price streaming accumulators (per delivery so rolls never look like price moves).
@@ -355,6 +357,11 @@ def _stream_window(
             ends_parts.append(ends_s)
             for k in cols:
                 col_parts[k].append(record.values[k][idx])
+            if delivery:
+                ends_by_delivery.setdefault(delivery, []).append(ends_s)
+                d_cols = cols_by_delivery.setdefault(delivery, {k: [] for k in cols})
+                for k in cols:
+                    d_cols[k].append(record.values[k][idx])
 
     def _with_utc(summary: dict) -> dict:
         out = dict(summary)
@@ -418,6 +425,8 @@ def _stream_window(
     return dict(
         exact_features=exact_features,
         total_scheduled=total_scheduled,
+        delivery_order=delivery_order,
+        delivery_symbol=delivery_symbol,
         sessions=sessions,
         price=price_summary,
         condition=condition_summary,
@@ -425,6 +434,17 @@ def _stream_window(
         ends=np.concatenate(ends_parts) if ends_parts else np.empty(0, np.int64),
         values={
             k: (np.concatenate(v) if v else np.empty(0, np.float64)) for k, v in col_parts.items()
+        },
+        ends_by_delivery={
+            d: (np.concatenate(parts) if parts else np.empty(0, np.int64))
+            for d, parts in ends_by_delivery.items()
+        },
+        values_by_delivery={
+            d: {
+                k: (np.concatenate(parts) if parts else np.empty(0, np.float64))
+                for k, parts in d_cols.items()
+            }
+            for d, d_cols in cols_by_delivery.items()
         },
     )
 
@@ -605,23 +625,87 @@ def inspect_window(
     features_sampled = not streamed["exact_features"]
     features_note: str | None = None
 
+    delivery_order = streamed["delivery_order"]
+    delivery_symbol = streamed["delivery_symbol"]
+    cross_delivery = len(delivery_order) > 1
+
+    def _summarize_feature(
+        col: str,
+        *,
+        sampled: bool,
+        sample_step: int,
+        ends_arr: np.ndarray,
+        vals_arr: np.ndarray,
+        per_delivery: list[tuple[str, str | None, np.ndarray, np.ndarray]] | None,
+    ) -> dict:
+        spec = dataset.spec["features"][col]
+        discrete = second_summary.is_discrete_feature(col, spec.get("unit"))
+        extra_meta: dict = dict(
+            unit=spec.get("unit"),
+            description=spec.get("description"),
+            readiness=spec.get("readiness"),
+            sampled=sampled,
+        )
+        if sampled:
+            extra_meta["sample_step_seconds"] = sample_step
+        if per_delivery is not None:
+            by_deliv = [
+                dict(
+                    delivery=deliv,
+                    symbol=sym,
+                    **_format_feature_summary(
+                        second_summary.summarize_series(d_ends, d_vals, discrete=discrete)
+                    ),
+                )
+                for deliv, sym, d_ends, d_vals in per_delivery
+            ]
+            total_count = sum(d["count"] for d in by_deliv)
+            total_valid = sum(d["valid"] for d in by_deliv)
+            total_missing = sum(d["missing"] for d in by_deliv)
+            return dict(
+                cross_delivery=True,
+                count=total_count,
+                valid=total_valid,
+                missing=total_missing,
+                missing_share=round(total_missing / total_count, 6) if total_count else None,
+                discrete=discrete,
+                by_delivery=by_deliv,
+                **extra_meta,
+            )
+        summary = _format_feature_summary(
+            second_summary.summarize_series(ends_arr, vals_arr, discrete=discrete)
+        )
+        summary["cross_delivery"] = False
+        summary.update(extra_meta)
+        return summary
+
     if not features_sampled:
         summary_resolution = 1
         ends = streamed["ends"]
         feature_summaries = {}
         for col in cols:
-            spec = dataset.spec["features"][col]
-            discrete = second_summary.is_discrete_feature(col, spec.get("unit"))
-            summary = _format_feature_summary(
-                second_summary.summarize_series(ends, streamed["values"][col], discrete=discrete)
+            per_deliv = (
+                [
+                    (
+                        d,
+                        delivery_symbol.get(d),
+                        streamed["ends_by_delivery"][d],
+                        streamed["values_by_delivery"][d][col],
+                    )
+                    for d in delivery_order
+                    if d in streamed["ends_by_delivery"]
+                ]
+                if cross_delivery
+                else None
             )
-            summary.update(
-                unit=spec.get("unit"),
-                description=spec.get("description"),
-                readiness=spec.get("readiness"),
+            feature_summaries[col] = _summarize_feature(
+                col,
                 sampled=False,
+                sample_step=1,
+                ends_arr=ends,
+                vals_arr=streamed["values"][col],
+                per_delivery=per_deliv,
             )
-            feature_summaries[col] = summary
     else:
         summary_resolution = max(used_step, _choose_step(end - start, 4000))
         features_note = (
@@ -632,25 +716,47 @@ def inspect_window(
         bucketed = dataset.window(start, end, summary_resolution, cols, candle="display")
         blocks = bucketed["blocks"]
         all_t = np.asarray([t for b in blocks for t in b["t"]], np.int64)
+        blocks_by_delivery: dict[str, list[dict]] = {}
+        if cross_delivery:
+            for b in blocks:
+                deliv = dataset.spec["days"].get(b["day"], {}).get("delivery")
+                if deliv:
+                    blocks_by_delivery.setdefault(deliv, []).append(b)
         feature_summaries = {}
         for col in cols:
-            spec = dataset.spec["features"][col]
-            discrete = second_summary.is_discrete_feature(col, spec.get("unit"))
             vals = np.asarray(
                 [np.nan if v is None else float(v) for b in blocks for v in b["columns"][col]],
                 np.float64,
             )
-            summary = _format_feature_summary(
-                second_summary.summarize_series(all_t, vals, discrete=discrete)
+            per_deliv = (
+                [
+                    (
+                        d,
+                        delivery_symbol.get(d),
+                        np.asarray([t for b in blocks_by_delivery[d] for t in b["t"]], np.int64),
+                        np.asarray(
+                            [
+                                np.nan if v is None else float(v)
+                                for b in blocks_by_delivery[d]
+                                for v in b["columns"][col]
+                            ],
+                            np.float64,
+                        ),
+                    )
+                    for d in delivery_order
+                    if d in blocks_by_delivery
+                ]
+                if cross_delivery
+                else None
             )
-            summary.update(
-                unit=spec.get("unit"),
-                description=spec.get("description"),
-                readiness=spec.get("readiness"),
+            feature_summaries[col] = _summarize_feature(
+                col,
                 sampled=True,
-                sample_step_seconds=summary_resolution,
+                sample_step=summary_resolution,
+                ends_arr=all_t,
+                vals_arr=vals,
+                per_delivery=per_deliv,
             )
-            feature_summaries[col] = summary
 
     focus_t = at if at is not None else streamed["last_decision_t"]
     point = (
@@ -891,49 +997,88 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
     feats = report.get("features") or {}
     if feats:
         lines.append("")
-        if m.get("features_sampled"):
+        has_cross = any(s.get("cross_delivery") for s in feats.values())
+        if m.get("features_sampled") and has_cross:
+            lines.append(
+                f"### Window Input Behavior (per delivery, sampled every "
+                f"{m['summary_resolution_seconds']}s)"
+            )
+        elif has_cross:
+            lines.append("### Window Input Behavior (per delivery)")
+        elif m.get("features_sampled"):
             lines.append(
                 f"### Window Input Behavior (sampled every {m['summary_resolution_seconds']}s)"
             )
-            if m.get("features_note"):
-                lines.append(f"- **Sampling note:** {m['features_note']}")
         else:
             lines.append("### Window Input Behavior")
-        lines.append("| Input | Start → End (Δ) | Min @ UTC | Max @ UTC | Valid / Missing |")
-        lines.append("| --- | --- | --- | --- | --- |")
-        for name, s in feats.items():
-            if s.get("valid", 0) == 0:
-                lines.append(f"| `{name}` | — | — | — | `0 / {s.get('missing', 0)}` |")
-                continue
-            min_t = (s.get("min_utc") or "")[11:19]
-            max_t = (s.get("max_utc") or "")[11:19]
+        if m.get("features_note"):
+            lines.append(f"- **Sampling note:** {m['features_note']}")
+        if has_cross:
             lines.append(
-                f"| `{name}` | `{_fmt_num(s['first'])}` → `{_fmt_num(s['last'])}` "
-                f"(`{_fmt_num(s['delta'])}`) | `{_fmt_num(s['min'])}` @ `{min_t}` | "
-                f"`{_fmt_num(s['max'])}` @ `{max_t}` | `{s['valid']} / {s['missing']}` |"
+                "| Input | Delivery | Start → End (Δ) | Min @ UTC | Max @ UTC | Valid / Missing |"
             )
+            lines.append("| --- | --- | --- | --- | --- | --- |")
+            for name, s in feats.items():
+                for ds in s.get("by_delivery") or []:
+                    d_label = ds.get("symbol") or ds.get("delivery")
+                    if ds.get("valid", 0) == 0:
+                        lines.append(
+                            f"| `{name}` | `{d_label}` | — | — | — | `0 / {ds.get('missing', 0)}` |"
+                        )
+                        continue
+                    min_t = (ds.get("min_utc") or "")[11:19]
+                    max_t = (ds.get("max_utc") or "")[11:19]
+                    lines.append(
+                        f"| `{name}` | `{d_label}` | `{_fmt_num(ds['first'])}` → "
+                        f"`{_fmt_num(ds['last'])}` (`{_fmt_num(ds['delta'])}`) | "
+                        f"`{_fmt_num(ds['min'])}` @ `{min_t}` | `{_fmt_num(ds['max'])}` @ "
+                        f"`{max_t}` | `{ds['valid']} / {ds['missing']}` |"
+                    )
+        else:
+            lines.append("| Input | Start → End (Δ) | Min @ UTC | Max @ UTC | Valid / Missing |")
+            lines.append("| --- | --- | --- | --- | --- |")
+            for name, s in feats.items():
+                if s.get("valid", 0) == 0:
+                    lines.append(f"| `{name}` | — | — | — | `0 / {s.get('missing', 0)}` |")
+                    continue
+                min_t = (s.get("min_utc") or "")[11:19]
+                max_t = (s.get("max_utc") or "")[11:19]
+                lines.append(
+                    f"| `{name}` | `{_fmt_num(s['first'])}` → `{_fmt_num(s['last'])}` "
+                    f"(`{_fmt_num(s['delta'])}`) | `{_fmt_num(s['min'])}` @ `{min_t}` | "
+                    f"`{_fmt_num(s['max'])}` @ `{max_t}` | `{s['valid']} / {s['missing']}` |"
+                )
         # Turning points & discrete transitions are the key sequence signal for AI agents.
         details = []
-        for name, s in feats.items():
-            if s.get("turning_points"):
+
+        def _append_seq_details(label: str, seg: dict) -> None:
+            if seg.get("turning_points"):
                 seq = " → ".join(
                     f"{tp['relation'] or tp['kind']} {_fmt_num(tp['value'], 2)} "
                     f"@ {tp['t_utc'][11:19]}"
-                    for tp in s["turning_points"]
+                    for tp in seg["turning_points"]
                 )
-                details.append(f"- **`{name}` swings:** {seq}")
-            if s.get("transitions"):
+                details.append(f"- **`{label}` swings:** {seq}")
+            if seg.get("transitions"):
                 flips = ", ".join(
                     f"{tr['t_utc'][11:19]} "
                     f"(`{_fmt_num(tr['from_value'])}`→`{_fmt_num(tr['to_value'])}`)"
-                    for tr in s["transitions"][:10]
+                    for tr in seg["transitions"][:10]
                 )
                 extra = (
-                    f" (+{s['total_transitions'] - 10} more)"
-                    if s.get("total_transitions", 0) > 10
+                    f" (+{seg['total_transitions'] - 10} more)"
+                    if seg.get("total_transitions", 0) > 10
                     else ""
                 )
-                details.append(f"- **`{name}` state flips:** {flips}{extra}")
+                details.append(f"- **`{label}` state flips:** {flips}{extra}")
+
+        for name, s in feats.items():
+            if s.get("cross_delivery"):
+                for ds in s.get("by_delivery") or []:
+                    d_label = ds.get("symbol") or ds.get("delivery")
+                    _append_seq_details(f"{name} [{d_label}]", ds)
+            else:
+                _append_seq_details(name, s)
         if details:
             lines.append("")
             lines.append("### Turning Points & State Transitions")
@@ -1071,9 +1216,28 @@ def find_condition(
         if cached is not None:
             _FIND_CACHE.move_to_end(cache_key)
 
-    def directional_scan() -> dict | None:
+    def _render_tuples(tuples: list[tuple[str, str | None, int, int, int]]) -> list[dict]:
+        return [
+            _make_stretch(
+                product=product,
+                day=d,
+                symbol=sym,
+                t0=t0,
+                t1=t1,
+                length=ln,
+                req_cols=req_cols,
+                canonical=canonical,
+                minimal_pins=minimal_pins,
+                origin=origin,
+            )
+            for d, sym, t0, t1, ln in tuples
+        ]
+
+    def directional_scan(
+        *, anchor_after: int | None = None, anchor_before: int | None = None
+    ) -> dict | None:
         days_iter = sorted(dataset.spec["days"].items())
-        if before is not None:
+        if anchor_before is not None:
             days_iter = list(reversed(days_iter))
         for day, meta in days_iter:
             if start_day and day < start_day:
@@ -1082,15 +1246,15 @@ def find_condition(
                 continue
             if meta["status"] != "active":
                 continue
-            if after is not None and meta["segments"][-1][1] // SECOND <= after:
+            if anchor_after is not None and meta["segments"][-1][1] // SECOND <= anchor_after:
                 continue
-            if before is not None and meta["segments"][0][0] // SECOND >= before:
+            if anchor_before is not None and meta["segments"][0][0] // SECOND >= anchor_before:
                 continue
             _, _, starts_t, ends_t, lengths = _day_condition_runs(dataset, day, clauses, req_cols)
             if not len(starts_t):
                 continue
-            if after is not None:
-                pos = int(np.searchsorted(starts_t, after, side="right"))
+            if anchor_after is not None:
+                pos = int(np.searchsorted(starts_t, anchor_after, side="right"))
                 if pos < len(starts_t):
                     return _make_stretch(
                         product=product,
@@ -1105,8 +1269,8 @@ def find_condition(
                         origin=origin,
                     )
             else:
-                assert before is not None
-                pos = int(np.searchsorted(starts_t, before, side="left")) - 1
+                assert anchor_before is not None
+                pos = int(np.searchsorted(starts_t, anchor_before, side="left")) - 1
                 if pos >= 0:
                     return _make_stretch(
                         product=product,
@@ -1128,7 +1292,7 @@ def find_condition(
         and (after is not None) != (before is not None)
         and (cached is None or not cached["indexed"])
     ):
-        hit = directional_scan()
+        hit = directional_scan(anchor_after=after, anchor_before=before)
         return dict(
             product=product,
             condition=canonical,
@@ -1291,64 +1455,10 @@ def find_condition(
                 matched_dates=matched_dates,
                 next=scan_next,
                 prev=scan_prev,
-                stretches=[
-                    _make_stretch(
-                        product=product,
-                        day=d,
-                        symbol=sym,
-                        t0=t0,
-                        t1=t1,
-                        length=ln,
-                        req_cols=req_cols,
-                        canonical=canonical,
-                        minimal_pins=minimal_pins,
-                        origin=origin,
-                    )
-                    for d, sym, t0, t1, ln in head_tuples[:limit]
-                ],
+                stretches=_render_tuples(head_tuples[:limit]),
             )
 
     if not cached["indexed"]:
-        next_match = (
-            directional_scan()
-            if after is not None and before is None
-            else (
-                find_condition(
-                    root,
-                    product,
-                    where,
-                    pins=pins,
-                    start_day=start_day,
-                    end_day=end_day,
-                    after=after,
-                    limit=1,
-                    origin=origin,
-                    step_only=True,
-                )["next"]
-                if after is not None
-                else None
-            )
-        )
-        prev_match = (
-            directional_scan()
-            if before is not None and after is None
-            else (
-                find_condition(
-                    root,
-                    product,
-                    where,
-                    pins=pins,
-                    start_day=start_day,
-                    end_day=end_day,
-                    before=before,
-                    limit=1,
-                    origin=origin,
-                    step_only=True,
-                )["prev"]
-                if before is not None
-                else None
-            )
-        )
         return dict(
             product=product,
             condition=canonical,
@@ -1357,23 +1467,9 @@ def find_condition(
             matched_seconds=cached["matched_seconds"],
             defined_seconds=cached["defined_seconds"],
             matched_dates=cached["matched_dates"],
-            next=next_match,
-            prev=prev_match,
-            stretches=[
-                _make_stretch(
-                    product=product,
-                    day=d,
-                    symbol=sym,
-                    t0=t0,
-                    t1=t1,
-                    length=ln,
-                    req_cols=req_cols,
-                    canonical=canonical,
-                    minimal_pins=minimal_pins,
-                    origin=origin,
-                )
-                for d, sym, t0, t1, ln in cached["head"][:limit]
-            ],
+            next=directional_scan(anchor_after=after) if after is not None else None,
+            prev=directional_scan(anchor_before=before) if before is not None else None,
+            stretches=_render_tuples(cached["head"][:limit]),
         )
 
     starts_t = cached["starts_t"]
@@ -1591,9 +1687,14 @@ def compare_annotations(
     path: Path | None = None,
     product: str | None = None,
     columns: list[str] | tuple[str, ...] | None = None,
+    pins: dict[str, str] | None = None,
     lookback_seconds: int = 300,
 ) -> dict:
-    """Inspect all tagged examples and generalize separating features & candidate conditions."""
+    """Inspect all tagged examples and generalize separating features & candidate conditions.
+
+    When `pins` is provided (e.g. from the open chart), every example is evaluated against
+    those exact pins so reported coverage agrees with what Find where will match.
+    """
     path = ANNOTATIONS if path is None else path
     if lookback_seconds < 0 or lookback_seconds > 86400:
         raise ValueError("lookback_seconds must be between 0 and 86400")
@@ -1609,10 +1710,17 @@ def compare_annotations(
 
     examples = []
     discrete_names: set[str] = set()
+    pin_mismatches = 0
     for item in items:
         prod = item["product"]
-        pins = _pick_pins(root, prod, item.get("pins"))
-        dataset = Dataset(root, prod, pins)
+        saved_pins = item.get("pins") or {}
+        if pins is not None:
+            eval_pins = _pick_pins(root, prod, pins)
+            if saved_pins.get(prod) and saved_pins.get(prod) != eval_pins.get(prod):
+                pin_mismatches += 1
+        else:
+            eval_pins = _pick_pins(root, prod, saved_pins or None)
+        dataset = Dataset(root, prod, eval_pins)
         valid_cols = [c for c in feature_names if c in dataset.spec["features"]]
         for c in valid_cols:
             if second_summary.is_discrete_feature(c, dataset.spec["features"][c].get("unit")):
@@ -1646,6 +1754,7 @@ def compare_annotations(
                 at_utc=item["at_utc"],
                 symbol=pt["symbol"] if pt else item.get("symbol"),
                 eligible=base_eligible,
+                saved_pins=saved_pins,
                 note=item.get("note", ""),
                 explorer_url=item.get("explorer_url"),
                 values=values,
@@ -1663,6 +1772,8 @@ def compare_annotations(
         product=product,
         lookback_seconds=lookback_seconds,
         columns=feature_names,
+        evaluated_pins=(_subset_pins(pins, product, feature_names) if pins and product else pins),
+        pin_mismatches=pin_mismatches,
         **summary,
         examples=public_examples,
     )
@@ -1680,17 +1791,23 @@ def format_comparison_markdown(report: dict) -> str:
             f"`{c['negative']}` negative look-alikes, `{c['note']}` notes)"
         ),
     ]
+    if report.get("pin_mismatches"):
+        lines.append(
+            f"- **Dataset revision note:** Evaluated on the current chart pins "
+            f"(`{report['pin_mismatches']}` example(s) were saved under a different revision)."
+        )
     if report.get("candidate_condition"):
         lines.append(f"- **Suggested candidate condition:** `{report['candidate_condition']}`")
         cov = report.get("candidate_coverage")
         if cov:
             pos_part = (
-                f"`{cov['positive_matched']}/{cov['positive_total']}` positive matched "
-                f"(`{cov['positive_missing']}` missing)"
+                f"`{cov['positive_matched']}/{cov['positive_defined']}` evaluable positive matched "
+                f"(`{cov['positive_missing']}` missing, `{cov['positive_ineligible']}` ineligible)"
             )
             neg_part = (
-                f", `{cov['negative_matched']}/{cov['negative_total']}` negative matched "
-                f"(`{cov['negative_missing']}` missing)"
+                f", `{cov['negative_matched']}/{cov['negative_defined']}` evaluable negative "
+                f"matched (`{cov['negative_missing']}` missing, "
+                f"`{cov['negative_ineligible']}` ineligible)"
                 if cov.get("negative_total")
                 else ""
             )

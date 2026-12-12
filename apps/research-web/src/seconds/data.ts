@@ -121,15 +121,18 @@ export type CandidateCoverage = {
   positive_matched: number;
   positive_defined: number;
   positive_missing: number;
+  positive_ineligible: number;
   positive_total: number;
   negative_matched: number;
   negative_defined: number;
   negative_missing: number;
+  negative_ineligible: number;
   negative_total: number;
 };
 export type ComparisonResponse = {
   tag: string;
   counts: { total: number; positive: number; negative: number; note: number };
+  pin_mismatches?: number;
   candidate_condition: string | null;
   candidate_coverage: CandidateCoverage | null;
   markdown: string;

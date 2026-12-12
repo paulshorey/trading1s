@@ -322,12 +322,14 @@ def route(action, query, root=None, *, method="GET", body=None, annotations_path
         raise FileNotFoundError("Unknown decision route")
     if action == "annotations/compare" and method == "GET":
         cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
+        cmp_pins = json.loads(query["pins"][0]) if "pins" in query else None
         return second_inspect.compare_annotations(
             root,
             query["tag"][0],
             path=ann_path,
             product=query.get("product", [None])[0],
             columns=cols or None,
+            pins=cmp_pins,
             lookback_seconds=int(query.get("lookback", ["300"])[0]),
         )
     if method != "GET":

@@ -779,17 +779,19 @@ def test_find_condition_directional_early_stop_and_cache(tmp_path, monkeypatch):
     assert step_unindexed["next"]["start"] == day1_start + 41
 
 
-def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_price(tmp_path):
-    """Coverage matches finder eligibility & unrounded precision; cross-delivery omits roll gap."""
+def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_price(
+    tmp_path, monkeypatch
+):
+    """Coverage matches finder eligibility & unrounded precision; cross-delivery splits roll."""
     root = tmp_path / "seconds"
     tick = int(0.1 * PX)
     d1 = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
     d2 = int(datetime(2021, 11, 23, 14, 0, 0, tzinfo=UTC).timestamp())
     n = 20
     days = {}
-    for day, start_s, price_px, delivery, sym, status in (
-        ("2021-11-22", d1, 1800, "2021-12", "GCZ1", "pre_roll"),
-        ("2021-11-23", d2, 1820, "2022-02", "GCG2", "active"),
+    for day, start_s, price_px, delivery, sym, status, rsi_val, cls_val in (
+        ("2021-11-22", d1, 1800, "2021-12", "GCZ1", "pre_roll", 30.0, -1.0),
+        ("2021-11-23", d2, 1820, "2022-02", "GCG2", "active", 70.0, 1.0),
     ):
         folder = root / "GC" / day
         folder.mkdir(parents=True)
@@ -799,8 +801,17 @@ def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_pr
         raw[:, 5] = 0
         # Sub-1e-6 non-zero value that rounds to 0.0 at 6 decimals.
         tiny = np.full(n, 4e-7, np.float64)
+        rsi_15 = np.full(n, rsi_val, np.float64)
+        rsi_low_class_15 = np.full(n, cls_val, np.float64)
         path = folder / "rows.npz"
-        np.savez(path, raw=raw, candle_1m=raw, mom_60=tiny)
+        np.savez(
+            path,
+            raw=raw,
+            candle_1m=raw,
+            mom_60=tiny,
+            rsi_15=rsi_15,
+            rsi_low_class_15=rsi_low_class_15,
+        )
         days[day] = dict(
             day=day,
             id=day,
@@ -822,7 +833,11 @@ def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_pr
         product="GC",
         edition=second_data.calendar_edition(),
         days=days,
-        features={"mom_60": dict(unit="atr", description="60m mom", readiness="Valid")},
+        features={
+            "mom_60": dict(unit="atr", description="60m mom", readiness="Valid"),
+            "rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes"),
+            "rsi_low_class_15": dict(unit="ratio", description="RSI low class", readiness="Pivots"),
+        },
     )
     pin = fingerprint(seal)
     (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
@@ -830,22 +845,44 @@ def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_pr
     pins = {"GC": pin}
     ann_path = tmp_path / "annotations.jsonl"
 
-    # 1. Cross-delivery snapshot must omit aggregate net/range and report per-delivery movement.
-    report = second_inspect.inspect_window(
-        root, "GC", d1, d2 + n, ["mom_60"], pins=pins, include_events=False
-    )
-    assert report["price"]["cross_delivery"] is True
-    assert report["price"]["net_change"] is None
-    assert report["price"]["net_ticks"] is None
-    assert report["price"]["range_price"] is None
-    assert [
-        (b["delivery"], b["net_change"], b["range_price"]) for b in report["price"]["by_delivery"]
-    ] == [
-        ("2021-12", 0.0, 0.0),
-        ("2022-02", 0.0, 0.0),
-    ]
-    md = second_inspect.format_inspect_markdown(report)
-    assert "Window Price Summary (1s Raw, per delivery)" in md
+    # 1. Cross-delivery snapshot (exact and sampled) splits price AND feature summaries by delivery.
+    for cap in (400_000, 5):
+        monkeypatch.setattr(second_inspect, "MAX_EXACT_SECONDS", cap)
+        report = second_inspect.inspect_window(
+            root,
+            "GC",
+            d1,
+            d2 + n,
+            ["mom_60", "rsi_15", "rsi_low_class_15"],
+            pins=pins,
+            include_events=False,
+        )
+        assert report["price"]["cross_delivery"] is True
+        assert report["price"]["net_change"] is None
+        assert report["price"]["net_ticks"] is None
+        assert report["price"]["range_price"] is None
+        assert [
+            (b["delivery"], b["net_change"], b["range_price"])
+            for b in report["price"]["by_delivery"]
+        ] == [("2021-12", 0.0, 0.0), ("2022-02", 0.0, 0.0)]
+        rsi_feat = report["features"]["rsi_15"]
+        cls_feat = report["features"]["rsi_low_class_15"]
+        assert rsi_feat["cross_delivery"] is True
+        assert "delta" not in rsi_feat
+        assert [(d["delivery"], d["delta"]) for d in rsi_feat["by_delivery"]] == [
+            ("2021-12", 0.0),
+            ("2022-02", 0.0),
+        ]
+        assert cls_feat["cross_delivery"] is True
+        assert "transitions" not in cls_feat
+        assert [(d["delivery"], d["total_transitions"]) for d in cls_feat["by_delivery"]] == [
+            ("2021-12", 0),
+            ("2022-02", 0),
+        ]
+        md = second_inspect.format_inspect_markdown(report)
+        assert "Window Price Summary (1s Raw, per delivery)" in md
+        assert "Window Input Behavior (per delivery" in md
+        assert "state flips:" not in md
 
     # 2. Two positives on excluded pre_roll day must NOT produce a candidate condition.
     for offset in (5, 10):
@@ -995,10 +1032,21 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
 
     root, pins_a, day1_start, day2_start = _build_fixture(tmp_path)
     rev_a = pins_a["GC"]
-    # Publish a second revision B (different manifest pin) as `current`, keeping rev A on disk.
+    # Publish a second revision B with genuinely shifted rsi_15 (+10) in separate partition folders.
     manifest_a = json.loads((root / "GC" / (rev_a + ".json")).read_text())
     manifest_b = json.loads(json.dumps(manifest_a))
-    manifest_b["features"]["rsi_15"]["description"] = "Updated Wilder RSI(14) revision B"
+    for day in ("2021-11-22", "2021-11-23"):
+        src = root / "GC" / day / "rows.npz"
+        dst_id = day + "-b"
+        dst_dir = root / "GC" / dst_id
+        dst_dir.mkdir(parents=True)
+        dst = dst_dir / "rows.npz"
+        with np.load(src, allow_pickle=False) as saved:
+            arrays = {k: saved[k] for k in saved.files}
+        arrays["rsi_15"] = arrays["rsi_15"] + 10.0
+        np.savez(dst, **arrays)
+        manifest_b["days"][day]["id"] = dst_id
+        manifest_b["days"][day]["rows_sha"] = digest(dst)
     rev_b = fingerprint(manifest_b)
     (root / "GC" / (rev_b + ".json")).write_text(json.dumps(manifest_b))
     (root / "GC" / "current").write_text(rev_b)

@@ -332,6 +332,7 @@ export function Explorer({
   const [drawer, setDrawer] = useState<"snapshot" | "casebook" | null>(
     initialDrawer,
   );
+  const [prefilledSnapshot, setPrefilledSnapshot] = useState<InspectResponse>();
   const [utcJump, setUtcJump] = useState("");
   const [flash, setFlash] = useState("");
   const [annVersion, setAnnVersion] = useState(0);
@@ -556,6 +557,7 @@ export function Explorer({
         await navigator.clipboard.writeText(data.markdown);
         setFlash("Copied AI snapshot!");
       } catch {
+        setPrefilledSnapshot(data);
         setDrawer("snapshot");
         setFlash("Opened snapshot drawer to copy.");
       }
@@ -905,7 +907,11 @@ export function Explorer({
           pinned={pinned}
           where={where}
           pins={timeline.pins}
-          onClose={() => setDrawer(null)}
+          initialSnapshot={prefilledSnapshot}
+          onClose={() => {
+            setPrefilledSnapshot(undefined);
+            setDrawer(null);
+          }}
         />
       )}
       {drawer === "casebook" && (
