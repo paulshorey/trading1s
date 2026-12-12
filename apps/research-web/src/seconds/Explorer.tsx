@@ -310,7 +310,7 @@ export function Explorer({
   const [view, setView] = useState<View>(initial);
   const [selected, setSelected] = useState(() => [
     ...new Set(
-      (hash.get("c") ?? "rsi_15,mom_60")
+      (hash.has("c") ? (hash.get("c") ?? "") : "rsi_15,mom_60")
         .split(",")
         .filter((k) => k in timeline.features),
     ),

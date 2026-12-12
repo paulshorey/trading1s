@@ -197,7 +197,7 @@ export function CasebookDrawer({
     key: string;
     data: ComparisonResponse;
   }>();
-  const compareSeqRef = useRef(0);
+  const activeOpRef = useRef(0);
   const compareAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -222,11 +222,20 @@ export function CasebookDrawer({
     ? annotations.filter((a) => a.tag === filterTag)
     : annotations;
 
-  function invalidateComparison() {
+  function beginOperation(): number {
     compareAbortRef.current?.abort();
     compareAbortRef.current = null;
-    compareSeqRef.current += 1;
+    const op = ++activeOpRef.current;
     setComparison(undefined);
+    setBusy(true);
+    setStatus("");
+    return op;
+  }
+
+  function finishOperation(op: number) {
+    if (op === activeOpRef.current) {
+      setBusy(false);
+    }
   }
 
   async function save() {
@@ -240,9 +249,7 @@ export function CasebookDrawer({
       setStatus("Pin a decision second or zoom to an active session first.");
       return;
     }
-    invalidateComparison();
-    setBusy(true);
-    setStatus("");
+    const op = beginOperation();
     try {
       await writeApi<Annotation>("seconds/annotations", "POST", {
         product,
@@ -258,34 +265,36 @@ export function CasebookDrawer({
         where: where || null,
         pins,
       });
+      if (op !== activeOpRef.current) return;
       setNote("");
       setFilterTag(cleanTag);
       setStatus(`Saved ${polarity} example under #${cleanTag}.`);
       onReload();
     } catch (err) {
-      setStatus(String(err));
+      if (op === activeOpRef.current) setStatus(String(err));
     } finally {
-      setBusy(false);
+      finishOperation(op);
     }
   }
 
   async function remove(id: string) {
-    invalidateComparison();
-    setStatus("");
+    const op = beginOperation();
     try {
       await writeApi(
         "seconds/annotations?" + new URLSearchParams({ id }),
         "DELETE",
       );
+      if (op !== activeOpRef.current) return;
       onReload();
     } catch (err) {
-      setStatus(String(err));
+      if (op === activeOpRef.current) setStatus(String(err));
+    } finally {
+      finishOperation(op);
     }
   }
 
   async function compare(targetTag: string) {
-    invalidateComparison();
-    const seq = compareSeqRef.current;
+    const op = beginOperation();
     const controller = new AbortController();
     compareAbortRef.current = controller;
     const reqKey = JSON.stringify({
@@ -294,8 +303,6 @@ export function CasebookDrawer({
       columns: [...selected].sort(),
       annVersion,
     });
-    setBusy(true);
-    setStatus("");
     try {
       const q = new URLSearchParams({ tag: targetTag, product });
       if (selected.length) q.set("columns", selected.join(","));
@@ -303,23 +310,21 @@ export function CasebookDrawer({
         "seconds/annotations/compare?" + q,
         { signal: controller.signal },
       );
-      if (seq !== compareSeqRef.current || controller.signal.aborted) return;
+      if (op !== activeOpRef.current || controller.signal.aborted) return;
       setComparison({ key: reqKey, data });
       const ok = await copyText(data.markdown);
-      if (seq !== compareSeqRef.current || controller.signal.aborted) return;
+      if (op !== activeOpRef.current || controller.signal.aborted) return;
       setStatus(
         ok
           ? `Generalized #${targetTag} and copied Markdown for AI.`
           : `Generalized #${targetTag}; copy from the preview below.`,
       );
     } catch (err) {
-      if (controller.signal.aborted || seq !== compareSeqRef.current) return;
+      if (controller.signal.aborted || op !== activeOpRef.current) return;
       setComparison(undefined);
       setStatus(String(err));
     } finally {
-      if (seq === compareSeqRef.current) {
-        setBusy(false);
-      }
+      finishOperation(op);
     }
   }
 

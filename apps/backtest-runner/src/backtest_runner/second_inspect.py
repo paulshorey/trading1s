@@ -27,6 +27,9 @@ from .second_data import LEVELS, Dataset, calendar_edition, revisions
 _FIND_CACHE: OrderedDict[tuple, dict] = OrderedDict()
 _FIND_CACHE_LOCK = threading.Lock()
 _FIND_CACHE_MAX = 32
+_FIND_CACHE_MAX_BYTES = 16 * 1024 * 1024
+_FIND_CACHE_MAX_ENTRY_BYTES = 4 * 1024 * 1024
+_FIND_CACHE_BYTES = 0
 
 ANNOTATIONS = ROOT / "data/research/annotations.jsonl"
 MAX_EXACT_SECONDS = 400_000
@@ -102,11 +105,14 @@ def parse_explorer_url(url: str) -> dict:
             fragment = parsed.query
         elif "=" in raw and "://" not in raw:
             fragment = raw
-    params = parse_qs(fragment, keep_blank_values=False)
+    params = parse_qs(fragment, keep_blank_values=True)
 
     def one(key: str) -> str | None:
         values = params.get(key)
-        return values[0] if values else None
+        if not values:
+            return None
+        val = values[0]
+        return val if val != "" else None
 
     product = one("p")
     if not product:
@@ -119,8 +125,13 @@ def parse_explorer_url(url: str) -> dict:
     step_raw = one("s")
     step = int(step_raw) if step_raw is not None and int(step_raw) > 0 else None
     candle = one("candle") or "1m"
-    cols_raw = one("c") or ""
-    columns = list(dict.fromkeys(c.strip() for c in cols_raw.split(",") if c.strip()))
+    if "c" in params:
+        cols_raw = params["c"][0]
+        columns: list[str] | None = list(
+            dict.fromkeys(c.strip() for c in cols_raw.split(",") if c.strip())
+        )
+    else:
+        columns = None
     where = one("w")
     pins_raw = one("pins")
     pins = json.loads(pins_raw) if pins_raw else None
@@ -142,7 +153,7 @@ def build_explorer_url(
     product: str,
     start: int,
     end: int,
-    columns: list[str] | tuple[str, ...] = (),
+    columns: list[str] | tuple[str, ...] | None = None,
     candle: str = "1m",
     step: int | None = None,
     at: int | None = None,
@@ -158,7 +169,7 @@ def build_explorer_url(
     }
     if pins:
         query["pins"] = json.dumps(pins, separators=(",", ":"), sort_keys=True)
-    if columns:
+    if columns is not None:
         query["c"] = ",".join(columns)
     if candle:
         query["candle"] = candle
@@ -270,20 +281,11 @@ def _stream_window(
     col_parts: dict[str, list[np.ndarray]] = {k: [] for k in cols} if exact_features else {}
     last_decision_t: int | None = None
 
-    # Exact 1s raw price streaming accumulators.
-    scheduled_seconds = 0
-    covered_seconds = 0
-    printed_seconds = 0
-    volume = 0
-    open_raw: int | None = None
-    open_t: int | None = None
-    close_raw: int | None = None
-    close_t: int | None = None
-    high_raw: int | None = None
-    high_t: int | None = None
-    low_raw: int | None = None
-    low_t: int | None = None
-    ticks_seen: set[int] = set()
+    # Exact 1s raw price streaming accumulators (per delivery so rolls never look like price moves).
+    delivery_order: list[str] = []
+    delivery_acc: dict[str, second_summary.PriceAccumulator] = {}
+    delivery_symbol: dict[str, str | None] = {}
+    overall_acc = second_summary.PriceAccumulator()
 
     # Exact 1s per-clearing-date condition accumulators (same boundary rule as `find_condition`).
     cond_matched = 0
@@ -304,6 +306,7 @@ def _stream_window(
             dict(
                 day=day,
                 symbol=meta["symbol"],
+                delivery=meta.get("delivery"),
                 status=meta["status"],
                 reason=meta.get("reason"),
                 tick=meta["tick"],
@@ -311,30 +314,15 @@ def _stream_window(
                 segments=[[a // SECOND, b // SECOND] for a, b in meta["segments"]],
             )
         )
-        ticks_seen.add(int(meta["tick"]))
-        scheduled_seconds += len(idx)
-        covered = raw[:, 5] == 0
-        covered_seconds += int(covered.sum())
-        volume += int(raw[covered, 4].sum())
-        p_idx = np.flatnonzero(covered & (raw[:, 4] > 0))
-        if len(p_idx):
-            printed_seconds += len(p_idx)
-            first_i, last_i = int(p_idx[0]), int(p_idx[-1])
-            if open_raw is None:
-                open_raw = int(raw[first_i, 0])
-                open_t = int(ends_s[first_i])
-            close_raw = int(raw[last_i, 3])
-            close_t = int(ends_s[last_i])
-            day_hi_pos = int(p_idx[int(np.argmax(raw[p_idx, 1]))])
-            day_hi = int(raw[day_hi_pos, 1])
-            if high_raw is None or day_hi > high_raw:
-                high_raw = day_hi
-                high_t = int(ends_s[day_hi_pos])
-            day_lo_pos = int(p_idx[int(np.argmin(raw[p_idx, 2]))])
-            day_lo = int(raw[day_lo_pos, 2])
-            if low_raw is None or day_lo < low_raw:
-                low_raw = day_lo
-                low_t = int(ends_s[day_lo_pos])
+        day_tick = int(meta["tick"])
+        overall_acc.add(ends_s, raw, day_tick)
+        delivery = meta.get("delivery")
+        if delivery:
+            if delivery not in delivery_acc:
+                delivery_order.append(delivery)
+                delivery_acc[delivery] = second_summary.PriceAccumulator(day_tick)
+                delivery_symbol[delivery] = meta.get("symbol")
+            delivery_acc[delivery].add(ends_s, raw, day_tick)
 
         if clauses is not None and meta["status"] == "active":
             day_vals = {k: record.values[k][idx] for k in clause_cols}
@@ -368,15 +356,31 @@ def _stream_window(
             for k in cols:
                 col_parts[k].append(record.values[k][idx])
 
-    tick = next(iter(ticks_seen)) if len(ticks_seen) == 1 else 0
-    if scheduled_seconds == 0 or open_raw is None:
+    def _with_utc(summary: dict) -> dict:
+        out = dict(summary)
+        for key in ("open_t", "high_t", "low_t", "close_t"):
+            out[key.removesuffix("_t") + "_utc"] = fmt_utc(out[key])
+        return out
+
+    if len(delivery_order) > 1:
+        overall = overall_acc.finalize()
+        by_delivery = [
+            dict(
+                delivery=deliv,
+                symbol=delivery_symbol[deliv],
+                **_with_utc(delivery_acc[deliv].finalize()),
+            )
+            for deliv in delivery_order
+        ]
         price_summary = dict(
-            scheduled_seconds=scheduled_seconds,
-            covered_seconds=covered_seconds,
-            printed_seconds=0,
-            activity_share=0.0 if scheduled_seconds else None,
-            volume=volume,
-            tick_size=(tick / PX) if tick > 0 else None,
+            cross_delivery=True,
+            deliveries=delivery_order,
+            scheduled_seconds=overall["scheduled_seconds"],
+            covered_seconds=overall["covered_seconds"],
+            printed_seconds=overall["printed_seconds"],
+            activity_share=overall["activity_share"],
+            volume=overall["volume"],
+            tick_size=overall["tick_size"],
             open=None,
             high=None,
             low=None,
@@ -393,41 +397,12 @@ def _stream_window(
             net_ticks=None,
             range_price=None,
             range_ticks=None,
+            by_delivery=by_delivery,
         )
     else:
-        assert (
-            high_raw is not None
-            and low_raw is not None
-            and close_raw is not None
-            and open_t is not None
-            and high_t is not None
-            and low_t is not None
-            and close_t is not None
-        )
-        price_summary = dict(
-            scheduled_seconds=scheduled_seconds,
-            covered_seconds=covered_seconds,
-            printed_seconds=printed_seconds,
-            activity_share=round(printed_seconds / scheduled_seconds, 6),
-            volume=volume,
-            tick_size=(tick / PX) if tick > 0 else None,
-            open=open_raw / PX,
-            high=high_raw / PX,
-            low=low_raw / PX,
-            close=close_raw / PX,
-            open_t=open_t,
-            high_t=high_t,
-            low_t=low_t,
-            close_t=close_t,
-            open_utc=fmt_utc(open_t),
-            high_utc=fmt_utc(high_t),
-            low_utc=fmt_utc(low_t),
-            close_utc=fmt_utc(close_t),
-            net_change=(close_raw - open_raw) / PX,
-            net_ticks=round((close_raw - open_raw) / tick, 4) if tick > 0 else None,
-            range_price=(high_raw - low_raw) / PX,
-            range_ticks=round((high_raw - low_raw) / tick, 4) if tick > 0 else None,
-        )
+        price_summary = _with_utc(overall_acc.finalize())
+        price_summary["cross_delivery"] = False
+        price_summary["delivery"] = delivery_order[0] if delivery_order else None
 
     condition_summary = None
     if clauses is not None:
@@ -474,6 +449,7 @@ def _read_single_point(
     clauses: list | None = None,
     *,
     snap: str = "none",
+    include_raw: bool = False,
 ) -> dict | None:
     """Read one completed decision second from `dataset` (exact or nearest)."""
     located = _locate_second(dataset, target_t, snap=snap)
@@ -504,11 +480,15 @@ def _read_single_point(
     elif printed:
         candle_ohlc = [round(float(x / PX), 8) for x in raw[:4]]
     vals = {}
+    raw_vals = {}
     unavailable = {}
     for col in columns:
-        v = _clean_float(record.values[col][pos])
+        raw_val = float(record.values[col][pos])
+        exact_v = raw_val if np.isfinite(raw_val) else None
+        raw_vals[col] = exact_v
+        v = round(exact_v, 6) if exact_v is not None else None
         vals[col] = v
-        if v is None:
+        if exact_v is None:
             spec = dataset.spec["features"][col]
             unavailable[col] = dict(
                 readiness=spec.get("readiness"),
@@ -519,7 +499,7 @@ def _read_single_point(
         match, _ = conditions.evaluate(clauses, lambda k: record.values[k][pos : pos + 1])
         where_match = bool(record.eligible[pos] and match[0])
     ready_all = bool(record.ready(columns)[pos]) if columns else bool(record.eligible[pos])
-    return dict(
+    point_out = dict(
         t=resolved_t,
         t_utc=fmt_utc(resolved_t),
         requested_t=int(target_t),
@@ -549,6 +529,9 @@ def _read_single_point(
         session_warmup=warmup,
         where_match=where_match,
     )
+    if include_raw:
+        point_out["raw_values"] = raw_vals
+    return point_out
 
 
 def read_point(
@@ -841,7 +824,41 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
         )
 
     price = report.get("price") or {}
-    if price.get("open") is not None:
+    if price.get("cross_delivery") and price.get("by_delivery"):
+        lines.append("")
+        lines.append("### Window Price Summary (1s Raw, per delivery)")
+        lines.append(
+            "- Window spans multiple deliveries; aggregate price movement is omitted "
+            "across the roll boundary."
+        )
+        for dp in price["by_delivery"]:
+            if dp.get("open") is None:
+                continue
+            net_ticks = (
+                f" ({_fmt_num(dp.get('net_ticks'), 2)} ticks)"
+                if dp.get("net_ticks") is not None
+                else ""
+            )
+            rng_ticks = (
+                f" ({_fmt_num(dp.get('range_ticks'), 2)} ticks)"
+                if dp.get("range_ticks") is not None
+                else ""
+            )
+            label = dp.get("symbol") or dp.get("delivery")
+            lines.append(
+                f"- **`{label}` ({dp['delivery']}):** "
+                f"O `{_fmt_num(dp['open'], 6)}` → C `{_fmt_num(dp['close'], 6)}` "
+                f"(net `{_fmt_num(dp.get('net_change'), 6)}`{net_ticks}), "
+                f"H `{_fmt_num(dp['high'], 6)}` / L `{_fmt_num(dp['low'], 6)}` "
+                f"(range `{_fmt_num(dp.get('range_price'), 6)}`{rng_ticks})"
+            )
+        if price.get("activity_share") is not None:
+            pct = price["activity_share"] * 100
+            lines.append(
+                f"- **Activity:** `{price['printed_seconds']}/{price['scheduled_seconds']}` "
+                f"seconds printed ({pct:.1f}%), volume `{price['volume']}`"
+            )
+    elif price.get("open") is not None:
         lines.append("")
         lines.append("### Window Price Summary (1s Raw)")
         net_ticks = (
@@ -1054,12 +1071,10 @@ def find_condition(
         if cached is not None:
             _FIND_CACHE.move_to_end(cache_key)
 
-    # Uncached directional step: scan in the requested direction and stop at the first hit.
-    if cached is None and step_only and (after is not None) != (before is not None):
+    def directional_scan() -> dict | None:
         days_iter = sorted(dataset.spec["days"].items())
         if before is not None:
             days_iter = list(reversed(days_iter))
-        hit = None
         for day, meta in days_iter:
             if start_day and day < start_day:
                 continue
@@ -1077,7 +1092,7 @@ def find_condition(
             if after is not None:
                 pos = int(np.searchsorted(starts_t, after, side="right"))
                 if pos < len(starts_t):
-                    hit = _make_stretch(
+                    return _make_stretch(
                         product=product,
                         day=day,
                         symbol=meta["symbol"],
@@ -1089,12 +1104,11 @@ def find_condition(
                         minimal_pins=minimal_pins,
                         origin=origin,
                     )
-                    break
             else:
                 assert before is not None
                 pos = int(np.searchsorted(starts_t, before, side="left")) - 1
                 if pos >= 0:
-                    hit = _make_stretch(
+                    return _make_stretch(
                         product=product,
                         day=day,
                         symbol=meta["symbol"],
@@ -1106,29 +1120,59 @@ def find_condition(
                         minimal_pins=minimal_pins,
                         origin=origin,
                     )
-                    break
+        return None
+
+    # Directional step: use cached index if present, otherwise early-stop without retaining arrays.
+    if (
+        step_only
+        and (after is not None) != (before is not None)
+        and (cached is None or not cached["indexed"])
+    ):
+        hit = directional_scan()
         return dict(
             product=product,
             condition=canonical,
             pins=minimal_pins,
-            total_stretches=None,
-            matched_seconds=None,
-            defined_seconds=None,
-            matched_dates=None,
+            total_stretches=cached["total_stretches"] if cached else None,
+            matched_seconds=cached["matched_seconds"] if cached else None,
+            defined_seconds=cached["defined_seconds"] if cached else None,
+            matched_dates=cached["matched_dates"] if cached else None,
             next=hit if after is not None else None,
             prev=hit if before is not None else None,
             stretches=[hit] if hit is not None else [],
         )
 
-    if cached is None:
+    def _put_cache(entry: dict) -> None:
+        global _FIND_CACHE_BYTES
+        with _FIND_CACHE_LOCK:
+            old = _FIND_CACHE.pop(cache_key, None)
+            if old is not None:
+                _FIND_CACHE_BYTES -= old["nbytes"]
+            _FIND_CACHE[cache_key] = entry
+            _FIND_CACHE.move_to_end(cache_key)
+            _FIND_CACHE_BYTES += entry["nbytes"]
+            while len(_FIND_CACHE) > _FIND_CACHE_MAX or (
+                _FIND_CACHE_BYTES > _FIND_CACHE_MAX_BYTES and len(_FIND_CACHE) > 1
+            ):
+                _, dropped = _FIND_CACHE.popitem(last=False)
+                _FIND_CACHE_BYTES -= dropped["nbytes"]
+
+    if cached is None or (not cached["indexed"] and len(cached["head"]) < limit):
         starts_parts: list[np.ndarray] = []
         ends_parts: list[np.ndarray] = []
         lengths_parts: list[np.ndarray] = []
         day_idx_parts: list[np.ndarray] = []
         day_meta: list[tuple[str, str | None]] = []
+        head_tuples: list[tuple[str, str | None, int, int, int]] = []
         matched_seconds = 0
         defined_seconds = 0
         matched_dates = 0
+        total_stretches = 0
+        retained_bytes = 0
+        keep_index = True
+        head_cap = max(limit, 50)
+        scan_next: dict | None = None
+        scan_prev: dict | None = None
 
         for day, meta in sorted(dataset.spec["days"].items()):
             if start_day and day < start_day:
@@ -1145,28 +1189,192 @@ def find_condition(
                 continue
             matched_seconds += day_matched
             matched_dates += 1
-            d_i = len(day_meta)
-            day_meta.append((day, meta["symbol"]))
-            starts_parts.append(starts_t)
-            ends_parts.append(ends_t)
-            lengths_parts.append(lengths)
-            day_idx_parts.append(np.full(len(starts_t), d_i, np.int32))
+            n_day = len(starts_t)
+            total_stretches += n_day
 
-        cached = dict(
-            starts_t=np.concatenate(starts_parts) if starts_parts else np.empty(0, np.int64),
-            ends_t=np.concatenate(ends_parts) if ends_parts else np.empty(0, np.int64),
-            lengths=np.concatenate(lengths_parts) if lengths_parts else np.empty(0, np.int64),
-            day_idx=np.concatenate(day_idx_parts) if day_idx_parts else np.empty(0, np.int32),
-            day_meta=day_meta,
-            matched_seconds=matched_seconds,
-            defined_seconds=defined_seconds,
-            matched_dates=matched_dates,
+            if len(head_tuples) < head_cap:
+                need = head_cap - len(head_tuples)
+                for i in range(min(need, n_day)):
+                    head_tuples.append(
+                        (day, meta["symbol"], int(starts_t[i]), int(ends_t[i]), int(lengths[i]))
+                    )
+            if after is not None and scan_next is None:
+                pos = int(np.searchsorted(starts_t, after, side="right"))
+                if pos < n_day:
+                    scan_next = _make_stretch(
+                        product=product,
+                        day=day,
+                        symbol=meta["symbol"],
+                        t0=int(starts_t[pos]),
+                        t1=int(ends_t[pos]),
+                        length=int(lengths[pos]),
+                        req_cols=req_cols,
+                        canonical=canonical,
+                        minimal_pins=minimal_pins,
+                        origin=origin,
+                    )
+            if before is not None:
+                pos = int(np.searchsorted(starts_t, before, side="left")) - 1
+                if pos >= 0:
+                    scan_prev = _make_stretch(
+                        product=product,
+                        day=day,
+                        symbol=meta["symbol"],
+                        t0=int(starts_t[pos]),
+                        t1=int(ends_t[pos]),
+                        length=int(lengths[pos]),
+                        req_cols=req_cols,
+                        canonical=canonical,
+                        minimal_pins=minimal_pins,
+                        origin=origin,
+                    )
+
+            if keep_index:
+                day_bytes = n_day * 28
+                if retained_bytes + day_bytes <= _FIND_CACHE_MAX_ENTRY_BYTES:
+                    d_i = len(day_meta)
+                    day_meta.append((day, meta["symbol"]))
+                    starts_parts.append(starts_t)
+                    ends_parts.append(ends_t)
+                    lengths_parts.append(lengths)
+                    day_idx_parts.append(np.full(n_day, d_i, np.int32))
+                    retained_bytes += day_bytes
+                else:
+                    # Exceeded per-entry byte budget: release arrays, retain only scalar totals.
+                    keep_index = False
+                    starts_parts.clear()
+                    ends_parts.clear()
+                    lengths_parts.clear()
+                    day_idx_parts.clear()
+                    day_meta.clear()
+                    retained_bytes = 0
+
+        if keep_index:
+            s_arr = np.concatenate(starts_parts) if starts_parts else np.empty(0, np.int64)
+            e_arr = np.concatenate(ends_parts) if ends_parts else np.empty(0, np.int64)
+            l_arr = np.concatenate(lengths_parts) if lengths_parts else np.empty(0, np.int64)
+            d_arr = np.concatenate(day_idx_parts) if day_idx_parts else np.empty(0, np.int32)
+            nbytes = int(s_arr.nbytes + e_arr.nbytes + l_arr.nbytes + d_arr.nbytes)
+            cached = dict(
+                indexed=True,
+                nbytes=nbytes,
+                starts_t=s_arr,
+                ends_t=e_arr,
+                lengths=l_arr,
+                day_idx=d_arr,
+                day_meta=day_meta,
+                head=head_tuples,
+                total_stretches=total_stretches,
+                matched_seconds=matched_seconds,
+                defined_seconds=defined_seconds,
+                matched_dates=matched_dates,
+            )
+            _put_cache(cached)
+        else:
+            cached = dict(
+                indexed=False,
+                nbytes=0,
+                head=head_tuples,
+                total_stretches=total_stretches,
+                matched_seconds=matched_seconds,
+                defined_seconds=defined_seconds,
+                matched_dates=matched_dates,
+            )
+            _put_cache(cached)
+            return dict(
+                product=product,
+                condition=canonical,
+                pins=minimal_pins,
+                total_stretches=total_stretches,
+                matched_seconds=matched_seconds,
+                defined_seconds=defined_seconds,
+                matched_dates=matched_dates,
+                next=scan_next,
+                prev=scan_prev,
+                stretches=[
+                    _make_stretch(
+                        product=product,
+                        day=d,
+                        symbol=sym,
+                        t0=t0,
+                        t1=t1,
+                        length=ln,
+                        req_cols=req_cols,
+                        canonical=canonical,
+                        minimal_pins=minimal_pins,
+                        origin=origin,
+                    )
+                    for d, sym, t0, t1, ln in head_tuples[:limit]
+                ],
+            )
+
+    if not cached["indexed"]:
+        next_match = (
+            directional_scan()
+            if after is not None and before is None
+            else (
+                find_condition(
+                    root,
+                    product,
+                    where,
+                    pins=pins,
+                    start_day=start_day,
+                    end_day=end_day,
+                    after=after,
+                    limit=1,
+                    origin=origin,
+                    step_only=True,
+                )["next"]
+                if after is not None
+                else None
+            )
         )
-        with _FIND_CACHE_LOCK:
-            _FIND_CACHE[cache_key] = cached
-            _FIND_CACHE.move_to_end(cache_key)
-            while len(_FIND_CACHE) > _FIND_CACHE_MAX:
-                _FIND_CACHE.popitem(last=False)
+        prev_match = (
+            directional_scan()
+            if before is not None and after is None
+            else (
+                find_condition(
+                    root,
+                    product,
+                    where,
+                    pins=pins,
+                    start_day=start_day,
+                    end_day=end_day,
+                    before=before,
+                    limit=1,
+                    origin=origin,
+                    step_only=True,
+                )["prev"]
+                if before is not None
+                else None
+            )
+        )
+        return dict(
+            product=product,
+            condition=canonical,
+            pins=minimal_pins,
+            total_stretches=cached["total_stretches"],
+            matched_seconds=cached["matched_seconds"],
+            defined_seconds=cached["defined_seconds"],
+            matched_dates=cached["matched_dates"],
+            next=next_match,
+            prev=prev_match,
+            stretches=[
+                _make_stretch(
+                    product=product,
+                    day=d,
+                    symbol=sym,
+                    t0=t0,
+                    t1=t1,
+                    length=ln,
+                    req_cols=req_cols,
+                    canonical=canonical,
+                    minimal_pins=minimal_pins,
+                    origin=origin,
+                )
+                for d, sym, t0, t1, ln in cached["head"][:limit]
+            ],
+        )
 
     starts_t = cached["starts_t"]
     ends_t = cached["ends_t"]
@@ -1204,7 +1412,7 @@ def find_condition(
         product=product,
         condition=canonical,
         pins=minimal_pins,
-        total_stretches=len(starts_t),
+        total_stretches=cached["total_stretches"],
         matched_seconds=cached["matched_seconds"],
         defined_seconds=cached["defined_seconds"],
         matched_dates=cached["matched_dates"],
@@ -1298,12 +1506,21 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
     research_dates("development", d, d)
     if not (start < resolved_t <= end):
         raise ValueError("Annotation focus `at` must fall inside (start, end]")
-    point = _read_single_point(dataset, resolved_t, columns, candle, snap="none")
+    # Validate all referenced peer dependencies and evaluate the saved condition before writing.
+    for col in all_cols:
+        if col.startswith("peer_"):
+            parts = col.split("_", 2)
+            if len(parts) == 3:
+                peer = parts[1]
+                if peer not in resolved_pins:
+                    raise ValueError(f"Missing dataset pin for peer product {peer!r}")
+                Dataset(root, peer, resolved_pins)
+    minimal_pins = _subset_pins(resolved_pins, product, all_cols)
+    point = _read_single_point(dataset, resolved_t, columns, candle, clauses, snap="none")
     if point is None:
         raise ValueError(
             f"No completed decision second at {fmt_utc(resolved_t)} in pinned {product} dataset"
         )
-    minimal_pins = _subset_pins(resolved_pins, product, all_cols)
     record = dict(
         id=uuid.uuid4().hex[:12],
         created_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1400,16 +1617,24 @@ def compare_annotations(
         for c in valid_cols:
             if second_summary.is_discrete_feature(c, dataset.spec["features"][c].get("unit")):
                 discrete_names.add(c)
-        pt = _read_single_point(dataset, int(item["at"]), valid_cols, item.get("candle", "1m"))
+        pt = _read_single_point(
+            dataset, int(item["at"]), valid_cols, item.get("candle", "1m"), include_raw=True
+        )
         values = dict(pt["values"]) if pt else {}
+        raw_values = dict(pt["raw_values"]) if pt else {}
+        base_eligible = bool(pt["base_eligible"]) if pt else False
         deltas = {}
         if pt and lookback_seconds > 0:
             earlier = _read_single_point(
-                dataset, int(item["at"]) - lookback_seconds, valid_cols, item.get("candle", "1m")
+                dataset,
+                int(item["at"]) - lookback_seconds,
+                valid_cols,
+                item.get("candle", "1m"),
+                include_raw=True,
             )
             if earlier:
                 for c in valid_cols:
-                    now_v, old_v = values.get(c), earlier["values"].get(c)
+                    now_v, old_v = raw_values.get(c), earlier["raw_values"].get(c)
                     if now_v is not None and old_v is not None:
                         deltas[c] = round(now_v - old_v, 6)
         examples.append(
@@ -1420,9 +1645,11 @@ def compare_annotations(
                 at=item["at"],
                 at_utc=item["at_utc"],
                 symbol=pt["symbol"] if pt else item.get("symbol"),
+                eligible=base_eligible,
                 note=item.get("note", ""),
                 explorer_url=item.get("explorer_url"),
                 values=values,
+                raw_values=raw_values,
                 deltas=deltas,
             )
         )
@@ -1430,13 +1657,14 @@ def compare_annotations(
     summary = second_summary.generalize_examples(
         examples, feature_names, discrete_names=discrete_names
     )
+    public_examples = [{k: v for k, v in ex.items() if k != "raw_values"} for ex in examples]
     report = dict(
         tag=tag,
         product=product,
         lookback_seconds=lookback_seconds,
         columns=feature_names,
         **summary,
-        examples=examples,
+        examples=public_examples,
     )
     report["markdown"] = format_comparison_markdown(report)
     return report

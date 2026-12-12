@@ -121,6 +121,18 @@ def test_parse_and_build_explorer_url_roundtrip():
     assert second_inspect.parse_utc("2021-11-22 14:00:00 UTC") == 1637589600
     assert second_inspect.parse_utc("2021-11-22T14:00:00Z") == 1637589600
 
+    # Explicitly empty columns (`c=`) round-trip as `[]`, distinct from absent (`None`).
+    empty_url = second_inspect.build_explorer_url(
+        product="GC", start=1637589600, end=1637589660, columns=[]
+    )
+    assert "c=" in empty_url
+    assert second_inspect.parse_explorer_url(empty_url)["columns"] == []
+    absent_url = second_inspect.build_explorer_url(
+        product="GC", start=1637589600, end=1637589660, columns=None
+    )
+    assert "c=" not in absent_url
+    assert second_inspect.parse_explorer_url(absent_url)["columns"] is None
+
 
 def test_inspect_window_and_markdown_snapshot(tmp_path):
     root, pins, day1_start, _ = _build_fixture(tmp_path)
@@ -294,6 +306,15 @@ def test_annotations_crud_development_guard_and_generalization(tmp_path, monkeyp
     assert "Pattern Comparison" in comp["markdown"]
     assert "Candidate coverage on tagged examples" in comp["markdown"]
 
+    # Integration check: feeding candidate_condition back into find_condition with the same pins
+    # must cover the tagged positive timestamps and exclude the tagged negative timestamp.
+    found = second_inspect.find_condition(
+        root, "GC", comp["candidate_condition"], pins=pins, limit=50
+    )
+    assert any(st["start"] <= day1_start + 45 <= st["end"] for st in found["stretches"])
+    assert any(st["start"] <= day1_start + 48 <= st["end"] for st in found["stretches"])
+    assert not any(st["start"] <= day2_start + 45 <= st["end"] for st in found["stretches"])
+
     deleted = second_data.route(
         "annotations",
         {"id": [neg["id"]]},
@@ -357,11 +378,68 @@ def test_annotation_clearing_date_evening_open_and_confirmation_guard_before_loa
     pin = fingerprint(seal)
     (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
     (root / "GC" / "current").write_text(pin)
-    pins = {"GC": pin, "ES": "b" * 64}
     ann_path = tmp_path / "annotations.jsonl"
 
-    # 1. Sunday evening open (UTC date 2010-06-06, clearing date 2010-06-07) must be accepted,
-    #    and peer pin referenced only in `where` must be retained in saved `pins` and URL.
+    # 1a. Missing or invalid peer manifest dependency for a condition-only peer must be rejected
+    #     and leave the casebook untouched.
+    for bad_pins in ({"GC": pin}, {"GC": pin, "ES": "b" * 64}):
+        with pytest.raises((ValueError, FileNotFoundError)):
+            second_inspect.save_annotation(
+                dict(
+                    product="GC",
+                    tag="eve_open",
+                    polarity="positive",
+                    start=eve_start,
+                    end=eve_start + n,
+                    at=eve_start + 1,
+                    columns=["rsi_15"],
+                    where="peer_ES_mom_60 > 0",
+                    pins=bad_pins,
+                ),
+                path=ann_path,
+                root=root,
+            )
+    assert not ann_path.exists()
+
+    # 1b. Publish an actual ES peer dataset; Sunday evening open (UTC date 2010-06-06,
+    #     clearing date 2010-06-07) must save, retain both pins, and reopen cleanly.
+    es_folder = root / "ES" / "2010-06-07"
+    es_folder.mkdir(parents=True)
+    es_raw = np.zeros((n, 6), np.int64)
+    es_raw[:, :4] = int(1100 * PX)
+    es_raw[:, 4] = 5
+    es_raw[:, 5] = 0
+    es_path = es_folder / "rows.npz"
+    np.savez(es_path, raw=es_raw, mom_60=np.full(n, 0.5))
+    es_seal = dict(
+        format=FORMAT,
+        product="ES",
+        edition=second_data.calendar_edition(),
+        days={
+            "2010-06-07": dict(
+                day="2010-06-07",
+                id="2010-06-07",
+                rows_sha=digest(es_path),
+                segments=[[eve_start * SECOND, (eve_start + n) * SECOND]],
+                first=1,
+                symbol="ESM0",
+                delivery="2010-06",
+                status="active",
+                reason="retain",
+                previous=None,
+                pending=None,
+                first_other_opens={},
+                tick=int(0.25 * PX),
+                warmed=[],
+            )
+        },
+        features={"mom_60": dict(unit="atr", description="ES 60m mom", readiness="Valid")},
+    )
+    es_pin = fingerprint(es_seal)
+    (root / "ES" / (es_pin + ".json")).write_text(json.dumps(es_seal))
+    (root / "ES" / "current").write_text(es_pin)
+    pins = {"GC": pin, "ES": es_pin}
+
     saved = second_inspect.save_annotation(
         dict(
             product="GC",
@@ -382,6 +460,20 @@ def test_annotation_clearing_date_evening_open_and_confirmation_guard_before_loa
     assert saved["pins"] == pins
     parsed = second_inspect.parse_explorer_url(saved["explorer_url"])
     assert parsed["pins"] == pins
+    reopened = second_data.route(
+        "window",
+        {
+            "product": ["GC"],
+            "start": [str(saved["start"])],
+            "end": [str(saved["end"])],
+            "step": ["5"],
+            "columns": [",".join(saved["columns"])],
+            "where": [saved["where"]],
+            "pins": [json.dumps(saved["pins"])],
+        },
+        root=root,
+    )
+    assert reopened["blocks"][0]["match"][0] == 1.0
 
     # 2. Opening instant `eve_start` (not a completed second) must be rejected.
     with pytest.raises(ValueError, match="No completed decision second"):
@@ -670,6 +762,135 @@ def test_find_condition_directional_early_stop_and_cache(tmp_path, monkeypatch):
     )
     assert cached_next["next"]["start"] == day1_start + 41
     assert loaded_days == []
+
+    # Tight byte budget drops retained arrays while still returning accurate counts and stepping.
+    second_inspect._FIND_CACHE.clear()
+    monkeypatch.setattr(second_inspect, "_FIND_CACHE_BYTES", 0)
+    monkeypatch.setattr(second_inspect, "_FIND_CACHE_MAX_ENTRY_BYTES", 1)
+    unindexed = second_inspect.find_condition(
+        root, "GC", "rsi_low_class_15 = 1", pins=pins, after=day1_start, limit=1
+    )
+    assert unindexed["total_stretches"] == 1
+    assert unindexed["next"]["start"] == day1_start + 41
+    assert second_inspect._FIND_CACHE_BYTES == 0
+    step_unindexed = second_inspect.find_condition(
+        root, "GC", "rsi_low_class_15 = 1", pins=pins, after=day1_start, limit=1, step_only=True
+    )
+    assert step_unindexed["next"]["start"] == day1_start + 41
+
+
+def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_price(tmp_path):
+    """Coverage matches finder eligibility & unrounded precision; cross-delivery omits roll gap."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    d1 = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    d2 = int(datetime(2021, 11, 23, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 20
+    days = {}
+    for day, start_s, price_px, delivery, sym, status in (
+        ("2021-11-22", d1, 1800, "2021-12", "GCZ1", "pre_roll"),
+        ("2021-11-23", d2, 1820, "2022-02", "GCG2", "active"),
+    ):
+        folder = root / "GC" / day
+        folder.mkdir(parents=True)
+        raw = np.zeros((n, 6), np.int64)
+        raw[:, :4] = int(price_px * PX)
+        raw[:, 4] = 3
+        raw[:, 5] = 0
+        # Sub-1e-6 non-zero value that rounds to 0.0 at 6 decimals.
+        tiny = np.full(n, 4e-7, np.float64)
+        path = folder / "rows.npz"
+        np.savez(path, raw=raw, candle_1m=raw, mom_60=tiny)
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(path),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1 if day == "2021-11-22" else n + 1,
+            symbol=sym,
+            delivery=delivery,
+            status=status,
+            reason="roll",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days=days,
+        features={"mom_60": dict(unit="atr", description="60m mom", readiness="Valid")},
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+    pins = {"GC": pin}
+    ann_path = tmp_path / "annotations.jsonl"
+
+    # 1. Cross-delivery snapshot must omit aggregate net/range and report per-delivery movement.
+    report = second_inspect.inspect_window(
+        root, "GC", d1, d2 + n, ["mom_60"], pins=pins, include_events=False
+    )
+    assert report["price"]["cross_delivery"] is True
+    assert report["price"]["net_change"] is None
+    assert report["price"]["net_ticks"] is None
+    assert report["price"]["range_price"] is None
+    assert [
+        (b["delivery"], b["net_change"], b["range_price"]) for b in report["price"]["by_delivery"]
+    ] == [
+        ("2021-12", 0.0, 0.0),
+        ("2022-02", 0.0, 0.0),
+    ]
+    md = second_inspect.format_inspect_markdown(report)
+    assert "Window Price Summary (1s Raw, per delivery)" in md
+
+    # 2. Two positives on excluded pre_roll day must NOT produce a candidate condition.
+    for offset in (5, 10):
+        second_inspect.save_annotation(
+            dict(
+                product="GC",
+                tag="inelig_only",
+                polarity="positive",
+                start=d1,
+                end=d1 + n,
+                at=d1 + offset,
+                columns=["mom_60"],
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+    comp_inelig = second_inspect.compare_annotations(root, "inelig_only", path=ann_path)
+    assert comp_inelig["candidate_condition"] is None
+
+    # 3. Two eligible positives with tiny unrounded value 4e-7 must produce a condition that
+    #    actually matches both timestamps in find_condition (never rounded to `mom_60 = 0`).
+    for offset in (5, 10):
+        second_inspect.save_annotation(
+            dict(
+                product="GC",
+                tag="tiny_vals",
+                polarity="positive",
+                start=d2,
+                end=d2 + n,
+                at=d2 + offset,
+                columns=["mom_60"],
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+    comp_tiny = second_inspect.compare_annotations(root, "tiny_vals", path=ann_path)
+    assert comp_tiny["candidate_condition"] is not None
+    assert comp_tiny["candidate_coverage"]["positive_matched"] == 2
+    found_tiny = second_inspect.find_condition(
+        root, "GC", comp_tiny["candidate_condition"], pins=pins
+    )
+    assert any(st["start"] <= d2 + 5 <= st["end"] for st in found_tiny["stretches"])
+    assert any(st["start"] <= d2 + 10 <= st["end"] for st in found_tiny["stretches"])
 
 
 def test_annotations_http_csrf_gate_and_roundtrip(tmp_path, monkeypatch):

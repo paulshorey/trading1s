@@ -95,10 +95,12 @@ def test_generalize_examples_separates_positives_from_negatives_with_valid_claus
         positive_matched=3,
         positive_defined=3,
         positive_missing=0,
+        positive_ineligible=0,
         positive_total=3,
         negative_matched=0,
         negative_defined=2,
         negative_missing=0,
+        negative_ineligible=0,
         negative_total=2,
     )
 

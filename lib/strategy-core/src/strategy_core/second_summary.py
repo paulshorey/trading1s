@@ -40,84 +40,117 @@ def _clean(value: float | np.floating) -> float | None:
     return val if np.isfinite(val) else None
 
 
+class PriceAccumulator:
+    """Streaming exact 1-second raw OHLCV reducer for a single delivery."""
+
+    def __init__(self, tick: int = 0) -> None:
+        self.scheduled_seconds = 0
+        self.covered_seconds = 0
+        self.printed_seconds = 0
+        self.volume = 0
+        self.open_raw: int | None = None
+        self.open_t: int | None = None
+        self.close_raw: int | None = None
+        self.close_t: int | None = None
+        self.high_raw: int | None = None
+        self.high_t: int | None = None
+        self.low_raw: int | None = None
+        self.low_t: int | None = None
+        self._ticks: set[int] = {int(tick)} if tick > 0 else set()
+
+    def add(self, ends_s: np.ndarray, raw: np.ndarray, tick: int = 0) -> None:
+        ends = np.asarray(ends_s, np.int64)
+        bars = np.asarray(raw, np.int64)
+        n = len(ends)
+        if n == 0:
+            return
+        if tick > 0:
+            self._ticks.add(int(tick))
+        self.scheduled_seconds += n
+        covered = bars[:, 5] == 0
+        self.covered_seconds += int(covered.sum())
+        self.volume += int(bars[covered, 4].sum())
+        idx = np.flatnonzero(covered & (bars[:, 4] > 0))
+        if len(idx) == 0:
+            return
+        self.printed_seconds += len(idx)
+        first_i, last_i = int(idx[0]), int(idx[-1])
+        if self.open_raw is None:
+            self.open_raw = int(bars[first_i, 0])
+            self.open_t = int(ends[first_i])
+        self.close_raw = int(bars[last_i, 3])
+        self.close_t = int(ends[last_i])
+        hi_pos = int(idx[int(np.argmax(bars[idx, 1]))])
+        hi_val = int(bars[hi_pos, 1])
+        if self.high_raw is None or hi_val > self.high_raw:
+            self.high_raw = hi_val
+            self.high_t = int(ends[hi_pos])
+        lo_pos = int(idx[int(np.argmin(bars[idx, 2]))])
+        lo_val = int(bars[lo_pos, 2])
+        if self.low_raw is None or lo_val < self.low_raw:
+            self.low_raw = lo_val
+            self.low_t = int(ends[lo_pos])
+
+    def finalize(self) -> dict:
+        tick = next(iter(self._ticks)) if len(self._ticks) == 1 else 0
+        tick_size = (tick / PX) if tick > 0 else None
+        if self.scheduled_seconds == 0 or self.open_raw is None:
+            return dict(
+                scheduled_seconds=self.scheduled_seconds,
+                covered_seconds=self.covered_seconds,
+                printed_seconds=0,
+                activity_share=0.0 if self.scheduled_seconds else None,
+                volume=self.volume,
+                tick_size=tick_size,
+                open=None,
+                high=None,
+                low=None,
+                close=None,
+                open_t=None,
+                high_t=None,
+                low_t=None,
+                close_t=None,
+                net_change=None,
+                net_ticks=None,
+                range_price=None,
+                range_ticks=None,
+            )
+        assert (
+            self.high_raw is not None
+            and self.low_raw is not None
+            and self.close_raw is not None
+            and self.open_t is not None
+            and self.high_t is not None
+            and self.low_t is not None
+            and self.close_t is not None
+        )
+        return dict(
+            scheduled_seconds=self.scheduled_seconds,
+            covered_seconds=self.covered_seconds,
+            printed_seconds=self.printed_seconds,
+            activity_share=round(self.printed_seconds / self.scheduled_seconds, 6),
+            volume=self.volume,
+            tick_size=tick_size,
+            open=self.open_raw / PX,
+            high=self.high_raw / PX,
+            low=self.low_raw / PX,
+            close=self.close_raw / PX,
+            open_t=self.open_t,
+            high_t=self.high_t,
+            low_t=self.low_t,
+            close_t=self.close_t,
+            net_change=(self.close_raw - self.open_raw) / PX,
+            net_ticks=round((self.close_raw - self.open_raw) / tick, 4) if tick > 0 else None,
+            range_price=(self.high_raw - self.low_raw) / PX,
+            range_ticks=round((self.high_raw - self.low_raw) / tick, 4) if tick > 0 else None,
+        )
+
+
 def summarize_price(ends_s: np.ndarray, raw: np.ndarray, tick: int) -> dict:
     """Summarize raw 1-second OHLCV bars over a window without losing intra-bucket extremes."""
-    ends = np.asarray(ends_s, np.int64)
-    bars = np.asarray(raw, np.int64)
-    scheduled = len(ends)
-    if scheduled == 0:
-        return dict(
-            scheduled_seconds=0,
-            covered_seconds=0,
-            printed_seconds=0,
-            activity_share=None,
-            volume=0,
-            tick_size=tick / PX,
-            open=None,
-            high=None,
-            low=None,
-            close=None,
-            open_t=None,
-            high_t=None,
-            low_t=None,
-            close_t=None,
-            net_change=None,
-            net_ticks=None,
-            range_price=None,
-            range_ticks=None,
-        )
-    covered = bars[:, 5] == 0
-    printed = covered & (bars[:, 4] > 0)
-    idx = np.flatnonzero(printed)
-    volume = int(bars[covered, 4].sum())
-    if len(idx) == 0:
-        return dict(
-            scheduled_seconds=scheduled,
-            covered_seconds=int(covered.sum()),
-            printed_seconds=0,
-            activity_share=0.0,
-            volume=volume,
-            tick_size=tick / PX,
-            open=None,
-            high=None,
-            low=None,
-            close=None,
-            open_t=None,
-            high_t=None,
-            low_t=None,
-            close_t=None,
-            net_change=None,
-            net_ticks=None,
-            range_price=None,
-            range_ticks=None,
-        )
-    first_i, last_i = int(idx[0]), int(idx[-1])
-    high_pos = int(idx[int(np.argmax(bars[idx, 1]))])
-    low_pos = int(idx[int(np.argmin(bars[idx, 2]))])
-    o_raw = int(bars[first_i, 0])
-    h_raw = int(bars[high_pos, 1])
-    l_raw = int(bars[low_pos, 2])
-    c_raw = int(bars[last_i, 3])
-    return dict(
-        scheduled_seconds=scheduled,
-        covered_seconds=int(covered.sum()),
-        printed_seconds=len(idx),
-        activity_share=round(len(idx) / scheduled, 6),
-        volume=volume,
-        tick_size=tick / PX,
-        open=o_raw / PX,
-        high=h_raw / PX,
-        low=l_raw / PX,
-        close=c_raw / PX,
-        open_t=int(ends[first_i]),
-        high_t=int(ends[high_pos]),
-        low_t=int(ends[low_pos]),
-        close_t=int(ends[last_i]),
-        net_change=(c_raw - o_raw) / PX,
-        net_ticks=round((c_raw - o_raw) / tick, 4) if tick > 0 else None,
-        range_price=(h_raw - l_raw) / PX,
-        range_ticks=round((h_raw - l_raw) / tick, 4) if tick > 0 else None,
-    )
+    acc = PriceAccumulator(tick)
+    acc.add(ends_s, raw, tick)
+    return acc.finalize()
 
 
 def _turning_points(
@@ -299,7 +332,11 @@ def _best_threshold_clause(name: str, pos: np.ndarray, neg: np.ndarray, separati
             best_score = score
             best_cut = float(cut)
     op = ">=" if higher else "<="
-    return f"{name} {op} {conditions.number(round(best_cut, 4))}"
+    rounded = round(best_cut, 4)
+    r_tpr = float((pos >= rounded).mean() if higher else (pos <= rounded).mean())
+    r_tnr = float((neg < rounded).mean() if higher else (neg > rounded).mean())
+    chosen = rounded if 0.5 * (r_tpr + r_tnr) >= best_score - 1e-12 else best_cut
+    return f"{name} {op} {conditions.number(chosen)}"
 
 
 def _floor4(value: float) -> float:
@@ -310,36 +347,51 @@ def _ceil4(value: float) -> float:
     return math.ceil(value * 10_000.0) / 10_000.0
 
 
+def _example_values(example: dict) -> dict:
+    return example["raw_values"] if "raw_values" in example else example.get("values", {})
+
+
+def _example_eligible(example: dict) -> bool:
+    return bool(example.get("eligible", True))
+
+
 def _evaluate_clause_on_examples(expr: str, target: list[dict], negatives: list[dict]) -> dict:
-    """Measure exact matches and missing counts of a condition expression on tagged examples."""
+    """Measure exact matches on unrounded values with the finder's eligibility mask."""
     clauses = conditions.parse(expr)
     names = conditions.names(clauses)
 
-    def eval_group(group: list[dict]) -> tuple[int, int, int]:
+    def eval_group(group: list[dict]) -> tuple[int, int, int, int]:
         if not group:
-            return 0, 0, 0
+            return 0, 0, 0, 0
+        elig = np.asarray([_example_eligible(ex) for ex in group], dtype=bool)
         cols = {}
         for col in names:
             vals = []
             for ex in group:
-                raw = ex.get("values", {}).get(col)
+                raw = _example_values(ex).get(col)
                 vals.append(float(raw) if raw is not None and np.isfinite(raw) else np.nan)
             cols[col] = np.asarray(vals, np.float64)
         match, defined = conditions.evaluate(clauses, cols.__getitem__)
-        matched = int(match.sum())
-        def_count = int(defined.sum())
-        return matched, def_count, len(group) - def_count
+        elig_match = elig & match
+        elig_defined = elig & defined
+        ineligible = int((~elig).sum())
+        matched = int(elig_match.sum())
+        def_count = int(elig_defined.sum())
+        missing = int((elig & ~defined).sum())
+        return matched, def_count, missing, ineligible
 
-    pos_m, pos_d, pos_miss = eval_group(target)
-    neg_m, neg_d, neg_miss = eval_group(negatives)
+    pos_m, pos_d, pos_miss, pos_inelig = eval_group(target)
+    neg_m, neg_d, neg_miss, neg_inelig = eval_group(negatives)
     return dict(
         positive_matched=pos_m,
         positive_defined=pos_d,
         positive_missing=pos_miss,
+        positive_ineligible=pos_inelig,
         positive_total=len(target),
         negative_matched=neg_m,
         negative_defined=neg_d,
         negative_missing=neg_miss,
+        negative_ineligible=neg_inelig,
         negative_total=len(negatives),
     )
 
@@ -364,18 +416,20 @@ def generalize_examples(
     notes = [e for e in examples if e.get("polarity") not in ("positive", "negative")]
     # When no explicit positive polarity is tagged, summarize note examples together.
     target = positives if positives else notes
+    elig_target = [e for e in target if _example_eligible(e)]
+    elig_negatives = [e for e in negatives if _example_eligible(e)]
     features_out = []
     suggested_clauses: list[tuple[float, str]] = []
     for name in feature_names:
         pos_vals = [
-            float(e["values"][name])
-            for e in target
-            if e.get("values", {}).get(name) is not None and np.isfinite(e["values"][name])
+            float(_example_values(e)[name])
+            for e in elig_target
+            if _example_values(e).get(name) is not None and np.isfinite(_example_values(e)[name])
         ]
         neg_vals = [
-            float(e["values"][name])
-            for e in negatives
-            if e.get("values", {}).get(name) is not None and np.isfinite(e["values"][name])
+            float(_example_values(e)[name])
+            for e in elig_negatives
+            if _example_values(e).get(name) is not None and np.isfinite(_example_values(e)[name])
         ]
         if not pos_vals and not neg_vals:
             continue
@@ -431,11 +485,13 @@ def generalize_examples(
                     if cov["positive_matched"] > 0:
                         suggested_clauses.append((share, clause))
             else:
-                lo = _floor4(float(pos_arr.min()))
-                hi = _ceil4(float(pos_arr.max()))
-                if lo == hi:
-                    clause = f"{name} = {conditions.number(lo)}"
+                raw_lo, raw_hi = float(pos_arr.min()), float(pos_arr.max())
+                if raw_lo == raw_hi:
+                    clause = f"{name} = {conditions.number(raw_lo)}"
+                    lo, hi = raw_lo, raw_hi
                 else:
+                    lo = _floor4(raw_lo)
+                    hi = _ceil4(raw_hi)
                     clause = f"{name} >= {conditions.number(lo)}; {name} <= {conditions.number(hi)}"
                 cov = _evaluate_clause_on_examples(clause, target, negatives)
                 entry["suggested_clause"] = clause

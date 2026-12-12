@@ -57,10 +57,16 @@ try {
 
   const readout = page.locator(".decision-readout");
   await readout.getByRole("button", { name: /Pinned/ }).waitFor();
+  await readout.getByText("38.0000").waitFor();
   const readoutText = await readout.textContent();
-  if (!readoutText?.includes("14:00:41")) {
+  if (!readoutText?.includes("14:00:41") || !readoutText?.includes("38.0000")) {
     failures.push(
-      `pinned readout did not show exact second 14:00:41: ${readoutText}`,
+      `pinned readout did not show exact second 14:00:41 value 38.0000: ${readoutText}`,
+    );
+  }
+  if (readoutText?.includes("52.0000")) {
+    failures.push(
+      `pinned readout showed 60s bucket-end value 52.0000: ${readoutText}`,
     );
   }
 
@@ -71,7 +77,7 @@ try {
     await page.mouse.move(box.x + box.width * 0.25, box.y + box.height * 0.4);
     await page.waitForTimeout(150);
     const afterHover = await readout.textContent();
-    if (!afterHover?.includes("14:00:41")) {
+    if (!afterHover?.includes("14:00:41") || !afterHover?.includes("38.0000")) {
       failures.push(`hover overwrote pinned readout: ${afterHover}`);
     }
   }
@@ -103,38 +109,46 @@ try {
     failures.push("reopening a case without a condition left Find where open");
   }
 
-  // 4. Test comparison staleness: compare -> delete only negative -> failed retry -> successful retry (Finding 7).
+  // 4. Test comparison staleness & in-flight cancellation:
+  //    compare -> start delayed compare -> delete only negative while compare is in flight ->
+  //    verify Compare & Tag recover (not stuck disabled) -> failed retry -> successful retry.
   const drawerAfterReopen = page.getByRole("region", {
     name: "Pattern Casebook",
   });
   await drawerAfterReopen.waitFor();
-  await drawerAfterReopen
-    .getByRole("button", { name: /Compare #rsi_hl/ })
-    .click();
+  const compareBtn = drawerAfterReopen.getByRole("button", {
+    name: /Compare #rsi_hl/,
+  });
+  const tagBtn = drawerAfterReopen.getByRole("button", {
+    name: /Tag pinned second|Tag view end/,
+  });
   const applyBtn = drawerAfterReopen.getByRole("button", {
     name: "Test candidate in Find where",
   });
+
+  await compareBtn.click();
   await applyBtn.waitFor();
   await drawerAfterReopen.getByText(/#rsi_hl: 2 pos \/ 1 neg/).waitFor();
 
-  // Delete the only negative example: old comparison & apply button must disappear immediately.
-  const delBtn = drawerAfterReopen.getByRole("button", {
-    name: `Delete annotation ${negId}`,
+  // Hold the next comparison in flight while deleting the negative example.
+  let mode = "delay";
+  let releaseDelayed;
+  let sawDelayed;
+  const delayedSeen = new Promise((resolve) => {
+    sawDelayed = resolve;
   });
-  await delBtn.click();
-  await page.getByRole("button", { name: /Tags \(2\)/ }).waitFor();
-  if ((await applyBtn.count()) !== 0) {
-    failures.push(
-      "stale apply button remained after deleting negative example",
-    );
-  }
-
-  // Intercept the next comparison retry with a 500 error: apply action must stay hidden.
-  expectCompareError = true;
-  let failOnce = true;
   await page.route("**/api/seconds/annotations/compare*", async (route) => {
-    if (failOnce) {
-      failOnce = false;
+    if (mode === "delay") {
+      mode = "fail";
+      sawDelayed();
+      await new Promise((resolve) => {
+        releaseDelayed = resolve;
+      });
+      await route.continue().catch(() => {});
+      return;
+    }
+    if (mode === "fail") {
+      mode = "pass";
       await route.fulfill({
         status: 500,
         contentType: "application/json",
@@ -144,19 +158,39 @@ try {
     }
     await route.continue();
   });
-  await drawerAfterReopen
-    .getByRole("button", { name: /Compare #rsi_hl/ })
-    .click();
+
+  await compareBtn.click();
+  await delayedSeen;
+
+  // Delete while comparison is in flight: must invalidate comparison AND re-enable buttons after delete.
+  const delBtn = drawerAfterReopen.getByRole("button", {
+    name: `Delete annotation ${negId}`,
+  });
+  await delBtn.click();
+  releaseDelayed?.();
+  await page.getByRole("button", { name: /Tags \(2\)/ }).waitFor();
+  if ((await applyBtn.count()) !== 0) {
+    failures.push(
+      "stale apply button remained after deleting negative example",
+    );
+  }
+  if ((await compareBtn.isDisabled()) || (await tagBtn.isDisabled())) {
+    failures.push(
+      "Compare or Tag stayed disabled after deleting during an in-flight comparison",
+    );
+  }
+
+  // Next retry fails with 500: apply action must stay hidden and buttons recover.
+  expectCompareError = true;
+  await compareBtn.click();
   await drawerAfterReopen.getByText(/Simulated compare failure/).waitFor();
   if ((await applyBtn.count()) !== 0) {
     failures.push("apply button appeared or stayed visible after failed retry");
   }
   expectCompareError = false;
 
-  // Retry again (succeeds): refreshed comparison shows 2 pos / 0 neg and actionable apply button.
-  await drawerAfterReopen
-    .getByRole("button", { name: /Compare #rsi_hl/ })
-    .click();
+  // Final retry succeeds: refreshed comparison shows 2 pos / 0 neg and actionable apply button.
+  await compareBtn.click();
   await drawerAfterReopen.getByText(/#rsi_hl: 2 pos \/ 0 neg/).waitFor();
   await drawerAfterReopen.getByText(/Matches 2\/2 positive/).waitFor();
   await applyBtn.waitFor();

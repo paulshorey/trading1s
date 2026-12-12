@@ -482,7 +482,9 @@ def main() -> None:
             columns = (
                 [c.strip() for c in args.columns.split(",") if c.strip()]
                 if args.columns is not None
-                else parsed.get("columns") or ["rsi_15", "mom_60"]
+                else (
+                    parsed["columns"] if parsed.get("columns") is not None else ["rsi_15", "mom_60"]
+                )
             )
             report = second_inspect.inspect_window(
                 args.store,
