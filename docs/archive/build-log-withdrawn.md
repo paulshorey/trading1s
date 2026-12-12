@@ -4,7 +4,7 @@ Historical. This is the record of the trained reversal-probability design that P
 on November 23, 2026: the label stages, the detector benchmark, the reversal models, the
 context-input and displacement experiments, and the replay of the candidates. Swings are
 now computed by rule only, and no model predicts a reversal. The sections below are moved
-intact from [the build log](../project/build-log.md); links in them to current documents
+intact from [the build log](../project/archive/build-log.md); links in them to current documents
 may point to headings that have since changed. Their specification is
 [pivot-label-spec.md](pivot-label-spec.md) and the replay record is [replay.md](replay.md).
 

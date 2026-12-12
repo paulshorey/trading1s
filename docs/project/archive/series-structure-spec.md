@@ -1,6 +1,6 @@
 # Swings and structure of RSI and of CVD: spec
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 The current definition. Step 5

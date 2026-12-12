@@ -10,6 +10,27 @@ import {
   type Polarity,
 } from "@/seconds/data";
 
+export type CopyHandle = {
+  seq: number;
+  controller: AbortController;
+  isCurrent: () => boolean;
+};
+
+export type CopyCoordinator = {
+  begin: () => CopyHandle;
+  claim: () => number;
+  cancel: () => void;
+  isCurrent: (seq: number) => boolean;
+};
+
+function canonicalPins(pins: Pins): Record<string, string> {
+  return Object.fromEntries(
+    Object.keys(pins)
+      .sort()
+      .map((k) => [k, pins[k]]),
+  );
+}
+
 async function copyText(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text);
@@ -30,6 +51,7 @@ export function SnapshotDrawer({
   where,
   pins,
   initialSnapshot,
+  copyCoordinator,
   onClose,
 }: {
   product: string;
@@ -42,6 +64,7 @@ export function SnapshotDrawer({
   where: string;
   pins: Pins;
   initialSnapshot?: InspectResponse;
+  copyCoordinator: CopyCoordinator;
   onClose: () => void;
 }) {
   const [note, setNote] = useState("");
@@ -55,22 +78,32 @@ export function SnapshotDrawer({
       : "",
   );
   const [busy, setBusy] = useState(false);
-  const reqSeqRef = useRef(0);
-  const abortRef = useRef<AbortController | null>(null);
+  const ownSeqRef = useRef(0);
+  const activeCopyRef = useRef<CopyHandle | null>(null);
+  const coordinatorRef = useRef(copyCoordinator);
+  coordinatorRef.current = copyCoordinator;
 
   useEffect(() => {
     return () => {
-      reqSeqRef.current += 1;
-      abortRef.current?.abort();
-      abortRef.current = null;
+      ownSeqRef.current += 1;
+      const active = activeCopyRef.current;
+      if (active) {
+        active.controller.abort();
+        activeCopyRef.current = null;
+        if (coordinatorRef.current.isCurrent(active.seq)) {
+          coordinatorRef.current.cancel();
+        }
+      }
     };
   }, []);
 
   useEffect(() => {
     if (initialSnapshot) {
-      reqSeqRef.current += 1;
-      abortRef.current?.abort();
-      abortRef.current = null;
+      ownSeqRef.current += 1;
+      if (activeCopyRef.current) {
+        activeCopyRef.current.controller.abort();
+        activeCopyRef.current = null;
+      }
       setBusy(false);
       setSnapshot(initialSnapshot);
       setStatus("Clipboard unavailable; copy from the preview below.");
@@ -78,10 +111,9 @@ export function SnapshotDrawer({
   }, [initialSnapshot]);
 
   async function loadSnapshot(copyAfter: boolean) {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    const seq = ++reqSeqRef.current;
+    const ownSeq = ++ownSeqRef.current;
+    const handle = copyCoordinator.begin();
+    activeCopyRef.current = handle;
     setBusy(true);
     setStatus("");
     try {
@@ -99,13 +131,13 @@ export function SnapshotDrawer({
         includeSeries,
       });
       const data = await api<InspectResponse>("seconds/inspect?" + q, {
-        signal: controller.signal,
+        signal: handle.controller.signal,
       });
-      if (seq !== reqSeqRef.current || controller.signal.aborted) return;
+      if (ownSeq !== ownSeqRef.current || !handle.isCurrent()) return;
       setSnapshot(data);
       if (copyAfter) {
         const ok = await copyText(data.markdown);
-        if (seq !== reqSeqRef.current || controller.signal.aborted) return;
+        if (ownSeq !== ownSeqRef.current || !handle.isCurrent()) return;
         setStatus(
           ok
             ? "Copied Markdown snapshot to clipboard."
@@ -113,11 +145,11 @@ export function SnapshotDrawer({
         );
       }
     } catch (err) {
-      if (controller.signal.aborted || seq !== reqSeqRef.current) return;
+      if (ownSeq !== ownSeqRef.current || !handle.isCurrent()) return;
       setStatus(String(err));
     } finally {
-      if (abortRef.current === controller) abortRef.current = null;
-      if (seq === reqSeqRef.current) setBusy(false);
+      if (activeCopyRef.current === handle) activeCopyRef.current = null;
+      if (ownSeq === ownSeqRef.current) setBusy(false);
     }
   }
 
@@ -163,9 +195,14 @@ export function SnapshotDrawer({
           <button
             type="button"
             onClick={async () => {
-              const seq = reqSeqRef.current;
+              const ownSeq = ++ownSeqRef.current;
+              const copySeq = copyCoordinator.claim();
               const ok = await copyText(snapshot.meta.inspect_command);
-              if (seq !== reqSeqRef.current) return;
+              if (
+                ownSeq !== ownSeqRef.current ||
+                !copyCoordinator.isCurrent(copySeq)
+              )
+                return;
               setStatus(
                 ok ? "Copied CLI command." : snapshot.meta.inspect_command,
               );
@@ -215,6 +252,8 @@ export function CasebookDrawer({
   onAnnotationWrite,
   getPendingSaveId,
   clearPendingSaveId,
+  clearPendingSaveById,
+  copyCoordinator,
   onJump,
   onApplyWhere,
   onClose,
@@ -240,6 +279,8 @@ export function CasebookDrawer({
   onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
   getPendingSaveId: (draftKey: string) => string;
   clearPendingSaveId: (draftKey: string) => void;
+  clearPendingSaveById: (annotationId: string) => void;
+  copyCoordinator: CopyCoordinator;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
   onClose: () => void;
@@ -341,6 +382,7 @@ export function CasebookDrawer({
       return;
     }
     const cleanNote = note.trim();
+    const sortedPins = canonicalPins(pins);
     const draft = {
       product,
       tag: cleanTag,
@@ -353,7 +395,7 @@ export function CasebookDrawer({
       step,
       columns: selected,
       where: where || null,
-      pins,
+      pins: sortedPins,
     };
     const draftKey = JSON.stringify(draft);
     const id = getPendingSaveId(draftKey);
@@ -368,7 +410,11 @@ export function CasebookDrawer({
       setFilterTag(cleanTag);
       setStatus(`Saved ${polarity} example under #${cleanTag}.`);
     } catch (err) {
-      if (op === activeOpRef.current) setStatus(String(err));
+      const msg = String(err);
+      if (/already exists with different content/i.test(msg)) {
+        clearPendingSaveId(draftKey);
+      }
+      if (op === activeOpRef.current) setStatus(msg);
     } finally {
       finishOperation(op);
     }
@@ -384,6 +430,7 @@ export function CasebookDrawer({
           "DELETE",
         ),
       );
+      clearPendingSaveById(id);
     } catch (err) {
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {
@@ -394,7 +441,8 @@ export function CasebookDrawer({
   async function compare(targetTag: string) {
     if (busy) return;
     const op = beginOperation("compare");
-    const controller = new AbortController();
+    const copyHandle = copyCoordinator.begin();
+    const controller = copyHandle.controller;
     compareAbortRef.current = controller;
     const reqKey = JSON.stringify({
       product,
@@ -416,7 +464,7 @@ export function CasebookDrawer({
       );
       if (
         op !== activeOpRef.current ||
-        controller.signal.aborted ||
+        !copyHandle.isCurrent() ||
         reqKey !== comparisonKeyRef.current
       )
         return;
@@ -424,7 +472,7 @@ export function CasebookDrawer({
       const ok = await copyText(data.markdown);
       if (
         op !== activeOpRef.current ||
-        controller.signal.aborted ||
+        !copyHandle.isCurrent() ||
         reqKey !== comparisonKeyRef.current
       )
         return;
@@ -434,7 +482,7 @@ export function CasebookDrawer({
           : `Generalized #${targetTag}; copy from the preview below.`,
       );
     } catch (err) {
-      if (controller.signal.aborted || op !== activeOpRef.current) return;
+      if (!copyHandle.isCurrent() || op !== activeOpRef.current) return;
       setComparison(undefined);
       setStatus(String(err));
     } finally {

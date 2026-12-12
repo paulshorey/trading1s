@@ -1,6 +1,6 @@
 # Pivot and market-structure contract
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 This contract defines the swings and structure that the code stores for price, RSI, and
@@ -10,7 +10,7 @@ are computed by rule only: no model predicts a reversal. The
 (the trade path), thresholds and their inputs, segments, price domain, ages, and storage.
 This contract governs structure semantics: classes, trend, provisional relations, breaches,
 and their field names. Where both cover a point, they agree; an _epoch_ here is a design-note
-_segment_. The [research](../archive/research/2026-11-03-reviewed-findings.md) behind the
+_segment_. The [research](../../archive/research/2026-11-03-reviewed-findings.md) behind the
 design is kept for reference.
 
 ## One chronological swing history per contract, stream, and scale

@@ -226,7 +226,7 @@ About 19,000 dated rows are stored. Of the scheduled ones, 89% have a documented
 - **Unscheduled halts.** Only halts seen as group-wide silence of 30 minutes or more are recorded. Limit-up and limit-down locks and short halts are not. The 2019 and 2025 outages are marked at the first product's last bar, so a few minutes of other products' trading follow the recorded halt.
 - **FOMC.** The press conferences after the unscheduled actions of March 3 and March 15, 2020 are not recorded: the Fed's pages give no start time.
 - **Columbus and Veterans Day 2018–2021.** No Globex schedule was archived. The bars show regular hours.
-- **Consumers.** Native source shards, new feature-day clocks, and the GC calendar policy use the [calendar engine](calendar-engine.md). The original GC benchmark and the archived tick engine retain their historical inputs.
+- **Consumers.** Native source shards, new feature-day clocks, and the GC calendar policy use the [calendar engine](archive/calendar-engine.md). The original GC benchmark and the archived tick engine retain their historical inputs.
 
 ## Rebuilding
 

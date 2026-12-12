@@ -28,20 +28,34 @@ function App({ inventory }: { inventory: boolean }) {
   const [annWriteBusy, setAnnWriteBusy] = useState(false);
   const [annWriteError, setAnnWriteError] = useState<string | null>(null);
   const annWriteLockRef = useRef(false);
-  const pendingSaveRef = useRef<{ key: string; id: string } | null>(null);
+  const pendingSaveIdsRef = useRef<Map<string, string>>(new Map());
 
   function getPendingSaveId(draftKey: string): string {
-    if (pendingSaveRef.current?.key === draftKey) {
-      return pendingSaveRef.current.id;
+    const map = pendingSaveIdsRef.current;
+    const existing = map.get(draftKey);
+    if (existing) {
+      map.delete(draftKey);
+      map.set(draftKey, existing);
+      return existing;
     }
     const id = newAnnotationId();
-    pendingSaveRef.current = { key: draftKey, id };
+    map.set(draftKey, id);
+    while (map.size > 32) {
+      const oldest = map.keys().next().value;
+      if (oldest === undefined) break;
+      map.delete(oldest);
+    }
     return id;
   }
 
   function clearPendingSaveId(draftKey: string) {
-    if (pendingSaveRef.current?.key === draftKey) {
-      pendingSaveRef.current = null;
+    pendingSaveIdsRef.current.delete(draftKey);
+  }
+
+  function clearPendingSaveById(annotationId: string) {
+    const map = pendingSaveIdsRef.current;
+    for (const [key, id] of map.entries()) {
+      if (id === annotationId) map.delete(key);
     }
   }
 
@@ -171,6 +185,7 @@ function App({ inventory }: { inventory: boolean }) {
         onAnnotationWrite={runAnnotationWrite}
         getPendingSaveId={getPendingSaveId}
         clearPendingSaveId={clearPendingSaveId}
+        clearPendingSaveById={clearPendingSaveById}
       />
     );
   }

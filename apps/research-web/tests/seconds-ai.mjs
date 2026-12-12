@@ -355,9 +355,9 @@ try {
     );
   }
 
-  // 4b. Delayed Next cancelled by Escape AND by live chart gesture (wheel/pan):
+  // 4b. Delayed Next cancelled by Escape, by wheel-zoom, AND by Shift-drag start:
   //     late Next response must NOT restore pin, and a fresh Next afterward works cleanly.
-  let delayNextCount = 2;
+  let delayNextCount = 3;
   let releaseNext;
   let sawDelayedNext;
   let nextSeen = new Promise((resolve) => {
@@ -406,9 +406,55 @@ try {
     );
   }
 
+  // Also test cancelling a delayed Next at Shift-drag start.
+  nextSeen = new Promise((resolve) => {
+    sawDelayedNext = resolve;
+  });
+  await page.getByRole("button", { name: /Next/ }).click();
+  await nextSeen;
+  if (plotBox) {
+    await page.keyboard.down("Shift");
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.4,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.6,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    releaseNext?.();
+    await page.waitForTimeout(150);
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+  } else {
+    releaseNext?.();
+  }
+  if ((await readout.getByRole("button", { name: /Pinned/ }).count()) !== 0) {
+    failures.push(
+      "delayed Next response restored Pinned state after Shift-drag start",
+    );
+  }
+
   await page.getByLabel("Jump to UTC timestamp").fill("2021-11-22 14:00:01");
   await page.getByLabel("Jump to UTC timestamp").press("Enter");
   await page.getByText(/Pinned 2021-11-22 14:00:01 UTC/).waitFor();
+  // Stale flash clears when the user pans/wheels the chart view.
+  if (plotBox) {
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.5,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    await page.mouse.wheel(0, -120);
+    await page.waitForTimeout(80);
+    if (
+      (await page.getByText(/Pinned 2021-11-22 14:00:01 UTC/).count()) !== 0
+    ) {
+      failures.push(
+        "stale UTC jump flash did not clear after chart view gesture",
+      );
+    }
+  }
   await page.getByRole("button", { name: /Next/ }).click();
   await readout.getByText(/14:00:43/).waitFor();
 
@@ -628,7 +674,7 @@ try {
       configurable: true,
     });
   });
-  let delayInspectRemaining = 3;
+  let delayInspectRemaining = 4;
   let releaseInspect;
   let sawInspect;
   let inspectSeen = new Promise((resolve) => {
@@ -703,6 +749,42 @@ try {
   if ((await page.evaluate(() => window.__clipWrites.length)) !== 0) {
     failures.push("SnapshotDrawer wrote clipboard after unmount");
   }
+
+  // (c2) Open Snapshot -> start delayed Build & Copy Markdown -> click toolbar Copy for AI:
+  //      toolbar Copy for AI must cancel drawer build, leave drawer button re-enabled, and
+  //      only write clipboard once.
+  await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = false;
+  });
+  await page.getByRole("button", { name: "Snapshot", exact: true }).click();
+  await snapDrawer.waitFor();
+  inspectSeen = new Promise((resolve) => {
+    sawInspect = resolve;
+  });
+  await snapDrawer
+    .getByRole("button", { name: "Build & Copy Markdown" })
+    .click();
+  await inspectSeen;
+  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
+  await page.getByText("Copied AI snapshot!").waitFor();
+  releaseInspect?.();
+  await page.waitForTimeout(150);
+  if ((await page.evaluate(() => window.__clipWrites.length)) !== 1) {
+    failures.push(
+      `unified copy cancellation expected 1 clipboard write, saw ${await page.evaluate(() => window.__clipWrites.length)}`,
+    );
+  }
+  if (
+    await snapDrawer
+      .getByRole("button", { name: "Build & Copy Markdown" })
+      .isDisabled()
+  ) {
+    failures.push(
+      "SnapshotDrawer button stayed disabled after toolbar Copy for AI cancelled it",
+    );
+  }
+  await snapDrawer.getByRole("button", { name: "Close" }).click();
 
   // (d) Open Tags -> start delayed Compare -> toggle chart input -> release:
   //     must NOT write clipboard, must hide preview, and must re-enable Compare.

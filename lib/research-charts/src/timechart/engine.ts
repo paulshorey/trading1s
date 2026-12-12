@@ -451,10 +451,25 @@ export class TimeChartEngine {
     rect: Rect,
     labels: boolean,
   ) {
-    let edge = -Infinity;
-    for (const line of items) {
+    const visible: {
+      line: VLine;
+      x: number;
+      order: number;
+      priority: number;
+    }[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const line = items[i];
       const x = Math.round(this.xt(line.t)) + 0.5;
       if (x < -1 || x > rect.width + 1) continue;
+      visible.push({ line, x, order: i, priority: line.priority ?? 0 });
+    }
+    if (!visible.length) return;
+
+    // Stroke lower-priority lines first so higher-priority lines (e.g. Pinned) paint on top.
+    const byPaint = [...visible].sort(
+      (a, b) => a.priority - b.priority || a.order - b.order,
+    );
+    for (const { line, x } of byPaint) {
       ctx.strokeStyle = line.color;
       ctx.lineWidth = 1;
       ctx.setLineDash(line.dash ?? []);
@@ -463,11 +478,33 @@ export class TimeChartEngine {
       ctx.lineTo(x, rect.top + rect.height);
       ctx.stroke();
       ctx.setLineDash([]);
-      if (!labels || !line.label) continue;
-      const width = ctx.measureText(line.label).width + 8;
-      if (x < edge) continue;
-      edge = x + width + 4;
-      const y = rect.top + rect.height - 10;
+    }
+
+    if (!labels) return;
+
+    // Reserve label space highest-priority first, preserving input order within each priority.
+    const byLabel = [...visible].sort(
+      (a, b) => b.priority - a.priority || a.order - b.order,
+    );
+    const placed: {
+      line: VLine;
+      x: number;
+      width: number;
+      priority: number;
+      order: number;
+    }[] = [];
+    const intervals: [number, number][] = [];
+    for (const item of byLabel) {
+      if (!item.line.label) continue;
+      const width = ctx.measureText(item.line.label).width + 8;
+      const right = item.x + width + 4;
+      if (intervals.some(([a, b]) => item.x < b && right > a)) continue;
+      intervals.push([item.x, right]);
+      placed.push({ ...item, width });
+    }
+    placed.sort((a, b) => a.priority - b.priority || a.order - b.order);
+    const y = rect.top + rect.height - 10;
+    for (const { line, x, width } of placed) {
       ctx.fillStyle = this.theme.surface;
       ctx.globalAlpha = 0.86;
       ctx.fillRect(x + 1, y - 7, width, 14);
@@ -476,7 +513,7 @@ export class TimeChartEngine {
       ctx.fillRect(x + 1, y - 7, 2, 14);
       ctx.fillStyle = this.theme.muted;
       ctx.textAlign = "left";
-      ctx.fillText(line.label, x + 6, y);
+      ctx.fillText(line.label!, x + 6, y);
     }
   }
 
@@ -804,7 +841,8 @@ export class TimeChartEngine {
       ctx.fillRect(x0, 0, Math.max(1, x1 - x0), bottom);
     }
     for (const laid of this.laid) {
-      const items = laid.pane.legend?.(cursor?.index ?? null, cursor?.t ?? null) ?? [];
+      const items =
+        laid.pane.legend?.(cursor?.index ?? null, cursor?.t ?? null) ?? [];
       const { rect } = laid;
       ctx.save();
       ctx.beginPath();
@@ -1100,7 +1138,10 @@ export class TimeChartEngine {
         this.userView({ u0: drag.view.u0 + shift, u1: drag.view.u1 + shift });
       }
     } else if (drag.kind === "select") {
-      if (Math.abs(p.x - drag.x) > 3) drag.moved = true;
+      if (!drag.moved && Math.abs(p.x - drag.x) > 3) {
+        drag.moved = true;
+        this.options.onNavigate?.();
+      }
     } else {
       const flexible = (i: number) => this.laid[i].pane.height === undefined;
       const upper = drag.index;

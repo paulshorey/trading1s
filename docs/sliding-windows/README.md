@@ -130,7 +130,7 @@ Code must say which "previous value" it means:
 pivot in one contract/stream/scale history. Strategy higher lows/lower highs come
 from directional change on the trade path, published per second and per minute row,
 with rolling ATR as context;
-see the [pivot contract](../project/pivot-structure-design.md). They do not cycle
+see the [pivot contract](../project/archive/pivot-structure-design.md). They do not cycle
 through 60 phase-specific histories.
 
 ## What this gains
@@ -191,5 +191,5 @@ candles and the research comparison were follow-up work at the time.
   closures, backtesting, ML, and validation.
 - [Background and sources](sources.md): where the idea came from, what the archived
   implementation did, and supporting research.
-- [Engine](../project/engine.md) and [research UI](../../apps/research-web/README.md): how
+- [Engine](../project/archive/engine.md) and [research UI](../../apps/research-web/README.md): how
   these outputs drive backtests and how to inspect them.

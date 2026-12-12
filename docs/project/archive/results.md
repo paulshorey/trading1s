@@ -1,6 +1,6 @@
 # What the experiments found
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 The one place that records what each experiment asked, what was fixed beforehand, and what
@@ -29,7 +29,7 @@ August 2026, development dates only).
 | Does entering at a swing candidate earn? | No: it loses about one spread; entering against the slow trend is worse | 87 | replays |
 | Was the first skill measure sound? | No: it rewarded any forecast that fades the session's move | 86 | 1 to 3 |
 
-See also: [roadmap](roadmap.md) for the plan and what each result means for it, and
+See also: [roadmap](../roadmap.md) for the plan and what each result means for it, and
 [build-log](build-log.md) for how things were built.
 
 ## Do the clock and session inputs add skill?
@@ -468,7 +468,7 @@ daily limit; the spec said one position at a time across the products.
 ## Does entering at a swing candidate earn? (November 2026, before the model)
 
 Before the decision model existed, everything tested was a rule that enters at a swing candidate, and none beat staying
-flat ([build log](build-log.md), [record of the replays](../archive/replay.md)):
+flat ([build log](build-log.md), [record of the replays](../../archive/replay.md)):
 
 - **Entering at a fast or a middle swing candidate loses about one spread**, at a
   one-minute bracket and at an hourly one, with a market order or with a limit resting at

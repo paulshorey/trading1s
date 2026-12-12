@@ -2,7 +2,7 @@
 
 > Archived minute-panel rule registry and study recipes. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
 
-This guide covers step 5 of the [dashboard plan](dashboard-plan.md#5-rule-registry-and-combinations). The registry and the `combine` study are built and tested on synthetic panels. **The study has not been run on the research panels.** Paul asked on December 4, 2026 for it to be documented and left ready, so no combination has a result yet.
+This guide covers step 5 of the [dashboard plan](archive/dashboard-plan.md#5-rule-registry-and-combinations). The registry and the `combine` study are built and tested on synthetic panels. **The study has not been run on the research panels.** Paul asked on December 4, 2026 for it to be documented and left ready, so no combination has a result yet.
 
 ## The registry
 

@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 import numpy as np
 import pandas as pd
 import pytest
-from backtest_runner import bar_archive, bar_cli
+from backtest_runner import api_server, bar_archive, bar_cli
 from backtest_runner.databento_common import DAY_NS, to_ns
 
 
@@ -163,7 +163,7 @@ def test_audit_day_requires_exactly_one_full_day_job(monkeypatch, capsys, matche
 
 
 def test_bar_api_closes_legacy_run_routes(monkeypatch):
-    monkeypatch.setattr(bar_cli, "jobs", lambda: [{"product": "GC"}])
+    monkeypatch.setattr(api_server, "jobs", lambda: [{"product": "GC"}])
     with ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler) as server:
         thread = Thread(target=server.serve_forever)
         thread.start()
