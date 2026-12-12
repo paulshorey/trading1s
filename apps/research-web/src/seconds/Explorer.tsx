@@ -292,8 +292,11 @@ export function Explorer({
   initialHash,
   initialDrawer = null,
   onOpenUrl,
-  annVersion = 0,
-  annWriteBusy = false,
+  annVersion,
+  annWriteBusy,
+  annWriteError,
+  onClearWriteError,
+  onReloadAnnotations,
   onAnnotationWrite,
 }: {
   timeline: Timeline;
@@ -302,13 +305,16 @@ export function Explorer({
   navigation: ReactNode;
   initialHash?: URLSearchParams;
   initialDrawer?: "snapshot" | "casebook" | null;
-  onOpenUrl?: (
+  onOpenUrl: (
     explorerUrl: string,
     keepDrawer?: "snapshot" | "casebook" | null,
   ) => void;
-  annVersion?: number;
-  annWriteBusy?: boolean;
-  onAnnotationWrite?: <T>(fn: () => Promise<T>) => Promise<T>;
+  annVersion: number;
+  annWriteBusy: boolean;
+  annWriteError: string | null;
+  onClearWriteError: () => void;
+  onReloadAnnotations: () => void;
+  onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -349,20 +355,31 @@ export function Explorer({
   );
   const [utcJump, setUtcJump] = useState("");
   const [flash, setFlash] = useState("");
-  const [localAnnVersion, setLocalAnnVersion] = useState(0);
-  const effectiveAnnVersion = annVersion + localAnnVersion;
   const stepSeqRef = useRef(0);
   const stepAbortRef = useRef<AbortController | null>(null);
+  const copySeqRef = useRef(0);
+  const copyAbortRef = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  function cancelStep() {
     stepSeqRef.current += 1;
     stepAbortRef.current?.abort();
     stepAbortRef.current = null;
+  }
+
+  function cancelCopy() {
+    copySeqRef.current += 1;
+    copyAbortRef.current?.abort();
+    copyAbortRef.current = null;
+  }
+
+  useEffect(() => {
+    cancelStep();
   }, [where, product]);
 
   useEffect(() => {
     return () => {
-      stepAbortRef.current?.abort();
+      cancelStep();
+      cancelCopy();
     };
   }, []);
 
@@ -382,7 +399,10 @@ export function Explorer({
     columns: [...selected].sort().join(","),
     pins: JSON.stringify(timeline.pins),
   });
-  if (where) params.set("where", where);
+  if (where) {
+    params.set("where", where);
+    if (findNonce > 0) params.set("r", String(findNonce));
+  }
   const result = useData<{ blocks: Block[]; condition?: string }>(
     "seconds/window?" + params,
   );
@@ -407,7 +427,7 @@ export function Explorer({
 
   const annResult = useData<{ annotations: Annotation[] }>(
     "seconds/annotations?" +
-      new URLSearchParams({ product, v: String(effectiveAnnVersion) }),
+      new URLSearchParams({ product, v: String(annVersion) }),
   );
   const annotations = useMemo(
     () => annResult?.data?.annotations ?? [],
@@ -460,6 +480,8 @@ export function Explorer({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        cancelStep();
+        cancelCopy();
         setPinned(null);
         setDrawer(null);
       }
@@ -489,9 +511,12 @@ export function Explorer({
       columns: [...selected].sort().join(","),
       pins: JSON.stringify(timeline.pins),
     });
-    if (where) q.set("where", where);
+    if (where) {
+      q.set("where", where);
+      if (findNonce > 0) q.set("r", String(findNonce));
+    }
     return "seconds/point?" + q;
-  }, [pinned, product, candle, selected, timeline.pins, where]);
+  }, [pinned, product, candle, selected, timeline.pins, where, findNonce]);
   const pinnedResult = useData<{ point: ExactPoint | null }>(pinnedQuery);
   const exactPinned = pinnedResult?.data?.point;
 
@@ -519,6 +544,7 @@ export function Explorer({
     );
 
   function move(day: string) {
+    cancelStep();
     const session = sessions.find((s) => s.day === day);
     if (session) chart.current?.setView(sessionOpenView(axis, session), true);
   }
@@ -535,11 +561,15 @@ export function Explorer({
   }
 
   async function submitUtcJump() {
+    cancelStep();
     const parsed = parseUtcInput(utcJump);
     if (parsed === null) {
       setFlash("Use UTC format like 2021-11-24 15:00:00");
       return;
     }
+    const reqId = ++stepSeqRef.current;
+    const controller = new AbortController();
+    stepAbortRef.current = controller;
     setFlash("Resolving timestamp…");
     try {
       const q = new URLSearchParams({
@@ -552,7 +582,9 @@ export function Explorer({
       });
       const data = await api<{ point: ExactPoint | null }>(
         "seconds/point?" + q,
+        { signal: controller.signal },
       );
+      if (reqId !== stepSeqRef.current || controller.signal.aborted) return;
       if (!data.point) {
         setFlash("No completed decision second found for that timestamp.");
         return;
@@ -564,11 +596,16 @@ export function Explorer({
           : `Pinned ${data.point.t_utc}`,
       );
     } catch (err) {
+      if (controller.signal.aborted || reqId !== stepSeqRef.current) return;
       setFlash(String(err));
     }
   }
 
   async function quickCopyForAi() {
+    cancelCopy();
+    const seq = copySeqRef.current;
+    const controller = new AbortController();
+    copyAbortRef.current = controller;
     setFlash("Building snapshot…");
     try {
       const q = buildInspectQuery({
@@ -582,15 +619,21 @@ export function Explorer({
         where,
         pins: timeline.pins,
       });
-      const data = await api<InspectResponse>("seconds/inspect?" + q);
+      const data = await api<InspectResponse>("seconds/inspect?" + q, {
+        signal: controller.signal,
+      });
+      if (seq !== copySeqRef.current || controller.signal.aborted) return;
       try {
         await navigator.clipboard.writeText(data.markdown);
+        if (seq !== copySeqRef.current || controller.signal.aborted) return;
         setFlash("Copied AI snapshot!");
       } catch {
+        if (seq !== copySeqRef.current || controller.signal.aborted) return;
         setDrawer({ kind: "snapshot", initial: data });
         setFlash("Opened snapshot drawer to copy.");
       }
     } catch (err) {
+      if (controller.signal.aborted || seq !== copySeqRef.current) return;
       setFlash(String(err));
     }
   }
@@ -629,21 +672,9 @@ export function Explorer({
   }
 
   function jumpToAnnotation(ann: Annotation) {
-    if (onOpenUrl) {
-      onOpenUrl(ann.explorer_url, "casebook");
-      return;
-    }
-    const validCols = ann.columns.filter((c) => c in timeline.features);
-    setSelected(validCols);
-    if (ann.candle) setCandle(ann.candle);
-    setManual(ann.step ?? 0);
-    setWhere(ann.where ?? "");
-    setWhereDraft(ann.where ?? "");
-    setShowWhere(Boolean(ann.where));
-    const nextView = { u0: axis.toU(ann.start), u1: axis.toU(ann.end) };
-    chart.current?.setView(nextView, true);
-    setView(nextView);
-    setPinned(ann.at);
+    cancelStep();
+    cancelCopy();
+    onOpenUrl(ann.explorer_url, "casebook");
   }
 
   const inputOptions = (
@@ -667,7 +698,10 @@ export function Explorer({
             <button
               type="button"
               className="readout-chip"
-              onClick={() => setPinned(null)}
+              onClick={() => {
+                cancelStep();
+                setPinned(null);
+              }}
             >
               Pinned ×
             </button>
@@ -859,24 +893,26 @@ export function Explorer({
           <button
             type="button"
             aria-pressed={drawer?.kind === "snapshot"}
-            onClick={() =>
+            onClick={() => {
+              cancelCopy();
               setDrawer((d) =>
                 d?.kind === "snapshot" ? null : { kind: "snapshot" },
-              )
-            }
+              );
+            }}
           >
             Snapshot
           </button>
           <button
             type="button"
             aria-pressed={drawer?.kind === "casebook"}
-            onClick={() =>
+            onClick={() => {
+              cancelCopy();
               setDrawer((d) =>
                 d?.kind === "casebook" ? null : { kind: "casebook" },
-              )
-            }
+              );
+            }}
           >
-            Tags ({annotations.length})
+            Tags ({annResult?.error ? "!" : annotations.length})
           </button>
           {flash && (
             <span className="control-flash" role="status">
@@ -966,12 +1002,18 @@ export function Explorer({
           where={where}
           pins={timeline.pins}
           annotations={annotations}
-          annVersion={effectiveAnnVersion}
+          annotationsError={annResult?.error}
+          annotationsLoading={!annResult}
+          annVersion={annVersion}
           writeBusy={annWriteBusy}
+          writeError={annWriteError}
+          onClearWriteError={onClearWriteError}
+          onReloadAnnotations={onReloadAnnotations}
           onAnnotationWrite={onAnnotationWrite}
-          onReload={() => setLocalAnnVersion((v) => v + 1)}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {
+            cancelStep();
+            cancelCopy();
             setWhereDraft(cond);
             setWhere(cond);
             setFindNonce((n) => n + 1);
@@ -996,6 +1038,7 @@ export function Explorer({
             if (c?.index === null || c?.index === undefined) return;
             const clicked = lookup[c.index];
             if (!clicked) return;
+            cancelStep();
             const ts = clicked.b.t[clicked.i];
             setPinned((prev) => (prev === ts ? null : ts));
           }}

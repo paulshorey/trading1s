@@ -179,10 +179,14 @@ export function CasebookDrawer({
   where,
   pins,
   annotations,
+  annotationsError,
+  annotationsLoading,
   annVersion,
-  writeBusy: externalWriteBusy = false,
+  writeBusy: externalWriteBusy,
+  writeError,
+  onClearWriteError,
+  onReloadAnnotations,
   onAnnotationWrite,
-  onReload,
   onJump,
   onApplyWhere,
   onClose,
@@ -198,10 +202,14 @@ export function CasebookDrawer({
   where: string;
   pins: Pins;
   annotations: Annotation[];
+  annotationsError?: string;
+  annotationsLoading: boolean;
   annVersion: number;
-  writeBusy?: boolean;
-  onAnnotationWrite?: <T>(fn: () => Promise<T>) => Promise<T>;
-  onReload: () => void;
+  writeBusy: boolean;
+  writeError: string | null;
+  onClearWriteError: () => void;
+  onReloadAnnotations: () => void;
+  onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
   onClose: () => void;
@@ -247,6 +255,16 @@ export function CasebookDrawer({
     ? annotations.filter((a) => a.tag === filterTag)
     : annotations;
 
+  function cancelCompare() {
+    compareAbortRef.current?.abort();
+    compareAbortRef.current = null;
+    if (pendingOp === "compare") {
+      activeOpRef.current += 1;
+      setPendingOp(null);
+    }
+    setComparison(undefined);
+  }
+
   function beginOperation(kind: "save" | "delete" | "compare"): number {
     compareAbortRef.current?.abort();
     compareAbortRef.current = null;
@@ -254,6 +272,7 @@ export function CasebookDrawer({
     setComparison(undefined);
     setPendingOp(kind);
     setStatus("");
+    onClearWriteError();
     return op;
   }
 
@@ -261,15 +280,6 @@ export function CasebookDrawer({
     if (op === activeOpRef.current) {
       setPendingOp(null);
     }
-  }
-
-  async function performWrite<T>(fn: () => Promise<T>): Promise<T> {
-    if (onAnnotationWrite) {
-      return onAnnotationWrite(fn);
-    }
-    const res = await fn();
-    onReload();
-    return res;
   }
 
   async function save() {
@@ -286,7 +296,7 @@ export function CasebookDrawer({
     }
     const op = beginOperation("save");
     try {
-      await performWrite(() =>
+      await onAnnotationWrite(() =>
         writeApi<Annotation>("seconds/annotations", "POST", {
           product,
           tag: cleanTag,
@@ -317,7 +327,7 @@ export function CasebookDrawer({
     if (writeBusy) return;
     const op = beginOperation("delete");
     try {
-      await performWrite(() =>
+      await onAnnotationWrite(() =>
         writeApi(
           "seconds/annotations?" + new URLSearchParams({ id }),
           "DELETE",
@@ -417,9 +427,9 @@ export function CasebookDrawer({
         value={note}
         onChange={(e) => setNote(e.target.value)}
       />
-      {status && (
-        <p className="ai-status" role="status">
-          {status}
+      {(status || writeError) && (
+        <p className="ai-status" role={writeError ? "alert" : "status"}>
+          {status || writeError}
         </p>
       )}
       {existingTags.length > 0 && (
@@ -428,7 +438,10 @@ export function CasebookDrawer({
             Filter{" "}
             <select
               value={filterTag}
-              onChange={(e) => setFilterTag(e.target.value)}
+              onChange={(e) => {
+                cancelCompare();
+                setFilterTag(e.target.value);
+              }}
             >
               <option value="">All tags</option>
               {existingTags.map((t) => (
@@ -502,7 +515,16 @@ export function CasebookDrawer({
         </div>
       )}
       <div className="ai-ann-list">
-        {visible.length === 0 ? (
+        {annotationsError ? (
+          <div className="ai-actions" role="alert">
+            <span className="ai-status">{annotationsError}</span>
+            <button type="button" onClick={onReloadAnnotations}>
+              Retry
+            </button>
+          </div>
+        ) : annotationsLoading ? (
+          <p className="input-empty">Loading annotations…</p>
+        ) : visible.length === 0 ? (
           <p className="input-empty">No saved annotations for {product} yet.</p>
         ) : (
           visible.map((ann) => (

@@ -509,13 +509,20 @@ def generalize_examples(
             item["name"],
         )
     )
-    suggested_clauses.sort(key=lambda pair: (-pair[0], pair[1]))
+    # Prefer viable seeds with evaluable negatives over positive-only clauses so a
+    # negative-blind feature cannot wipe out observed negative evidence on seed selection.
+    ranked_clauses: list[tuple[int, float, str]] = []
+    for score, expr in suggested_clauses:
+        cov = _evaluate_clause_on_examples(expr, target, negatives)
+        has_eval_neg = 1 if cov["negative_defined"] > 0 else 0
+        ranked_clauses.append((has_eval_neg, score, expr))
+    ranked_clauses.sort(key=lambda item: (-item[0], -item[1], item[2]))
     # Build a combined candidate greedily while verifying coverage against the motivating examples.
     picked: list[str] = []
     clause_count = 0
     best_cov: dict | None = None
     min_pos = max(1, math.ceil(0.5 * len(target))) if target else 1
-    for _, expr in suggested_clauses:
+    for _, _, expr in ranked_clauses:
         parts = [p.strip() for p in expr.split(";") if p.strip()]
         if clause_count + len(parts) > conditions.MAX_CLAUSES:
             continue

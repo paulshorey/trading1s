@@ -277,8 +277,7 @@ def _stream_window(
     day_required = list(dict.fromkeys([*cols, *clause_cols])) if exact_features else clause_cols
 
     sessions: list[dict] = []
-    ends_by_group: dict[str, list[np.ndarray]] = {}
-    cols_by_group: dict[str, dict[str, list[np.ndarray]]] = {}
+    exact_slices: list[tuple[str | None, np.ndarray, dict[str, np.ndarray]]] = []
     last_decision_t: int | None = None
 
     # Exact 1s raw price streaming accumulators (per delivery so rolls never look like price moves).
@@ -352,11 +351,7 @@ def _stream_window(
                         )
 
         if exact_features:
-            group_key = delivery or ""
-            ends_by_group.setdefault(group_key, []).append(ends_s)
-            g_cols = cols_by_group.setdefault(group_key, {k: [] for k in cols})
-            for k in cols:
-                g_cols[k].append(record.values[k][idx])
+            exact_slices.append((delivery, ends_s, {k: record.values[k][idx] for k in cols}))
 
     def _with_utc(summary: dict) -> dict:
         out = dict(summary)
@@ -420,34 +415,48 @@ def _stream_window(
     if len(delivery_order) > 1:
         ends_out = np.empty(0, np.int64)
         values_out = {k: np.empty(0, np.float64) for k in cols}
-        ends_by_deliv_out = {
-            d: (np.concatenate(ends_by_group[d]) if d in ends_by_group else np.empty(0, np.int64))
-            for d in delivery_order
-        }
-        values_by_deliv_out = {
-            d: {
+        ends_by_deliv_out = {}
+        values_by_deliv_out = {}
+        for d in delivery_order:
+            d_slices = [(e, v) for deliv, e, v in exact_slices if deliv == d]
+            ends_by_deliv_out[d] = (
+                np.concatenate([e for e, _ in d_slices]) if d_slices else np.empty(0, np.int64)
+            )
+            values_by_deliv_out[d] = {
                 k: (
-                    np.concatenate(cols_by_group[d][k])
-                    if d in cols_by_group
+                    np.concatenate([v[k] for _, v in d_slices])
+                    if d_slices
                     else np.empty(0, np.float64)
                 )
                 for k in cols
             }
-            for d in delivery_order
+        unassigned_slices = [(e, v) for deliv, e, v in exact_slices if not deliv]
+        unassigned_values = {
+            k: (
+                np.concatenate([v[k] for _, v in unassigned_slices])
+                if unassigned_slices
+                else np.empty(0, np.float64)
+            )
+            for k in cols
         }
     else:
-        all_ends = [arr for parts in ends_by_group.values() for arr in parts]
-        ends_out = np.concatenate(all_ends) if all_ends else np.empty(0, np.int64)
+        # Preserve strict chronological order across active and abstain sessions.
+        ends_out = (
+            np.concatenate([e for _, e, _ in exact_slices])
+            if exact_slices
+            else np.empty(0, np.int64)
+        )
         values_out = {
             k: (
-                np.concatenate([arr for g in cols_by_group.values() for arr in g[k]])
-                if cols_by_group
+                np.concatenate([v[k] for _, _, v in exact_slices])
+                if exact_slices
                 else np.empty(0, np.float64)
             )
             for k in cols
         }
         ends_by_deliv_out = {}
         values_by_deliv_out = {}
+        unassigned_values = {}
 
     return dict(
         exact_features=exact_features,
@@ -462,6 +471,7 @@ def _stream_window(
         values=values_out,
         ends_by_delivery=ends_by_deliv_out,
         values_by_delivery=values_by_deliv_out,
+        unassigned_values=unassigned_values,
     )
 
 
@@ -512,9 +522,9 @@ def _read_single_point(
             "candle_" + candle
         ][pos]
         if bar[5] == 0:
-            candle_ohlc = [round(float(x / PX), 8) for x in bar[:4]]
+            candle_ohlc = [round(float(x / PX), 9) for x in bar[:4]]
     elif printed:
-        candle_ohlc = [round(float(x / PX), 8) for x in raw[:4]]
+        candle_ohlc = [round(float(x / PX), 9) for x in raw[:4]]
     vals = {}
     raw_vals = {}
     unavailable = {}
@@ -550,10 +560,10 @@ def _read_single_point(
         base_eligible=bool(record.eligible[pos]),
         raw_ohlcv=(
             dict(
-                open=round(float(raw[0] / PX), 8),
-                high=round(float(raw[1] / PX), 8),
-                low=round(float(raw[2] / PX), 8),
-                close=round(float(raw[3] / PX), 8),
+                open=round(float(raw[0] / PX), 9),
+                high=round(float(raw[1] / PX), 9),
+                low=round(float(raw[2] / PX), 9),
+                close=round(float(raw[3] / PX), 9),
                 volume=int(raw[4]),
             )
             if printed
@@ -653,6 +663,7 @@ def inspect_window(
         ends_arr: np.ndarray,
         vals_arr: np.ndarray,
         per_delivery: list[tuple[str, str | None, np.ndarray, np.ndarray]] | None,
+        unassigned_arr: np.ndarray | None = None,
     ) -> dict:
         spec = dataset.spec["features"][col]
         discrete = second_summary.is_discrete_feature(col, spec.get("unit"))
@@ -675,10 +686,17 @@ def inspect_window(
                 )
                 for deliv, sym, d_ends, d_vals in per_delivery
             ]
-            total_count = sum(d["count"] for d in by_deliv)
-            total_valid = sum(d["valid"] for d in by_deliv)
-            total_missing = sum(d["missing"] for d in by_deliv)
-            return dict(
+            un_count = len(unassigned_arr) if unassigned_arr is not None else 0
+            un_valid = (
+                int(np.isfinite(unassigned_arr).sum())
+                if unassigned_arr is not None and un_count
+                else 0
+            )
+            un_missing = un_count - un_valid
+            total_count = sum(d["count"] for d in by_deliv) + un_count
+            total_valid = sum(d["valid"] for d in by_deliv) + un_valid
+            total_missing = sum(d["missing"] for d in by_deliv) + un_missing
+            out = dict(
                 cross_delivery=True,
                 count=total_count,
                 valid=total_valid,
@@ -688,6 +706,10 @@ def inspect_window(
                 by_delivery=by_deliv,
                 **extra_meta,
             )
+            if un_count:
+                out["unassigned_count"] = un_count
+                out["unassigned_missing"] = un_missing
+            return out
         summary = _format_feature_summary(
             second_summary.summarize_series(ends_arr, vals_arr, discrete=discrete)
         )
@@ -721,6 +743,7 @@ def inspect_window(
                 ends_arr=ends,
                 vals_arr=streamed["values"][col],
                 per_delivery=per_deliv,
+                unassigned_arr=streamed["unassigned_values"].get(col) if cross_delivery else None,
             )
     else:
         summary_resolution = max(used_step, _choose_step(end - start, 4000))
@@ -733,11 +756,14 @@ def inspect_window(
         blocks = bucketed["blocks"]
         all_t = np.asarray([t for b in blocks for t in b["t"]], np.int64)
         blocks_by_delivery: dict[str, list[dict]] = {}
+        unassigned_blocks: list[dict] = []
         if cross_delivery:
             for b in blocks:
                 deliv = dataset.spec["days"].get(b["day"], {}).get("delivery")
                 if deliv:
                     blocks_by_delivery.setdefault(deliv, []).append(b)
+                else:
+                    unassigned_blocks.append(b)
         feature_summaries = {}
         for col in cols:
             vals = np.asarray(
@@ -766,6 +792,18 @@ def inspect_window(
                 if cross_delivery
                 else None
             )
+            unassigned_arr = (
+                np.asarray(
+                    [
+                        np.nan if v is None else float(v)
+                        for b in unassigned_blocks
+                        for v in b["columns"][col]
+                    ],
+                    np.float64,
+                )
+                if cross_delivery and unassigned_blocks
+                else None
+            )
             feature_summaries[col] = _summarize_feature(
                 col,
                 sampled=True,
@@ -773,6 +811,7 @@ def inspect_window(
                 ends_arr=all_t,
                 vals_arr=vals,
                 per_delivery=per_deliv,
+                unassigned_arr=unassigned_arr,
             )
 
     focus_t = at if at is not None else streamed["last_decision_t"]
@@ -876,12 +915,21 @@ def inspect_window(
     )
 
 
+def _price_digits(tick_size: float | None) -> int:
+    """Choose decimal places sufficient to represent the product's tick grid (e.g. 6J 0.0000005)."""
+    if tick_size is None or tick_size <= 0 or not np.isfinite(tick_size):
+        return 6
+    text = f"{tick_size:.9f}".rstrip("0")
+    frac = text.split(".", 1)[1] if "." in text else ""
+    return max(6, len(frac))
+
+
 def _fmt_num(val: float | int | None, digits: int = 4) -> str:
     if val is None:
         return "—"
     if isinstance(val, int):
         return str(val)
-    if abs(val - round(val)) < 1e-9 and abs(val) < 1e12:
+    if abs(val - round(val)) < 1e-12 and abs(val) < 1e12:
         return str(round(val))
     return f"{val:.{digits}f}".rstrip("0").rstrip(".")
 
@@ -889,6 +937,13 @@ def _fmt_num(val: float | int | None, digits: int = 4) -> str:
 def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
     """Format an inspection report as compact, paste-ready Markdown for AI collaboration."""
     m = report["meta"]
+    price = report.get("price") or {}
+    px_digits = _price_digits(price.get("tick_size"))
+    if price.get("by_delivery"):
+        px_digits = max(
+            px_digits,
+            *(_price_digits(dp.get("tick_size")) for dp in price["by_delivery"]),
+        )
     lines = [
         f"## Trading1s Snapshot · {m['product']}",
         (
@@ -915,15 +970,16 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             o, h, lo, c = point["candle_ohlc"]
             lines.append(
                 f"- **Candle ({m['candle']}) OHLC:** "
-                f"O `{_fmt_num(o, 6)}` · H `{_fmt_num(h, 6)}` · "
-                f"L `{_fmt_num(lo, 6)}` · C `{_fmt_num(c, 6)}`"
+                f"O `{_fmt_num(o, px_digits)}` · H `{_fmt_num(h, px_digits)}` · "
+                f"L `{_fmt_num(lo, px_digits)}` · C `{_fmt_num(c, px_digits)}`"
             )
         if point.get("raw_ohlcv"):
             r = point["raw_ohlcv"]
             lines.append(
                 f"- **1s Raw OHLCV:** "
-                f"O `{_fmt_num(r['open'], 6)}` · H `{_fmt_num(r['high'], 6)}` · "
-                f"L `{_fmt_num(r['low'], 6)}` · C `{_fmt_num(r['close'], 6)}` · V `{r['volume']}`"
+                f"O `{_fmt_num(r['open'], px_digits)}` · H `{_fmt_num(r['high'], px_digits)}` · "
+                f"L `{_fmt_num(r['low'], px_digits)}` · C `{_fmt_num(r['close'], px_digits)}` · "
+                f"V `{r['volume']}`"
             )
         if point.get("where_match") is not None:
             lines.append(f"- **Condition match at focus second:** `{point['where_match']}`")
@@ -946,7 +1002,6 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             f"- **Focus second:** No completed decision second at `{fmt_utc(m['requested_at'])}`."
         )
 
-    price = report.get("price") or {}
     if price.get("cross_delivery") and price.get("by_delivery"):
         lines.append("")
         lines.append("### Window Price Summary (1s Raw, per delivery)")
@@ -957,6 +1012,7 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
         for dp in price["by_delivery"]:
             if dp.get("open") is None:
                 continue
+            d_digits = _price_digits(dp.get("tick_size"))
             net_ticks = (
                 f" ({_fmt_num(dp.get('net_ticks'), 2)} ticks)"
                 if dp.get("net_ticks") is not None
@@ -970,10 +1026,10 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             label = dp.get("symbol") or dp.get("delivery")
             lines.append(
                 f"- **`{label}` ({dp['delivery']}):** "
-                f"O `{_fmt_num(dp['open'], 6)}` → C `{_fmt_num(dp['close'], 6)}` "
-                f"(net `{_fmt_num(dp.get('net_change'), 6)}`{net_ticks}), "
-                f"H `{_fmt_num(dp['high'], 6)}` / L `{_fmt_num(dp['low'], 6)}` "
-                f"(range `{_fmt_num(dp.get('range_price'), 6)}`{rng_ticks})"
+                f"O `{_fmt_num(dp['open'], d_digits)}` → C `{_fmt_num(dp['close'], d_digits)}` "
+                f"(net `{_fmt_num(dp.get('net_change'), d_digits)}`{net_ticks}), "
+                f"H `{_fmt_num(dp['high'], d_digits)}` / L `{_fmt_num(dp['low'], d_digits)}` "
+                f"(range `{_fmt_num(dp.get('range_price'), d_digits)}`{rng_ticks})"
             )
         if price.get("activity_share") is not None:
             pct = price["activity_share"] * 100
@@ -995,14 +1051,14 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             else ""
         )
         lines.append(
-            f"- **Open:** `{_fmt_num(price['open'], 6)}` @ `{price.get('open_utc')}` · "
-            f"**Close:** `{_fmt_num(price['close'], 6)}` @ `{price.get('close_utc')}` · "
-            f"**Net:** `{_fmt_num(price.get('net_change'), 6)}`{net_ticks}"
+            f"- **Open:** `{_fmt_num(price['open'], px_digits)}` @ `{price.get('open_utc')}` · "
+            f"**Close:** `{_fmt_num(price['close'], px_digits)}` @ `{price.get('close_utc')}` · "
+            f"**Net:** `{_fmt_num(price.get('net_change'), px_digits)}`{net_ticks}"
         )
         lines.append(
-            f"- **High:** `{_fmt_num(price['high'], 6)}` @ `{price.get('high_utc')}` · "
-            f"**Low:** `{_fmt_num(price['low'], 6)}` @ `{price.get('low_utc')}` · "
-            f"**Range:** `{_fmt_num(price.get('range_price'), 6)}`{rng_ticks}"
+            f"- **High:** `{_fmt_num(price['high'], px_digits)}` @ `{price.get('high_utc')}` · "
+            f"**Low:** `{_fmt_num(price['low'], px_digits)}` @ `{price.get('low_utc')}` · "
+            f"**Range:** `{_fmt_num(price.get('range_price'), px_digits)}`{rng_ticks}"
         )
         if price.get("activity_share") is not None:
             pct = price["activity_share"] * 100
@@ -1132,7 +1188,7 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
         for row in series:
             close_v = row["ohlc"][3] if row["ohlc"] else None
             cells = " | ".join(_fmt_num(row["values"][c]) for c in cols)
-            lines.append(f"| `{row['t_utc'][5:19]}` | `{_fmt_num(close_v, 6)}` | {cells} |")
+            lines.append(f"| `{row['t_utc'][5:19]}` | `{_fmt_num(close_v, px_digits)}` | {cells} |")
 
     return "\n".join(lines) + "\n"
 

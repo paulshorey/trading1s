@@ -181,3 +181,20 @@ def test_generalize_examples_preserves_evaluable_negatives_when_adding_clauses()
     assert cov["positive_matched"] == 2
     assert cov["negative_defined"] == 2
     assert cov["negative_matched"] == 1
+
+    # Reversed-ranking case: mom_60 = 1.0 scores 1.0 on positives alone while price_low_class_15
+    # scores 0.5 with 2 evaluable negatives. Seed selection must prefer the evaluable-negative seed.
+    reversed_examples = [
+        dict(id="p1", polarity="positive", values=dict(price_low_class_15=1.0, mom_60=1.0)),
+        dict(id="p2", polarity="positive", values=dict(price_low_class_15=1.0, mom_60=1.0)),
+        dict(id="n1", polarity="negative", values=dict(price_low_class_15=0.0, mom_60=None)),
+        dict(id="n2", polarity="negative", values=dict(price_low_class_15=1.0, mom_60=None)),
+    ]
+    rev_result = second_summary.generalize_examples(
+        reversed_examples,
+        ["price_low_class_15", "mom_60"],
+        discrete_names={"price_low_class_15"},
+    )
+    assert rev_result["candidate_condition"] == "price_low_class_15 = 1"
+    assert rev_result["candidate_coverage"]["negative_defined"] == 2
+    assert rev_result["candidate_coverage"]["negative_matched"] == 1

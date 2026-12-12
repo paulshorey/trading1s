@@ -210,9 +210,10 @@ try {
   }
   await applyBtn.waitFor();
 
-  // Fail the first Find request with 500, then retry Apply with the identical condition and
-  // verify Find on revision A covers BOTH tagged positive timestamps.
+  // Fail BOTH the first Find request AND the first condition-bearing window request with 500,
+  // then retry Apply with the identical condition and verify BOTH recover and match both tags.
   let failFindOnce = true;
+  let failWinOnce = true;
   expectCompareError = true;
   await page.route("**/api/seconds/find*", async (route) => {
     if (failFindOnce && route.request().url().includes(revA)) {
@@ -226,10 +227,24 @@ try {
     }
     await route.continue();
   });
+  await page.route("**/api/seconds/window*", async (route) => {
+    const u = route.request().url();
+    if (failWinOnce && u.includes(revA) && u.includes("where=")) {
+      failWinOnce = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Simulated window failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
 
   await applyBtn.click();
   await page.getByLabel("Condition clauses").waitFor();
   await page.getByText(/Simulated find failure/).waitFor();
+  await page.getByText(/Simulated window failure/).waitFor();
   expectCompareError = false;
 
   const findRetry = page.waitForResponse(
@@ -238,8 +253,23 @@ try {
       r.url().includes(revA) &&
       r.status() === 200,
   );
+  const winRetry = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/window") &&
+      r.url().includes(revA) &&
+      r.url().includes("where=") &&
+      r.status() === 200,
+  );
   await page.getByRole("button", { name: "Apply" }).click();
-  const findData = await (await findRetry).json();
+  const [findResp, winResp] = await Promise.all([findRetry, winRetry]);
+  const findData = await findResp.json();
+  const winData = await winResp.json();
+  if (!winData.blocks?.length) {
+    failures.push("retried window request returned no blocks");
+  }
+  if ((await page.getByText(/Simulated window failure/).count()) !== 0) {
+    failures.push("window error remained after identical Apply retry");
+  }
   if (findData.total_stretches < 2) {
     failures.push(
       `retried Find on revA returned fewer than 2 stretches: ${JSON.stringify(findData)}`,
@@ -281,33 +311,124 @@ try {
     );
   }
 
-  // 5. Delayed Save serialization across drawer close/reopen AND Explorer remount on case jump.
-  await page.getByRole("button", { name: /Tags \(2\)/ }).click();
-  const drawerForSave = page.getByRole("region", { name: "Pattern Casebook" });
-  await drawerForSave.waitFor();
-  let releaseSave;
-  let sawSave;
-  const saveSeen = new Promise((resolve) => {
-    sawSave = resolve;
+  // 4b. Delayed Next cancelled by Escape: late Next response must NOT restore pin,
+  //     and a fresh Next afterward works cleanly.
+  let delayNextOnce = true;
+  let releaseNext;
+  let sawDelayedNext;
+  const nextSeen = new Promise((resolve) => {
+    sawDelayedNext = resolve;
   });
-  await page.route("**/api/seconds/annotations", async (route) => {
-    if (route.request().method() === "POST") {
-      sawSave();
+  await page.route("**/api/seconds/find*", async (route) => {
+    if (delayNextOnce && route.request().url().includes("step_only=1")) {
+      delayNextOnce = false;
+      sawDelayedNext();
       await new Promise((resolve) => {
-        releaseSave = resolve;
+        releaseNext = resolve;
       });
+      await route.continue().catch(() => {});
+      return;
     }
     await route.continue();
   });
+  await page.getByRole("button", { name: /Next/ }).click();
+  await nextSeen;
+  await page.keyboard.press("Escape");
+  releaseNext?.();
+  await page.waitForTimeout(150);
+  if ((await readout.getByRole("button", { name: /Pinned/ }).count()) !== 0) {
+    failures.push("delayed Next response restored Pinned state after Escape");
+  }
+  await page.getByLabel("Jump to UTC timestamp").fill("2021-11-22 14:00:01");
+  await page.getByLabel("Jump to UTC timestamp").press("Enter");
+  await page.getByText(/Pinned 2021-11-22 14:00:01 UTC/).waitFor();
+  await page.getByRole("button", { name: /Next/ }).click();
+  await readout.getByText(/14:00:43/).waitFor();
+
+  // 5. Delayed Save serialization across drawer close/reopen AND Explorer remount on case jump,
+  //    plus App-owned write error persistence across remount AND list GET error + Retry recovery.
+  await page.getByRole("button", { name: /Tags \(2\)/ }).click();
+  const drawerForSave = page.getByRole("region", { name: "Pattern Casebook" });
+  await drawerForSave.waitFor();
+  let saveMode = "fail_delayed";
+  let releaseSave;
+  let sawSave;
+  let saveSeen = new Promise((resolve) => {
+    sawSave = resolve;
+  });
+  let failListOnce = false;
+  await page.route("**/api/seconds/annotations*", async (route) => {
+    const req = route.request();
+    if (req.method() === "POST") {
+      if (saveMode === "fail_delayed") {
+        saveMode = "ok_delayed";
+        sawSave();
+        await new Promise((resolve) => {
+          releaseSave = resolve;
+        });
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "Simulated delayed save failure" }),
+        });
+        return;
+      }
+      if (saveMode === "ok_delayed") {
+        saveMode = "pass";
+        sawSave();
+        await new Promise((resolve) => {
+          releaseSave = resolve;
+        });
+        failListOnce = true;
+      }
+    } else if (
+      req.method() === "GET" &&
+      failListOnce &&
+      req.url().includes("/api/seconds/annotations?") &&
+      !req.url().includes("/compare")
+    ) {
+      failListOnce = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Simulated list reload failure" }),
+      });
+      return;
+    }
+    await route.continue();
+  });
+
+  // 5a. Delayed Save that fails AFTER remounting Explorer via a saved-case jump.
+  expectCompareError = true;
   await drawerForSave.getByLabel("Pattern tag").fill("rsi_hl");
-  await drawerForSave.getByLabel("Pattern note").fill("Delayed write note");
+  await drawerForSave.getByLabel("Pattern note").fill("Will fail after jump");
   await drawerForSave
     .getByRole("button", { name: /Tag pinned second|Tag view end/ })
     .click();
   await saveSeen;
+  await drawerForSave
+    .getByRole("button", { name: /Revision A case without condition/ })
+    .click();
+  const jumpedAfterFail = page.getByRole("region", {
+    name: "Pattern Casebook",
+  });
+  await jumpedAfterFail.waitFor();
+  releaseSave?.();
+  await jumpedAfterFail.getByText(/Simulated delayed save failure/).waitFor();
+  expectCompareError = false;
 
-  // Close and reopen Tags while Save is still in flight: write controls must stay disabled.
-  await drawerForSave.getByRole("button", { name: "Close" }).click();
+  // 5b. Delayed Save across close/reopen + case jump, then failed list GET + Retry recovery.
+  saveSeen = new Promise((resolve) => {
+    sawSave = resolve;
+  });
+  await jumpedAfterFail.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedAfterFail.getByLabel("Pattern note").fill("Delayed write note");
+  await jumpedAfterFail
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await saveSeen;
+
+  await jumpedAfterFail.getByRole("button", { name: "Close" }).click();
   await page.getByRole("button", { name: /Tags \(2\)/ }).click();
   const reopenedDrawer = page.getByRole("region", { name: "Pattern Casebook" });
   await reopenedDrawer.waitFor();
@@ -321,7 +442,6 @@ try {
     );
   }
 
-  // Jump to a saved case while Save is still in flight (remounts Explorer!).
   await reopenedDrawer
     .getByRole("button", { name: /Revision A case without condition/ })
     .click();
@@ -337,8 +457,13 @@ try {
     );
   }
 
-  // Release Save: the remounted Explorer must reload annotations (Tags (3)) and re-enable Delete.
+  expectCompareError = true;
   releaseSave?.();
+  await jumpedDrawer.getByText(/Simulated list reload failure/).waitFor();
+  await page.getByRole("button", { name: "Tags (!)" }).waitFor();
+  expectCompareError = false;
+
+  await jumpedDrawer.getByRole("button", { name: "Retry" }).click();
   await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
   await jumpedDrawer.getByText(/Delayed write note/).waitFor();
   if (
@@ -349,15 +474,44 @@ try {
     failures.push("Delete stayed disabled after Save completed");
   }
 
-  // 6. Clipboard fallback test: when clipboard.writeText rejects, Copy for AI opens
-  //    the Snapshot drawer with the already-built Markdown prefilled; dismissing via Escape
-  //    clears the fallback so reopening Snapshot starts empty.
+  // 6. Clipboard fallback test:
+  //    (a) delayed Copy for AI interrupted by opening Tags must NOT replace Tags with Snapshot;
+  //    (b) fresh Copy for AI with rejecting clipboard opens Snapshot prefilled, and Escape clears it.
   await page.evaluate(() => {
     Object.defineProperty(navigator, "clipboard", {
       value: { writeText: () => Promise.reject(new Error("denied")) },
       configurable: true,
     });
   });
+  let delayInspectOnce = true;
+  let releaseInspect;
+  let sawInspect;
+  const inspectSeen = new Promise((resolve) => {
+    sawInspect = resolve;
+  });
+  await page.route("**/api/seconds/inspect*", async (route) => {
+    if (delayInspectOnce) {
+      delayInspectOnce = false;
+      sawInspect();
+      await new Promise((resolve) => {
+        releaseInspect = resolve;
+      });
+      await route.continue().catch(() => {});
+      return;
+    }
+    await route.continue();
+  });
+  await jumpedDrawer.getByRole("button", { name: "Close" }).click();
+  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
+  await inspectSeen;
+  await page.getByRole("button", { name: /Tags \(3\)/ }).click();
+  await page.getByRole("region", { name: "Pattern Casebook" }).waitFor();
+  releaseInspect?.();
+  await page.waitForTimeout(150);
+  if ((await page.getByRole("region", { name: "AI Snapshot" }).count()) !== 0) {
+    failures.push("delayed Copy for AI fallback replaced open Tags drawer");
+  }
+
   await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
   const snapDrawer = page.getByRole("region", { name: "AI Snapshot" });
   await snapDrawer.waitFor();

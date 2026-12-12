@@ -21,10 +21,11 @@ function App({ inventory }: { inventory: boolean }) {
     key: 0,
     drawer: null,
   }));
-  // Own casebook write serialization and list invalidation above the keyed Explorer
-  // so closing Tags or remounting Explorer on a case jump cannot overlap writes or drop reloads.
+  // Own casebook write serialization, error reporting, and list invalidation above the keyed
+  // Explorer so closing Tags or remounting Explorer cannot overlap writes or lose failures/reloads.
   const [annVersion, setAnnVersion] = useState(0);
   const [annWriteBusy, setAnnWriteBusy] = useState(false);
+  const [annWriteError, setAnnWriteError] = useState<string | null>(null);
   const annWriteLockRef = useRef(false);
 
   async function runAnnotationWrite<T>(fn: () => Promise<T>): Promise<T> {
@@ -33,10 +34,14 @@ function App({ inventory }: { inventory: boolean }) {
     }
     annWriteLockRef.current = true;
     setAnnWriteBusy(true);
+    setAnnWriteError(null);
     try {
       const result = await fn();
       setAnnVersion((v) => v + 1);
       return result;
+    } catch (err) {
+      setAnnWriteError(String(err));
+      throw err;
     } finally {
       annWriteLockRef.current = false;
       setAnnWriteBusy(false);
@@ -142,6 +147,9 @@ function App({ inventory }: { inventory: boolean }) {
         onOpenUrl={openExplorerUrl}
         annVersion={annVersion}
         annWriteBusy={annWriteBusy}
+        annWriteError={annWriteError}
+        onClearWriteError={() => setAnnWriteError(null)}
+        onReloadAnnotations={() => setAnnVersion((v) => v + 1)}
         onAnnotationWrite={runAnnotationWrite}
       />
     );

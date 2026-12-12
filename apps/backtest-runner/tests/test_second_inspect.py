@@ -949,6 +949,104 @@ def test_compare_eligibility_and_precision_agree_with_find_and_cross_delivery_pr
     assert any(st["start"] <= d2 + 10 <= st["end"] for st in found_tiny["stretches"])
 
 
+def test_abstain_chronology_unassigned_cross_delivery_and_6j_tick_precision(tmp_path):
+    """Preserve active->abstain->active order, retain abstain counts, and format 6J ticks."""
+    root = tmp_path / "seconds"
+    tick_6j = round(0.0000005 * PX)  # 500 = 0.0000005 (7 decimal places)
+    t_mon = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    t_tue = int(datetime(2021, 11, 23, 14, 0, 0, tzinfo=UTC).timestamp())
+    t_wed = int(datetime(2021, 11, 24, 14, 0, 0, tzinfo=UTC).timestamp())
+    t_thu = int(datetime(2021, 11, 25, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 5
+    days = {}
+    for day, start_s, deliv, sym, status, px0, px1, rsi_val in (
+        ("2021-11-22", t_mon, "2021-12", "6JZ1", "active", 8_700_000, 8_700_500, 30.0),
+        ("2021-11-23", t_tue, None, None, "abstain", 0, 0, np.nan),
+        ("2021-11-24", t_wed, "2021-12", "6JZ1", "active", 8_700_500, 8_701_000, 50.0),
+        ("2021-11-25", t_thu, "2022-03", "6JH2", "active", 8_750_000, 8_750_500, 60.0),
+    ):
+        if sym:
+            folder = root / "6J" / day
+            folder.mkdir(parents=True)
+            raw = np.zeros((n, 6), np.int64)
+            raw[:, :4] = px0
+            raw[-1, 1] = px1
+            raw[-1, 3] = px1
+            raw[:, 4] = 2
+            raw[:, 5] = 0
+            path = folder / "rows.npz"
+            np.savez(path, raw=raw, candle_1m=raw, rsi_15=np.full(n, rsi_val, np.float64))
+            rows_sha = digest(path)
+        else:
+            rows_sha = None
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=rows_sha,
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1,
+            symbol=sym,
+            delivery=deliv,
+            status=status,
+            reason="retain" if sym else "no_prior_session",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick_6j,
+            warmed=[],
+        )
+    seal = dict(
+        format=FORMAT,
+        product="6J",
+        edition=second_data.calendar_edition(),
+        code=second_data.calendar_code(),
+        days=days,
+        features={
+            "rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes"),
+            "open_since": dict(
+                unit="seconds", description="Seconds since open", readiness="Always"
+            ),
+        },
+    )
+    pin = fingerprint(seal)
+    (root / "6J" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "6J" / "current").write_text(pin)
+    pins = {"6J": pin}
+
+    # 1. Single-delivery Mon(active) -> Tue(abstain) -> Wed(active) keeps chronological order
+    #    for finite clock input `open_since` AND preserves 7-decimal 6J tick precision in Markdown.
+    single = second_inspect.inspect_window(
+        root, "6J", t_mon, t_wed + n, ["open_since", "rsi_15"], pins=pins, include_events=False
+    )
+    os_feat = single["features"]["open_since"]
+    assert os_feat["first_t"] == t_mon + 1
+    assert os_feat["last_t"] == t_wed + n  # Wednesday, never out-of-order Tuesday
+    md_single = second_inspect.format_inspect_markdown(single)
+    assert "0.0087005" in md_single or "0.008701" in md_single
+    assert "0.000001" in md_single  # 2 ticks = 0.000001
+
+    # Single-tick 6J move (0.0087000 -> 0.0087005) must show 0.0087005 and Net 0.0000005.
+    one_tick = second_inspect.inspect_window(
+        root, "6J", t_mon, t_mon + n, ["rsi_15"], pins=pins, include_events=False
+    )
+    md_tick = second_inspect.format_inspect_markdown(one_tick)
+    assert "0.0087005" in md_tick
+    assert "0.0000005" in md_tick
+    assert "(1 ticks)" in md_tick
+
+    # 2. Cross-delivery window including Tue(abstain, delivery=None) retains unassigned rows
+    #    in overall `count` and `missing` totals instead of silently dropping them.
+    cross = second_inspect.inspect_window(
+        root, "6J", t_mon, t_thu + n, ["rsi_15"], pins=pins, include_events=False
+    )
+    rsi_cross = cross["features"]["rsi_15"]
+    assert rsi_cross["cross_delivery"] is True
+    assert rsi_cross["count"] == 4 * n
+    assert rsi_cross["valid"] == 3 * n
+    assert rsi_cross["missing"] == n
+    assert rsi_cross["unassigned_count"] == n
+
+
 def test_annotations_http_csrf_gate_and_roundtrip(tmp_path, monkeypatch):
     """POST and DELETE /api/seconds/annotations require X-Research-Client over HTTP."""
     import threading
