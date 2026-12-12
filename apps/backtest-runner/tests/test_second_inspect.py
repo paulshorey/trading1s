@@ -726,7 +726,7 @@ def test_wide_snapshot_streams_exact_raw_price_and_condition_and_checks_calendar
 def test_find_condition_directional_early_stop_and_cache(tmp_path, monkeypatch):
     """Uncached directional step stops on first matching day; cache avoids reloading."""
     root, pins, day1_start, _ = _build_fixture(tmp_path)
-    second_inspect._FIND_CACHE.clear()
+    second_find._FIND_CACHE.clear()
     loaded_days: list[str] = []
     real_day = second_data.Dataset.day
 
@@ -1521,6 +1521,144 @@ def test_compare_annotations_guards_lookback_deltas_across_delivery_roll(tmp_pat
     by_id = {ex["id"]: ex for ex in comp["examples"]}
     assert by_id[within["id"]]["deltas"] == {"rsi_15": 10.0}
     assert by_id[across["id"]]["deltas"] == {}
+
+
+def test_compare_annotations_guards_peer_lookback_deltas_across_peer_roll(tmp_path):
+    """Peer deltas are omitted when the peer rolls even if the primary product does not."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    t0 = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 30
+
+    # GC stays on one continuous active contract across [t0, t0 + 2*n).
+    gc_folder = root / "GC" / "2021-11-22"
+    gc_folder.mkdir(parents=True)
+    gc_raw = np.zeros((2 * n, 6), np.int64)
+    gc_raw[:, :4] = int(1800 * PX)
+    gc_raw[:, 4] = 5
+    gc_rsi = 40.0 + np.arange(2 * n, dtype=np.float64)
+    gc_path = gc_folder / "rows.npz"
+    np.savez(gc_path, raw=gc_raw, candle_1m=gc_raw.copy(), rsi_15=gc_rsi)
+    gc_seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days={
+            "2021-11-22": dict(
+                day="2021-11-22",
+                id="2021-11-22",
+                rows_sha=digest(gc_path),
+                segments=[[t0 * SECOND, (t0 + 2 * n) * SECOND]],
+                first=1,
+                symbol="GCZ1",
+                delivery="2021-12",
+                status="active",
+                reason="retain",
+                previous=None,
+                pending=None,
+                first_other_opens={},
+                tick=tick,
+                warmed=[],
+            )
+        },
+        features={
+            "rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes"),
+            "peer_ZN_mom_15": dict(unit="atr", description="ZN 15m mom", readiness="Peer"),
+        },
+    )
+    gc_pin = fingerprint(gc_seal)
+    (root / "GC" / f"{gc_pin}.json").write_text(json.dumps(gc_seal))
+    (root / "GC" / "current").write_text(gc_pin)
+
+    # ZN rolls at t0 + n from ZNZ1 (2021-12) to ZNH2 (2022-03).
+    zn_days = {}
+    for day, start_s, sym, deliv, mom_base in (
+        ("2021-11-22", t0, "ZNZ1", "2021-12", 1.0),
+        ("2021-11-23", t0 + n, "ZNH2", "2022-03", 50.0),
+    ):
+        zfolder = root / "ZN" / day
+        zfolder.mkdir(parents=True)
+        zraw = np.zeros((n, 6), np.int64)
+        zraw[:, :4] = int(130 * PX)
+        zraw[:, 4] = 5
+        zmom = mom_base + np.arange(n, dtype=np.float64) * 0.5
+        zpath = zfolder / "rows.npz"
+        np.savez(zpath, raw=zraw, candle_1m=zraw.copy(), mom_15=zmom)
+        zn_days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(zpath),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1 if day == "2021-11-22" else n + 1,
+            symbol=sym,
+            delivery=deliv,
+            status="active",
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    zn_seal = dict(
+        format=FORMAT,
+        product="ZN",
+        edition=second_data.calendar_edition(),
+        days=zn_days,
+        features={
+            "mom_15": dict(unit="atr", description="ZN 15m mom", readiness="15 closes"),
+        },
+    )
+    zn_pin = fingerprint(zn_seal)
+    (root / "ZN" / f"{zn_pin}.json").write_text(json.dumps(zn_seal))
+    (root / "ZN" / "current").write_text(zn_pin)
+
+    pins = {"GC": gc_pin, "ZN": zn_pin}
+    ann_path = tmp_path / "annotations.jsonl"
+
+    # At t0 + n + 5 with 10s lookback: GC stays on GCZ1, ZN crosses ZNZ1 -> ZNH2.
+    peer_cross = second_annotations.save_annotation(
+        dict(
+            product="GC",
+            tag="peer_roll_guard",
+            polarity="positive",
+            start=t0,
+            end=t0 + 2 * n,
+            at=t0 + n + 5,
+            columns=["rsi_15", "peer_ZN_mom_15"],
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    # At t0 + n + 20 with 10s lookback: both GC (GCZ1) and ZN (ZNH2) stay on one contract.
+    peer_same = second_annotations.save_annotation(
+        dict(
+            product="GC",
+            tag="peer_roll_guard",
+            polarity="positive",
+            start=t0,
+            end=t0 + 2 * n,
+            at=t0 + n + 20,
+            columns=["rsi_15", "peer_ZN_mom_15"],
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+
+    comp = second_annotations.compare_annotations(
+        root,
+        "peer_roll_guard",
+        path=ann_path,
+        product="GC",
+        columns=["rsi_15", "peer_ZN_mom_15"],
+        pins=pins,
+        lookback_seconds=10,
+    )
+    by_id = {ex["id"]: ex for ex in comp["examples"]}
+    assert by_id[peer_cross["id"]]["deltas"] == {"rsi_15": 10.0}
+    assert by_id[peer_same["id"]]["deltas"] == {"rsi_15": 10.0, "peer_ZN_mom_15": 5.0}
 
 
 def test_delete_method_scoped_to_bar_handler_only():

@@ -150,7 +150,7 @@ class ModelPolicy:
 STRATEGIES["model"] = ModelPolicy
 
 
-REPLAY_NOTE = "docs/project/series-structure-spec.md (Replaying an earlier run)"
+REPLAY_NOTE = "docs/project/archive/series-structure-spec.md (Replaying an earlier run)"
 
 
 def used(kept: dict) -> list[str]:

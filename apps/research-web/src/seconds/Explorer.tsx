@@ -225,68 +225,58 @@ function content(
     });
   }
 
-  const rankedVlines: { line: VLine; rank: number }[] = sessions.flatMap(
+  const vlines: VLine[] = sessions.flatMap(
     ({ status, symbol, previous, pending, segments }) => {
       if (status !== "pre_roll" && status !== "post_roll") return [];
       const before = status === "pre_roll" ? (symbol ?? previous) : previous;
       const after = status === "pre_roll" ? pending : symbol;
       return [
         {
-          rank: 1,
-          line: {
-            t: segments[0][0],
-            color: "#ffbd65",
-            label: before && after ? `Roll ${before} → ${after}` : undefined,
-          },
+          t: segments[0][0],
+          color: "#ffbd65",
+          label: before && after ? `Roll ${before} → ${after}` : undefined,
+          priority: 3,
         },
       ];
     },
   );
   for (const [t, name] of events) {
-    rankedVlines.push({
-      rank: 3,
-      line: {
-        t,
-        color: "#89b7e866",
-        dash: [3, 3],
-        label: name,
-      },
+    vlines.push({
+      t,
+      color: "#89b7e866",
+      dash: [3, 3],
+      label: name,
+      priority: 1,
     });
   }
   for (const ann of annotations) {
-    rankedVlines.push({
-      rank: 2,
-      line: {
-        t: ann.at,
-        color:
-          ann.polarity === "positive"
-            ? "#70ceb1cc"
-            : ann.polarity === "negative"
-              ? "#f28972cc"
-              : "#a1c7ffcc",
-        dash: [2, 2],
-        label: `#${ann.tag}`,
-      },
+    vlines.push({
+      t: ann.at,
+      color:
+        ann.polarity === "positive"
+          ? "#70ceb1cc"
+          : ann.polarity === "negative"
+            ? "#f28972cc"
+            : "#a1c7ffcc",
+      dash: [2, 2],
+      label: `#${ann.tag}`,
+      priority: 2,
     });
   }
   if (pinned !== null) {
-    rankedVlines.push({
-      rank: 0,
-      line: {
-        t: pinned,
-        color: "#a3dcca",
-        label: "Pinned",
-        priority: 1,
-      },
+    vlines.push({
+      t: pinned,
+      color: "#a3dcca",
+      label: "Pinned",
+      priority: 4,
     });
   }
-  rankedVlines.sort(
+  vlines.sort(
     (a, b) =>
-      a.line.t - b.line.t ||
-      a.rank - b.rank ||
-      (a.line.label ?? "").localeCompare(b.line.label ?? ""),
+      a.t - b.t ||
+      (b.priority ?? 0) - (a.priority ?? 0) ||
+      (a.label ?? "").localeCompare(b.label ?? ""),
   );
-  const vlines: VLine[] = rankedVlines.map((entry) => entry.line);
 
   return {
     snap,
@@ -325,6 +315,8 @@ export function Explorer({
   getPendingSaveId,
   clearPendingSaveId,
   clearPendingSaveById,
+  markPendingDelete,
+  onReconcileAnnotations,
 }: {
   timeline: Timeline;
   product: string;
@@ -345,6 +337,16 @@ export function Explorer({
   getPendingSaveId: (draftKey: string) => string;
   clearPendingSaveId: (draftKey: string) => void;
   clearPendingSaveById: (annotationId: string) => void;
+  markPendingDelete: (
+    annotationId: string,
+    product: string,
+    afterVersion: number,
+  ) => void;
+  onReconcileAnnotations: (
+    product: string,
+    version: number,
+    loadedIds: Set<string>,
+  ) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -506,6 +508,14 @@ export function Explorer({
     () => annResult?.data?.annotations ?? [],
     [annResult],
   );
+  useEffect(() => {
+    if (!annResult?.data) return;
+    onReconcileAnnotations(
+      product,
+      annVersion,
+      new Set(annResult.data.annotations.map((a) => a.id)),
+    );
+  }, [annResult, product, annVersion, onReconcileAnnotations]);
 
   const findResult = useData<FindResponse>(
     where
@@ -1108,6 +1118,7 @@ export function Explorer({
           getPendingSaveId={getPendingSaveId}
           clearPendingSaveId={clearPendingSaveId}
           clearPendingSaveById={clearPendingSaveById}
+          markPendingDelete={markPendingDelete}
           copyCoordinator={copyCoordinator}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {

@@ -248,7 +248,36 @@ def compare_annotations(
     When `pins` is provided (e.g. from the open chart), every example is evaluated against
     those exact pins so reported coverage agrees with what Find where will match.
     """
-    from .second_inspect import _read_single_point
+    from .second_inspect import _locate_second, _read_single_point
+
+    peer_datasets: dict[tuple[str, str], Dataset] = {}
+
+    def _peer_same_contract(dataset: Dataset, peer: str, now_t: int, earlier_t: int) -> bool:
+        peer_rev = dataset.pins.get(peer)
+        if not peer_rev:
+            return False
+        cache_key = (peer, peer_rev)
+        peer_ds = peer_datasets.get(cache_key)
+        if peer_ds is None:
+            try:
+                peer_ds = Dataset(dataset.root, peer, dataset.pins)
+            except (OSError, ValueError, KeyError):
+                return False
+            peer_datasets[cache_key] = peer_ds
+        loc_now = _locate_second(peer_ds, now_t, snap="none")
+        loc_earlier = _locate_second(peer_ds, earlier_t, snap="none")
+        if loc_now is None or loc_earlier is None:
+            return False
+        meta_now = peer_ds.spec["days"][loc_now[0]]
+        meta_earlier = peer_ds.spec["days"][loc_earlier[0]]
+        return (
+            meta_now.get("status") == "active"
+            and meta_earlier.get("status") == "active"
+            and bool(meta_now.get("delivery"))
+            and bool(meta_now.get("symbol"))
+            and meta_now.get("delivery") == meta_earlier.get("delivery")
+            and meta_now.get("symbol") == meta_earlier.get("symbol")
+        )
 
     path = ANNOTATIONS if path is None else path
     if lookback_seconds < 0 or lookback_seconds > 86400:
@@ -304,7 +333,19 @@ def compare_annotations(
                 and earlier.get("delivery") == pt["delivery"]
                 and earlier.get("symbol") == pt["symbol"]
             ):
+                peer_ok: dict[str, bool] = {}
                 for c in valid_cols:
+                    if c.startswith("peer_"):
+                        parts = c.split("_", 2)
+                        peer = parts[1] if len(parts) == 3 else ""
+                        if not peer:
+                            continue
+                        if peer not in peer_ok:
+                            peer_ok[peer] = _peer_same_contract(
+                                dataset, peer, int(pt["t"]), int(earlier["t"])
+                            )
+                        if not peer_ok[peer]:
+                            continue
                     now_v, old_v = raw_values.get(c), earlier["raw_values"].get(c)
                     if now_v is not None and old_v is not None:
                         deltas[c] = round(now_v - old_v, 6)

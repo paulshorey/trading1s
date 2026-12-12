@@ -27,12 +27,6 @@ from .second_annotations import (
 from .second_archive import STORE
 from .second_data import LEVELS, Dataset, calendar_edition
 from .second_find import (
-    _FIND_CACHE,
-    _FIND_CACHE_BYTES,
-    _FIND_CACHE_LOCK,
-    _FIND_CACHE_MAX,
-    _FIND_CACHE_MAX_BYTES,
-    _FIND_CACHE_MAX_ENTRY_BYTES,
     _day_condition_runs,
     _make_stretch,
     find_condition,
@@ -62,12 +56,6 @@ __all__ = [
     "POLARITIES",
     "STORE",
     "TAG_RE",
-    "_FIND_CACHE",
-    "_FIND_CACHE_BYTES",
-    "_FIND_CACHE_LOCK",
-    "_FIND_CACHE_MAX",
-    "_FIND_CACHE_MAX_BYTES",
-    "_FIND_CACHE_MAX_ENTRY_BYTES",
     "_choose_step",
     "_clean_float",
     "_day_condition_runs",

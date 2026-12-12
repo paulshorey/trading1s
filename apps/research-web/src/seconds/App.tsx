@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageLayout } from "@/PageLayout";
 import {
@@ -29,22 +29,16 @@ function App({ inventory }: { inventory: boolean }) {
   const [annWriteError, setAnnWriteError] = useState<string | null>(null);
   const annWriteLockRef = useRef(false);
   const pendingSaveIdsRef = useRef<Map<string, string>>(new Map());
+  const pendingDeleteIdsRef = useRef<
+    Map<string, { product: string; afterVersion: number }>
+  >(new Map());
 
   function getPendingSaveId(draftKey: string): string {
     const map = pendingSaveIdsRef.current;
     const existing = map.get(draftKey);
-    if (existing) {
-      map.delete(draftKey);
-      map.set(draftKey, existing);
-      return existing;
-    }
+    if (existing) return existing;
     const id = newAnnotationId();
     map.set(draftKey, id);
-    while (map.size > 32) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      map.delete(oldest);
-    }
     return id;
   }
 
@@ -57,7 +51,40 @@ function App({ inventory }: { inventory: boolean }) {
     for (const [key, id] of map.entries()) {
       if (id === annotationId) map.delete(key);
     }
+    pendingDeleteIdsRef.current.delete(annotationId);
   }
+
+  function markPendingDelete(
+    annotationId: string,
+    prod: string,
+    afterVersion: number,
+  ) {
+    pendingDeleteIdsRef.current.set(annotationId, {
+      product: prod,
+      afterVersion,
+    });
+  }
+
+  const reconcileAnnotations = useCallback(
+    (loadedProduct: string, loadedVersion: number, loadedIds: Set<string>) => {
+      const pendingDeletes = pendingDeleteIdsRef.current;
+      for (const [id, info] of pendingDeletes.entries()) {
+        if (
+          info.product === loadedProduct &&
+          loadedVersion > info.afterVersion
+        ) {
+          if (!loadedIds.has(id)) {
+            const saveMap = pendingSaveIdsRef.current;
+            for (const [key, saveId] of saveMap.entries()) {
+              if (saveId === id) saveMap.delete(key);
+            }
+          }
+          pendingDeletes.delete(id);
+        }
+      }
+    },
+    [],
+  );
 
   async function runAnnotationWrite<T>(fn: () => Promise<T>): Promise<T> {
     if (annWriteLockRef.current) {
@@ -186,6 +213,8 @@ function App({ inventory }: { inventory: boolean }) {
         getPendingSaveId={getPendingSaveId}
         clearPendingSaveId={clearPendingSaveId}
         clearPendingSaveById={clearPendingSaveById}
+        markPendingDelete={markPendingDelete}
+        onReconcileAnnotations={reconcileAnnotations}
       />
     );
   }

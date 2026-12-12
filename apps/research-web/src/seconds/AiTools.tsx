@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "@/api";
+import { ApiError, api } from "@/api";
 import {
   buildInspectQuery,
   writeApi,
@@ -79,6 +79,7 @@ export function SnapshotDrawer({
   );
   const [busy, setBusy] = useState(false);
   const ownSeqRef = useRef(0);
+  const buildSeqRef = useRef(0);
   const activeCopyRef = useRef<CopyHandle | null>(null);
   const coordinatorRef = useRef(copyCoordinator);
   coordinatorRef.current = copyCoordinator;
@@ -86,6 +87,7 @@ export function SnapshotDrawer({
   useEffect(() => {
     return () => {
       ownSeqRef.current += 1;
+      buildSeqRef.current += 1;
       const active = activeCopyRef.current;
       if (active) {
         active.controller.abort();
@@ -100,6 +102,7 @@ export function SnapshotDrawer({
   useEffect(() => {
     if (initialSnapshot) {
       ownSeqRef.current += 1;
+      buildSeqRef.current += 1;
       if (activeCopyRef.current) {
         activeCopyRef.current.controller.abort();
         activeCopyRef.current = null;
@@ -112,6 +115,7 @@ export function SnapshotDrawer({
 
   async function loadSnapshot(copyAfter: boolean) {
     const ownSeq = ++ownSeqRef.current;
+    const buildSeq = ++buildSeqRef.current;
     const handle = copyCoordinator.begin();
     activeCopyRef.current = handle;
     setBusy(true);
@@ -149,7 +153,7 @@ export function SnapshotDrawer({
       setStatus(String(err));
     } finally {
       if (activeCopyRef.current === handle) activeCopyRef.current = null;
-      if (ownSeq === ownSeqRef.current) setBusy(false);
+      if (buildSeq === buildSeqRef.current) setBusy(false);
     }
   }
 
@@ -196,6 +200,9 @@ export function SnapshotDrawer({
             type="button"
             onClick={async () => {
               const ownSeq = ++ownSeqRef.current;
+              buildSeqRef.current += 1;
+              activeCopyRef.current = null;
+              setBusy(false);
               const copySeq = copyCoordinator.claim();
               const ok = await copyText(snapshot.meta.inspect_command);
               if (
@@ -253,6 +260,7 @@ export function CasebookDrawer({
   getPendingSaveId,
   clearPendingSaveId,
   clearPendingSaveById,
+  markPendingDelete,
   copyCoordinator,
   onJump,
   onApplyWhere,
@@ -280,6 +288,11 @@ export function CasebookDrawer({
   getPendingSaveId: (draftKey: string) => string;
   clearPendingSaveId: (draftKey: string) => void;
   clearPendingSaveById: (annotationId: string) => void;
+  markPendingDelete: (
+    annotationId: string,
+    product: string,
+    afterVersion: number,
+  ) => void;
   copyCoordinator: CopyCoordinator;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
@@ -410,11 +423,18 @@ export function CasebookDrawer({
       setFilterTag(cleanTag);
       setStatus(`Saved ${polarity} example under #${cleanTag}.`);
     } catch (err) {
-      const msg = String(err);
-      if (/already exists with different content/i.test(msg)) {
+      if (
+        err instanceof ApiError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 408 &&
+        err.status !== 429
+      ) {
+        // Definitive client-side rejection (400 validation, 409 conflict, etc.): no record
+        // was committed under this id, so drop it instead of keeping stale ids pending.
         clearPendingSaveId(draftKey);
       }
-      if (op === activeOpRef.current) setStatus(msg);
+      if (op === activeOpRef.current) setStatus(String(err));
     } finally {
       finishOperation(op);
     }
@@ -422,6 +442,7 @@ export function CasebookDrawer({
 
   async function remove(id: string) {
     if (writeBusy) return;
+    const versionBefore = annVersion;
     const op = beginOperation("delete");
     try {
       await onAnnotationWrite(() =>
@@ -432,6 +453,13 @@ export function CasebookDrawer({
       );
       clearPendingSaveById(id);
     } catch (err) {
+      if (err instanceof ApiError && err.status === 404) {
+        clearPendingSaveById(id);
+      } else {
+        // Outcome is unknown (e.g. committed DELETE with lost response): reconcile when the
+        // post-write annotation list reload completes.
+        markPendingDelete(id, product, versionBefore);
+      }
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {
       finishOperation(op);
