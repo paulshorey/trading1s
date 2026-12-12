@@ -239,3 +239,292 @@ def test_session_warmup_uses_prior_checkpoint_for_incoming_contract(tmp_path):
     assert ds.session_warmup("2021-11-23", ["mom_d1"])["mom_d1"]["available"] == 0
     today["tick"] = 2
     assert ds.session_warmup("2021-11-24", ["volume_prior_20"])["volume_prior_20"]["available"] == 0
+
+
+def test_pivots_sidecar_reader_route_and_backward_compatibility(tmp_path):
+    import json
+
+    from backtest_runner import second_data
+    from backtest_runner.feature_archive import fingerprint
+    from backtest_runner.second_archive import FORMAT
+    from backtest_runner.session_pilot import digest
+    from strategy_core.market import SECOND
+    from strategy_core.native_pivots import RECORD
+
+    day = "2021-11-23"
+    base_s = 1_637_600_000
+
+    # 1) Legacy dataset without pivots.npz / pivots_sha must return available=False, pivots=[].
+    legacy_root = tmp_path / "legacy"
+    folder = legacy_root / "GC" / "d1"
+    folder.mkdir(parents=True)
+    raw = np.ones((20, 6), np.int64)
+    raw[:, 5] = 0
+    rows_path = folder / "rows.npz"
+    np.savez(rows_path, raw=raw, mom_60=np.linspace(-1.0, 1.0, 20))
+    legacy_meta = dict(
+        day=day,
+        id="d1",
+        rows_sha=digest(rows_path),
+        segments=[[base_s * SECOND, (base_s + 20) * SECOND]],
+        first=1,
+        symbol="GCZ1",
+        delivery="2021-12",
+        status="active",
+        reason="retain",
+        previous=None,
+        pending=None,
+        first_other_opens={},
+        tick=1,
+    )
+    legacy_seal = dict(
+        format=FORMAT, product="GC", days={day: legacy_meta}, features={"mom_60": {}}
+    )
+    legacy_pin = fingerprint(legacy_seal)
+    (legacy_root / "GC" / (legacy_pin + ".json")).write_text(json.dumps(legacy_seal))
+    (legacy_root / "GC" / "current").write_text(legacy_pin)
+
+    legacy_resp = second_data.route(
+        "pivots",
+        {
+            "product": ["GC"],
+            "start": [str(base_s)],
+            "end": [str(base_s + 20)],
+            "frame": ["15"],
+            "series": ["price"],
+        },
+        root=legacy_root,
+    )
+    assert legacy_resp["available"] is False
+    assert legacy_resp["pivots"] == []
+    assert legacy_resp["total"] == 0
+    assert legacy_resp["truncated"] is False
+
+    # Also verify causal sequence conditions work through Dataset.window(where=...).
+    win = second_data.Dataset(legacy_root, "GC", {"GC": legacy_pin}).window(
+        base_s, base_s + 20, 1, ["mom_60"], where="crossed_above(mom_60, 0)"
+    )
+    assert win["condition"] == "crossed_above(mom_60, 0)"
+    assert sum(1 for x in win["blocks"][0]["match"] if x == 1.0) == 1
+
+    # 2) Modern dataset with pivots.npz and pivots_sha verified on read.
+    modern_root = tmp_path / "modern"
+    mfolder = modern_root / "GC" / "d1"
+    mfolder.mkdir(parents=True)
+    mrows = mfolder / "rows.npz"
+    np.savez(mrows, raw=raw, mom_60=np.linspace(-1.0, 1.0, 20))
+    price_highs = np.array(
+        [
+            (
+                (base_s + 6) * SECOND,
+                (base_s + 4) * SECOND,
+                (base_s + 6) * SECOND,
+                1810.5,
+                2.5,
+                2,
+            ),
+            (
+                (base_s + 16) * SECOND,
+                (base_s + 14) * SECOND,
+                (base_s + 16) * SECOND,
+                1815.0,
+                2.8,
+                1,
+            ),
+        ],
+        dtype=RECORD,
+    )
+    price_lows = np.array(
+        [
+            (
+                (base_s + 11) * SECOND,
+                (base_s + 9) * SECOND,
+                (base_s + 11) * SECOND,
+                1802.0,
+                2.4,
+                -1,
+            ),
+        ],
+        dtype=RECORD,
+    )
+    rsi_lows = np.array(
+        [
+            (
+                (base_s + 12) * SECOND,
+                (base_s + 10) * SECOND,
+                (base_s + 12) * SECOND,
+                34.25,
+                4.0,
+                1,
+            ),
+        ],
+        dtype=RECORD,
+    )
+    pivots_path = mfolder / "pivots.npz"
+    np.savez_compressed(
+        pivots_path,
+        price_high_15=price_highs,
+        price_low_15=price_lows,
+        rsi_high_15=np.empty(0, dtype=RECORD),
+        rsi_low_15=rsi_lows,
+    )
+    modern_meta = dict(legacy_meta, rows_sha=digest(mrows), pivots_sha=digest(pivots_path))
+    modern_seal = dict(
+        format=FORMAT, product="GC", days={day: modern_meta}, features={"mom_60": {}}
+    )
+    modern_pin = fingerprint(modern_seal)
+    (modern_root / "GC" / (modern_pin + ".json")).write_text(json.dumps(modern_seal))
+    (modern_root / "GC" / "current").write_text(modern_pin)
+
+    # Full window returns all 3 price pivots sorted chronologically by confirmed_t.
+    resp = second_data.route(
+        "pivots",
+        {
+            "product": ["GC"],
+            "start": [str(base_s)],
+            "end": [str(base_s + 20)],
+            "frame": ["15"],
+            "series": ["price"],
+            "pins": [json.dumps({"GC": modern_pin})],
+        },
+        root=modern_root,
+    )
+    assert resp["available"] is True
+    assert resp["total"] == 3 and resp["truncated"] is False
+    assert [p["side"] for p in resp["pivots"]] == ["high", "low", "high"]
+    assert [p["confirmed_t"] for p in resp["pivots"]] == [base_s + 6, base_s + 11, base_s + 16]
+    assert [p["classification"] for p in resp["pivots"]] == [None, -1, 1]
+    assert resp["pivots"][0]["level"] == pytest.approx(1810.5)
+
+    # Narrow window excludes pivots confirmed after end (strictly causal).
+    narrow = second_data.Dataset(modern_root, "GC", {"GC": modern_pin}).pivots(
+        base_s, base_s + 12, frame=15, series="price"
+    )
+    assert [p["confirmed_t"] for p in narrow["pivots"]] == [base_s + 6, base_s + 11]
+
+    # Limit truncates cleanly and reports total + truncated=True.
+    limited = second_data.Dataset(modern_root, "GC", {"GC": modern_pin}).pivots(
+        base_s, base_s + 20, frame=15, series="price", limit=2
+    )
+    assert len(limited["pivots"]) == 2 and limited["total"] == 3 and limited["truncated"] is True
+
+    # RSI series returns RSI pivots.
+    rsi_resp = second_data.route(
+        "pivots",
+        {
+            "product": ["GC"],
+            "start": [str(base_s)],
+            "end": [str(base_s + 20)],
+            "frame": ["15"],
+            "series": ["rsi"],
+        },
+        root=modern_root,
+    )
+    assert rsi_resp["available"] is True and rsi_resp["total"] == 1
+    assert rsi_resp["pivots"][0]["side"] == "low"
+    assert rsi_resp["pivots"][0]["level"] == pytest.approx(34.25)
+
+    # Invalid parameters raise ValueError.
+    ds = second_data.Dataset(modern_root, "GC", {"GC": modern_pin})
+    with pytest.raises(ValueError, match="frame"):
+        ds.pivots(base_s, base_s + 20, frame=5)
+    with pytest.raises(ValueError, match="series"):
+        ds.pivots(base_s, base_s + 20, frame=15, series="volume")
+    with pytest.raises(ValueError, match="range"):
+        ds.pivots(base_s + 20, base_s, frame=15)
+
+    # Tampering with pivots.npz fails checksum verification.
+    pivots_path.write_bytes(b"corrupted")
+    second_data._verified.cache_clear()
+    with pytest.raises(ValueError, match="Modified decision rows"):
+        ds.pivots(base_s, base_s + 20, frame=15, series="price")
+
+
+def test_second_archive_build_writes_and_verifies_pivots_sidecar(tmp_path, monkeypatch):
+    import json
+
+    from backtest_runner import second_archive, second_data
+    from strategy_core.market import SECOND
+
+    day = "2021-11-23"
+    n = 3200
+    base_s = 1_637_600_000
+    t = np.arange(n, dtype=np.float64)
+    close = np.rint(1800 * 10**9 + (15 * 10**9) * np.sin(t / 45.0)).astype(np.int64)
+    raw = np.column_stack(
+        (
+            close,
+            close + 2 * 10**8,
+            close - 2 * 10**8,
+            close,
+            np.full(n, 5, np.int64),
+            np.zeros(n, np.int64),
+        )
+    )
+    ids = np.ones(n, np.int64)
+
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    (source_dir / "manifest.json").write_text('{"synthetic": true}\n')
+
+    manifest = {
+        "sessions": {
+            day: {
+                "intervals": [[base_s * SECOND, (base_s + n) * SECOND]],
+                "scheduled_seconds": n,
+                "first_ordinal": 1,
+                "utc_conditions": {},
+            }
+        }
+    }
+    front = {
+        "product": "GC",
+        "delivery_evidence": {"2021-12": True},
+        "sessions": [
+            {
+                "trade_date": day,
+                "reason": "retain",
+                "candidates": [
+                    {
+                        "symbol": "GCZ1",
+                        "delivery": "2021-12",
+                        "reason": "eligible",
+                        "prior_volume": 1000,
+                    }
+                ],
+                "selected": {
+                    "symbol": "GCZ1",
+                    "delivery": "2021-12",
+                    "reason": "eligible",
+                    "prior_volume": 1000,
+                },
+            }
+        ],
+    }
+    parts = {(day, "GCZ1"): {"symbol": "GCZ1", "delivery_month": "2021-12"}}
+
+    monkeypatch.setattr(second_archive, "verified_source", lambda _: (manifest, front, parts, {}))
+    monkeypatch.setattr(second_archive, "checked_segments", lambda _p, _s: None)
+    monkeypatch.setattr(second_archive, "native_seconds", lambda *_a, **_k: (raw, ids))
+
+    dest = tmp_path / "store"
+    target = second_archive.build([source_dir], destination=dest)
+    built = json.loads(target.read_text())
+    day_meta = built["days"][day]
+    assert "pivots_sha" in day_meta
+    part_dir = dest / "GC" / day_meta["id"]
+    assert (part_dir / "pivots.npz").is_file()
+
+    # Dataset.pivots reads the built sidecar cleanly.
+    pins = second_data.revisions(dest)
+    res = second_data.Dataset(dest, "GC", pins).pivots(base_s, base_s + n, frame=1, series="price")
+    assert res["available"] is True
+    assert res["total"] >= 2
+
+    # Second build hits cache and verifies pivots_sha.
+    assert second_archive.build([source_dir], destination=dest) == target
+
+    # Corrupting pivots.npz is caught on cached build verification.
+    (part_dir / "pivots.npz").write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="Corrupt decision partition"):
+        second_archive.build([source_dir], destination=dest)
