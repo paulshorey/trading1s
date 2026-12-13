@@ -25,6 +25,16 @@ def _finite(value):
     return float(value) if value is not None and np.isfinite(value) else None
 
 
+def _dependency_pins(products, feature_names, resolved_pins):
+    used = {p: resolved_pins[p] for p in products if p in resolved_pins}
+    for name in feature_names:
+        if name.startswith("peer_"):
+            parts = name.split("_", 2)
+            if len(parts) == 3 and parts[1] in resolved_pins:
+                used[parts[1]] = resolved_pins[parts[1]]
+    return dict(sorted(used.items()))
+
+
 def _normalize_products(products):
     items = [products] if isinstance(products, str) else list(dict.fromkeys(products))
     if not items:
@@ -183,8 +193,7 @@ def what_followed(
     cond_names = conditions.names(clauses)
     resolved_pins = dict(pins) if pins is not None else second_data.revisions(root)
 
-    parts, skipped, used_pins = {}, {}, {}
-    used_vol_units = True
+    kept_datasets, day_lists, skipped = {}, {}, {}
     for product in product_list:
         if product not in resolved_pins:
             raise ValueError(f"No dataset pin available for product {product}")
@@ -195,10 +204,19 @@ def what_followed(
         if missing:
             skipped[product] = missing
             continue
-        has_vol = "vol_ticks" in available
-        if not has_vol:
-            used_vol_units = False
-        fetch = sorted(set(cond_names) | ({"vol_ticks"} if has_vol else set()))
+        kept_datasets[product] = dataset
+        day_lists[product] = days
+
+    if not kept_datasets:
+        raise ValueError("No chosen product has every input the condition names")
+
+    # Select one outcome unit across all kept products so pooled statistics never mix units.
+    used_vol_units = all("vol_ticks" in ds.spec["features"] for ds in kept_datasets.values())
+    fetch = sorted(set(cond_names) | ({"vol_ticks"} if used_vol_units else set()))
+
+    parts = {}
+    for product, dataset in kept_datasets.items():
+        days = day_lists[product]
         day_codes_list, year_list, match_list, defined_list = [], [], [], []
         h_buf = {h: dict(move=[], ticks=[], cost=[], volatility=[]) for h in horizon_list}
         for day in days:
@@ -218,10 +236,10 @@ def what_followed(
             match_list.append(match_s)
             defined_list.append(defined_s)
 
-            vol = rows.values["vol_ticks"] if has_vol else None
+            vol = rows.values["vol_ticks"] if used_vol_units else None
             for h in horizon_list:
                 fwd_ticks = second_study.forward_ticks(rows, h, meta["tick"])
-                if has_vol:
+                if used_vol_units:
                     vol_s = np.asarray(vol[idx], dtype=np.float64)
                     scale = np.where(
                         np.isfinite(vol_s) & (vol_s > 0.0),
@@ -254,10 +272,10 @@ def what_followed(
                 start=days[0],
                 end=days[-1],
             )
-            used_pins[product] = resolved_pins[product]
 
     if not parts:
         raise ValueError("No chosen product has every input the condition names")
+    used_pins = _dependency_pins(list(parts), cond_names, resolved_pins)
 
     day_all = np.concatenate([p["day"] for p in parts.values()])
     year_all = np.concatenate([p["year"] for p in parts.values()])
@@ -572,9 +590,12 @@ def screen_features(
             ic = pooled["ic"]
             se = pooled["se"]
             prod_ics = [v for v in each.values() if v is not None]
-            if ic is not None and se is not None and se > 0.0 and prod_ics:
+            n_requested = len(product_list)
+            needed = n_requested - 1 if n_requested >= 5 else n_requested
+            missing_products = [prod for prod in product_list if each[prod] is None]
+            insufficient_coverage = len(prod_ics) < needed
+            if ic is not None and se is not None and se > 0.0 and not insufficient_coverage:
                 sign = 1 if ic > 0 else -1
-                needed = len(prod_ics) - 1 if len(prod_ics) >= 5 else len(prod_ics)
                 same_sign = sum((1 if v > 0 else -1) == sign for v in prod_ics if v != 0)
                 passed = bool(abs(ic) >= max(4.0 * se, 0.01) and same_sign >= needed)
             else:
@@ -585,6 +606,11 @@ def screen_features(
                     horizon_seconds=h,
                     **pooled,
                     products=each,
+                    requested_products=n_requested,
+                    defined_products=len(prod_ics),
+                    required_agreement=needed,
+                    missing_products=missing_products,
+                    insufficient_coverage=insufficient_coverage,
                     passed=passed,
                 )
             )
@@ -597,7 +623,7 @@ def screen_features(
             r["horizon_seconds"],
         )
     )
-    used_pins = {p: resolved_pins[p] for p in product_list}
+    used_pins = _dependency_pins(product_list, feature_names, resolved_pins)
     report = dict(
         kind="second_screen",
         period="development",
@@ -613,7 +639,8 @@ def screen_features(
         rows=rows_out,
         declared=(
             "Pool Spearman rank correlation across products resampling whole clearing dates."
-            " Pass requires |ic| >= max(4 * se, 0.01) with consistent sign across products."
+            " Pass requires |ic| >= max(4 * se, 0.01) and consistent sign across the requested"
+            " product set (all requested products, or n - 1 when n >= 5)."
         ),
     )
     payload = json.dumps(report, sort_keys=True, allow_nan=False)

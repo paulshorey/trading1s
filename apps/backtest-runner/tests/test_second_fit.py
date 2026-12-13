@@ -312,3 +312,193 @@ def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, mo
     with pytest.raises(SystemExit):
         invoke(monkeypatch, capsys, "second-fit", config, tmp_path / "cli_fail")
     assert "test_start" in capsys.readouterr().err
+
+
+def test_second_fit_bracket_payoff_uses_training_conditional_outcomes(tmp_path):
+    from datetime import date, timedelta
+
+    from backtest_runner import second_fit
+
+    # Every row times out at +1 tick (stop=2, target=4, cost=0): target-hit probability is 0,
+    # yet realized payoff is +1 tick. Training-estimated conditional payoff must assign +1
+    # expected ticks and take every row (never -2 from pricing timeouts at nominal stop).
+    product = tmp_path / "GC"
+    days = {}
+    day_list = []
+    cur = date(2021, 11, 1)
+    while len(day_list) < 4:
+        if cur.weekday() < 5:
+            day_list.append(cur.isoformat())
+        cur += timedelta(days=1)
+
+    ordinal = 1
+    n = 30
+    for idx, day in enumerate(day_list):
+        day_dir = product / day
+        day_dir.mkdir(parents=True)
+        # Slowly drifting prices: every 2-second close-to-close move is +1 tick, never hitting
+        # stop (-2) or target (+4).
+        close = 1_000 + (np.arange(n, dtype=np.int64) // 2)
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, :4] = close[:, None]
+        raw[:, 4] = 1
+        vol_ticks = np.full(n, 2.0 * np.sqrt(60.0 / 2.0), dtype=np.float64)
+        file = day_dir / "rows.npz"
+        np.savez(
+            file,
+            raw=raw,
+            signal_x=np.linspace(-1.0, 1.0, n),
+            gate=np.ones(n),
+            vol_ticks=vol_ticks,
+        )
+        start_ns = idx * 86_400 * SECOND
+        days[day] = dict(
+            id=day,
+            rows_sha=digest(file),
+            segments=[[start_ns, start_ns + n * SECOND]],
+            first=ordinal,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            first_other_opens={},
+            tick=1,
+        )
+        ordinal += n
+
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition="fixture",
+        days=days,
+        features={k: {} for k in ("signal_x", "gate", "vol_ticks")},
+    )
+    pin = fingerprint(seal)
+    (product / (pin + ".json")).write_text(json.dumps(seal))
+    spec = dict(
+        start=day_list[0],
+        end=day_list[-1],
+        product="GC",
+        pins={"GC": pin},
+        inputs=["signal_x"],
+        condition="gate >= 0",
+        horizon_seconds=2,
+        round_trip_ticks=0.0,
+        stop_vol=1.0,
+        target_vol=2.0,
+    )
+    cfg = tmp_path / "timeout_strategy.json"
+    cfg.write_text(json.dumps(spec))
+
+    out = second_fit.run(
+        tmp_path,
+        cfg,
+        tmp_path / "fit_timeout",
+        test_start=date.fromisoformat(day_list[2]),
+        model_type="gbdt",
+        target="bracket",
+    )
+    report = json.loads(out.read_text())
+    assert report["target"] == "close-based volatility-scaled bracket excursion (no fills)"
+    assert report["bracket_target_definition"]["entry"] == "decision_close"
+    assert report["bracket_target_definition"]["fills"] is False
+    assert report["bracket"]["payoff_estimate_source"] == "training_conditional_outcomes"
+    assert report["bracket"]["exit_reasons"]["time"] == report["test_examples"]
+    assert report["bracket"]["expected_net_ticks_mean"] == pytest.approx(1.0)
+    assert report["bracket"]["realized_net_ticks_mean"] == pytest.approx(1.0)
+    assert report["bracket"]["positive_ev_count"] == report["test_examples"]
+
+
+def test_second_fit_lag_readiness_matches_between_ridge_and_gbdt(tmp_path):
+    from datetime import date, timedelta
+
+    from backtest_runner import second_fit
+
+    # Use --lags 2 (without lag 0): rows 0 and 1 lack the 2s lag and must be dropped for BOTH
+    # ridge and GBDT, whereas a row whose CURRENT signal_x is NaN but whose lag (t - 2) is
+    # finite MUST be included for BOTH ridge and GBDT.
+    product = tmp_path / "GC"
+    days = {}
+    day_list = []
+    cur = date(2021, 11, 1)
+    while len(day_list) < 4:
+        if cur.weekday() < 5:
+            day_list.append(cur.isoformat())
+        cur += timedelta(days=1)
+
+    ordinal = 1
+    n = 20
+    for idx, day in enumerate(day_list):
+        day_dir = product / day
+        day_dir.mkdir(parents=True)
+        signal_x = np.arange(n, dtype=np.float64)
+        # Missing at current row 5 (so row 5 has valid lag at 3 -> INCLUDED, while row 7 reads
+        # lag 5 -> EXCLUDED).
+        signal_x[5] = np.nan
+        raw = np.zeros((n, 6), dtype=np.int64)
+        close = 1_000 + np.arange(n, dtype=np.int64)
+        raw[:, :4] = close[:, None]
+        raw[:, 4] = 1
+        file = day_dir / "rows.npz"
+        np.savez(file, raw=raw, signal_x=signal_x, gate=np.ones(n))
+        start_ns = idx * 86_400 * SECOND
+        days[day] = dict(
+            id=day,
+            rows_sha=digest(file),
+            segments=[[start_ns, start_ns + n * SECOND]],
+            first=ordinal,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            first_other_opens={},
+            tick=1,
+        )
+        ordinal += n
+
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition="fixture",
+        days=days,
+        features={k: {} for k in ("signal_x", "gate")},
+    )
+    pin = fingerprint(seal)
+    (product / (pin + ".json")).write_text(json.dumps(seal))
+    spec = dict(
+        start=day_list[0],
+        end=day_list[-1],
+        product="GC",
+        pins={"GC": pin},
+        inputs=["signal_x"],
+        condition="gate >= 0",
+        horizon_seconds=2,
+    )
+    cfg = tmp_path / "lag_strategy.json"
+    cfg.write_text(json.dumps(spec))
+
+    # Eligible rows per day: indices 0..17 have labels (n - horizon = 18).
+    # Drop idx 0, 1 (idx < 2) and idx 7 (lagged signal_x[5] is NaN).
+    # Keep idx 5 (signal_x[5] is NaN at current second, but signal_x[3] is finite!).
+    # Total per day = 18 - 3 = 15 rows -> 2 train days = 30, 2 test days = 30.
+    ridge_path = second_fit.run(
+        tmp_path,
+        cfg,
+        tmp_path / "fit_ridge",
+        test_start=date.fromisoformat(day_list[2]),
+        model_type="ridge",
+        target="ticks",
+        lags=(2,),
+    )
+    gbdt_path = second_fit.run(
+        tmp_path,
+        cfg,
+        tmp_path / "fit_gbdt",
+        test_start=date.fromisoformat(day_list[2]),
+        model_type="gbdt",
+        target="ticks",
+        lags=(2,),
+    )
+    ridge_rep = json.loads(ridge_path.read_text())
+    gbdt_rep = json.loads(gbdt_path.read_text())
+    assert ridge_rep["train_examples"] == gbdt_rep["train_examples"] == 30
+    assert ridge_rep["test_examples"] == gbdt_rep["test_examples"] == 30
+    assert ridge_rep["features"] == gbdt_rep["features"] == ["signal_x@lag2s"]

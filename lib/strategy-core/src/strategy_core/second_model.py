@@ -141,17 +141,81 @@ def build_lagged_matrix(values_by_col, columns, lags, indices):
     return matrix, names
 
 
+@njit(cache=True)
+def _quantize_ticks_scalar(distance):
+    rounded = round(distance)
+    return rounded if rounded >= 1 else 1
+
+
+@njit(cache=True)
+def _evaluate_bracket_bar_njit(
+    side, bar_open, bar_high, bar_low, has_stop, stop_px, has_target, target_px
+):
+    """Evaluate one bar against standing stop/target levels.
+
+    Checks the opening print before applying the conservative stop-first tie-break
+    to intrabar high/low extremes, matching `strategy_core.bar_simulator.bracket`.
+    Returns `(exit_reason, fill_price, ambiguous)`.
+    """
+    if has_stop and side * (bar_open - stop_px) <= 0.0:
+        return np.int8(-1), bar_open, False
+    if has_target and side * (bar_open - target_px) >= 0.0:
+        return np.int8(1), bar_open, False
+
+    adverse = bar_low if side > 0 else bar_high
+    favorable = bar_high if side > 0 else bar_low
+    stop_hit = has_stop and side * (adverse - stop_px) <= 0.0
+    target_hit = has_target and side * (favorable - target_px) >= 0.0
+    if stop_hit:
+        return np.int8(-1), stop_px, target_hit
+    if target_hit:
+        return np.int8(1), target_px, False
+    return np.int8(-2), 0.0, False
+
+
+def quantize_ticks(distance):
+    """Round a positive tick distance to the nearest whole tick, floored at 1 tick."""
+    return max(1, round(float(distance)))
+
+
 def horizon_vol_ticks(vol_ticks, horizon):
     """Scale 1-minute volatility in ticks to `horizon` seconds, floored at 1 tick."""
     return max(1.0, float(vol_ticks) * math.sqrt(horizon / 60.0))
 
 
 def bracket_distances_ticks(vol_ticks, horizon, stop_vol, target_vol):
-    """Volatility-scaled stop and target distances in ticks (each floored at 1 tick)."""
+    """Volatility-scaled stop and target distances quantized to whole ticks (min 1 tick)."""
     scale = horizon_vol_ticks(vol_ticks, horizon)
-    stop_dist = max(1.0, float(stop_vol) * scale) if stop_vol is not None else None
-    target_dist = max(1.0, float(target_vol) * scale) if target_vol is not None else None
+    stop_dist = quantize_ticks(float(stop_vol) * scale) if stop_vol is not None else None
+    target_dist = quantize_ticks(float(target_vol) * scale) if target_vol is not None else None
     return stop_dist, target_dist
+
+
+def breakeven_distance_ticks(vol_ticks, horizon, breakeven_vol):
+    """Volatility-scaled break-even trigger distance quantized to whole ticks (min 1 tick)."""
+    if breakeven_vol is None:
+        return None
+    scale = horizon_vol_ticks(vol_ticks, horizon)
+    return quantize_ticks(float(breakeven_vol) * scale)
+
+
+def evaluate_bracket_bar(side, bar_open, bar_high, bar_low, stop_px, target_px):
+    """Shared open-first, conservative-intrabar bracket bar trigger rule.
+
+    Returns `(exit_reason, fill_price, ambiguous)` where `exit_reason` is one of
+    `EXIT_STOP`, `EXIT_TARGET`, or `EXIT_NONE`.
+    """
+    reason, fill_px, ambig = _evaluate_bracket_bar_njit(
+        int(side),
+        float(bar_open),
+        float(bar_high),
+        float(bar_low),
+        stop_px is not None,
+        0.0 if stop_px is None else float(stop_px),
+        target_px is not None,
+        0.0 if target_px is None else float(target_px),
+    )
+    return np.int8(reason), float(fill_px), bool(ambig)
 
 
 @njit(cache=True)
@@ -186,12 +250,8 @@ def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_
         scale = vol * sqrt_scale
         if scale < 1.0:
             scale = 1.0
-        stop_dist = stop_vol * scale
-        if stop_dist < 1.0:
-            stop_dist = 1.0
-        target_dist = target_vol * scale
-        if target_dist < 1.0:
-            target_dist = 1.0
+        stop_dist = float(_quantize_ticks_scalar(stop_vol * scale))
+        target_dist = float(_quantize_ticks_scalar(target_vol * scale))
 
         entry_px = float(raw[i, 3])
         if way > 0:
@@ -205,30 +265,21 @@ def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_
         for j in range(i + 1, i + horizon + 1):
             if raw[j, 4] <= 0:
                 continue
-            bar_open = float(raw[j, 0])
-            bar_high = float(raw[j, 1])
-            bar_low = float(raw[j, 2])
-            if way > 0:
-                stopped = bar_low <= stop_px
-                reached = bar_high >= target_px
-            else:
-                stopped = bar_high >= stop_px
-                reached = bar_low <= target_px
-            if stopped or reached:
-                if stopped and reached:
-                    ambiguous[i] = True
-                if stopped:
-                    if way > 0:
-                        fill_px = bar_open if bar_open < stop_px else stop_px
-                    else:
-                        fill_px = bar_open if bar_open > stop_px else stop_px
-                    hit_target[i] = 0.0
-                    pnl_ticks[i] = way * (fill_px - entry_px) / tick
-                    exit_reason[i] = np.int8(-1)
-                else:
-                    hit_target[i] = 1.0
-                    pnl_ticks[i] = way * (target_px - entry_px) / tick
-                    exit_reason[i] = np.int8(1)
+            reason, fill_px, ambig = _evaluate_bracket_bar_njit(
+                way,
+                float(raw[j, 0]),
+                float(raw[j, 1]),
+                float(raw[j, 2]),
+                True,
+                stop_px,
+                True,
+                target_px,
+            )
+            if reason != np.int8(-2):
+                ambiguous[i] = ambig
+                hit_target[i] = 1.0 if reason == np.int8(1) else 0.0
+                pnl_ticks[i] = way * (fill_px - entry_px) / tick
+                exit_reason[i] = reason
                 decided = True
                 break
 
@@ -242,14 +293,18 @@ def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_
 
 
 def forward_bracket(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, side, tick):
-    """Strictly causal same-day volatility-scaled bracket outcome labels.
+    """Strictly causal same-day close-based volatility-scaled bracket excursion labels (no fills).
 
-    Requires full eligible coverage across `[i, i + horizon]`, observed entry and horizon
-    endpoint bars (`raw[:, 4] > 0`), and positive finite `vol_ticks[i]`. Stop and target
-    distances scale from `max(1.0, vol_ticks * sqrt(horizon / 60))` (each floored at 1 tick).
-    Simultaneous same-second stop and target touches are marked `ambiguous=True` and
-    conservatively resolved as stop hits (with gap-aware adverse fill if the bar opened
-    beyond the stop).
+    Measures two-sided first-passage outcomes starting at the decision close `raw[i, 3]`
+    over `(i, i + horizon]`, timing out at `raw[i + horizon, 3]`. Requires full eligible
+    coverage across `[i, i + horizon]`, observed entry and horizon endpoint bars
+    (`raw[:, 4] > 0`), and positive finite `vol_ticks[i]`. Stop and target distances scale
+    from `max(1.0, vol_ticks * sqrt(horizon / 60))` and round to whole ticks (nearest
+    integer, floored at 1 tick) so barrier levels lie on the delivery's tick grid. Each
+    printed bar checks its opening print against both barriers first (filling at open with
+    `ambiguous=False` if the open already crossed a barrier); otherwise intrabar high/low
+    touches use conservative stop-first resolution and mark simultaneous touches
+    `ambiguous=True`.
 
     Returns `(hit_target, pnl_ticks, exit_reason, ambiguous)`.
     """

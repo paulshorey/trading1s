@@ -131,7 +131,9 @@ def test_bracket_replay_stop_target_ambiguous_time_and_breakeven(tmp_path):
         "time": 1,
         "session_end": 0,
         "roll_recovery": 0,
+        "after_unknown": 0,
     }
+    assert report["coverage_interrupted_trades"] == 0
 
 
 def test_bracket_replay_breakeven_arms_causally_for_next_bar(tmp_path):
@@ -473,3 +475,433 @@ def test_second_screen_and_what_followed_cli(tmp_path, monkeypatch, capsys):
     assert followed_out["horizons"]["5"]["match"]["mean"] > 0
     assert followed_out["look"] == {"number": 2, "condition_looks": 1}
     assert len(looks_path.read_text().splitlines()) == 2
+
+
+def test_bracket_replay_tracks_coverage_interruptions_and_delayed_roll_recovery(tmp_path):
+    n = 15
+    vol = np.full(n, 2.0 * np.sqrt(60.0 / 6.0), dtype=np.float64)
+
+    # Case 1: Entry -> unknown coverage -> subsequent bar touches target -> must exit at open
+    # as `after_unknown` with crossed_unknown=True (never booking a verified target win).
+    # Case 2: Entry -> unknown coverage -> no prints until roll day 2 (no recovery) -> recovery
+    # on day 3 -> must carry crossed_unknown=True through roll_recovery, excluded from verified.
+    raw1 = np.zeros((n, 6), dtype=np.int64)
+    raw1[:, :4] = 1_000
+    raw1[:, 4] = 1
+    gate1 = np.zeros(n, dtype=np.float64)
+    # Trade 1: signal at 0 -> enter at bar 1 open (1000). Bar 2 has unknown coverage (raw[:,5]=1).
+    # Bar 3 opens at 1002 and spikes to 1006 (above target 1004): must exit at 1002 after_unknown.
+    gate1[0] = 1.0
+    raw1[2, :5] = 0
+    raw1[2, 5] = 1
+    raw1[3, 0] = 1_002
+    raw1[3, 1] = 1_006
+    raw1[3, 2] = 1_001
+    raw1[3, 3] = 1_005
+
+    # Trade 2: signal at 5 -> enter at bar 6 open (1000). Bars 7..14 have no prints, and bar 9
+    # has unknown coverage. Position rolls into day 2 without recovery, then recovers on day 3.
+    gate1[5] = 1.0
+    raw1[7:, :5] = 0
+    raw1[9, 5] = 1
+
+    # Day 2: rolled to 2022-02 with NO recovery price for 2021-12.
+    raw2 = np.zeros((n, 6), dtype=np.int64)
+    raw2[:, :4] = 2_000
+    raw2[:, 4] = 1
+    gate2 = np.zeros(n, dtype=np.float64)
+
+    # Day 3: still 2022-02, now recovers 2021-12 at bar 1 open (1003).
+    raw3 = np.zeros((n, 6), dtype=np.int64)
+    raw3[:, :4] = 2_005
+    raw3[:, 4] = 1
+    gate3 = np.zeros(n, dtype=np.float64)
+
+    pin = _make_dataset(
+        tmp_path,
+        "GC",
+        [
+            dict(
+                day="2021-11-23",
+                raw=raw1,
+                cols=dict(gate=gate1, vol_ticks=vol),
+                symbol="GCZ1",
+                delivery="2021-12",
+            ),
+            dict(
+                day="2021-11-24",
+                raw=raw2,
+                cols=dict(gate=gate2, vol_ticks=vol),
+                symbol="GCG2",
+                delivery="2022-02",
+                first_other_opens={},
+            ),
+            dict(
+                day="2021-11-26",
+                raw=raw3,
+                cols=dict(gate=gate3, vol_ticks=vol),
+                symbol="GCG2",
+                delivery="2022-02",
+                first_other_opens={"2021-12": [1, 1_003]},
+            ),
+        ],
+        ("gate", "vol_ticks"),
+    )
+    spec = dict(
+        product="GC",
+        pins={"GC": pin},
+        condition="gate = 1",
+        inputs=["gate"],
+        start="2021-11-23",
+        end="2021-11-26",
+        horizon_seconds=6,
+        round_trip_ticks=0.5,
+        stop_vol=1.0,
+        target_vol=2.0,
+    )
+    cfg = tmp_path / "gap_roll.json"
+    cfg.write_text(json.dumps(spec))
+    run_path = second_study.run(tmp_path, cfg, tmp_path / "runs", replay=True)
+    report = json.loads(run_path.read_text())
+    trades = [
+        json.loads(line) for line in (run_path.parent / "trades.jsonl").read_text().splitlines()
+    ]
+    assert len(trades) == 2
+    assert trades[0]["exit_reason"] == "after_unknown"
+    assert trades[0]["crossed_unknown"] is True
+    assert trades[0]["exit_price"] == 1_002
+    assert trades[0]["gross_ticks"] == pytest.approx(2.0)
+
+    assert trades[1]["exit_reason"] == "roll_recovery"
+    assert trades[1]["crossed_unknown"] is True
+    assert trades[1]["exit_price"] == 1_003
+    assert trades[1]["gross_ticks"] == pytest.approx(3.0)
+
+    # Verified P&L must exclude both coverage-interrupted trades!
+    assert report["verified_trades"] == 0
+    assert report["trades"] == 0
+    assert report["total_trades"] == 2
+    assert report["gross_ticks"] == pytest.approx(0.0)
+    assert report["net_ticks"] == pytest.approx(0.0)
+    assert report["win_rate"] is None
+    assert report["coverage_interrupted_trades"] == 2
+    assert report["coverage_interrupted_gross_ticks"] == pytest.approx(5.0)
+    assert report["coverage_interrupted_net_ticks"] == pytest.approx(4.0)
+    assert report["exit_reasons"]["after_unknown"] == 1
+    assert report["exit_reasons"]["roll_recovery"] == 1
+
+
+def test_bracket_replay_open_first_mirrored_and_tick_grid_quantization(tmp_path):
+    n = 12
+    # Fractional horizon_vol=1.4 -> stop_vol=1.0 => 1 tick, target_vol=1.15 => round(1.61)=2 ticks.
+    vol = np.full(n, 1.4 * np.sqrt(60.0 / 4.0), dtype=np.float64)
+
+    for side, open_bar, high_bar, low_bar, expected_stop, expected_target, expected_fill in (
+        (1, 1_003, 1_003, 998, 999, 1_002, 1_003),
+        (-1, 997, 1_002, 997, 1_001, 998, 997),
+    ):
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, :4] = 1_000
+        raw[:, 4] = 1
+        gate = np.zeros(n, dtype=np.float64)
+        gate[0] = 1.0
+        # Enter at bar 1 open (1000). Bar 2 opens past target and trades through stop.
+        raw[2, 0] = open_bar
+        raw[2, 1] = high_bar
+        raw[2, 2] = low_bar
+        raw[2, 3] = open_bar
+
+        sub = tmp_path / f"side_{side}"
+        pin = _make_dataset(
+            sub,
+            "GC",
+            [dict(day="2021-11-23", raw=raw, cols=dict(gate=gate, vol_ticks=vol))],
+            ("gate", "vol_ticks"),
+        )
+        spec = dict(
+            product="GC",
+            pins={"GC": pin},
+            condition="gate = 1",
+            inputs=["gate"],
+            start="2021-11-23",
+            end="2021-11-23",
+            horizon_seconds=4,
+            side=side,
+            round_trip_ticks=0.0,
+            stop_vol=1.0,
+            target_vol=1.15,
+        )
+        cfg = sub / "spec.json"
+        cfg.write_text(json.dumps(spec))
+        run_path = second_study.run(sub, cfg, sub / "runs", replay=True)
+        trades = [
+            json.loads(line) for line in (run_path.parent / "trades.jsonl").read_text().splitlines()
+        ]
+        assert len(trades) == 1
+        assert trades[0]["stop_price"] == expected_stop
+        assert trades[0]["target_price"] == expected_target
+        assert trades[0]["exit_reason"] == "target"
+        assert trades[0]["ambiguous"] is False
+        assert trades[0]["exit_price"] == expected_fill
+        assert trades[0]["gross_ticks"] == pytest.approx(3.0)
+
+
+def test_screen_rejects_missing_product_coverage_and_what_followed_uses_common_unit(tmp_path):
+    store = tmp_path / "seconds"
+    looks_path = tmp_path / "looks.jsonl"
+    rng = np.random.default_rng(321)
+    gc_days, es_days = [], []
+    cur = date(2021, 10, 1)
+    while len(gc_days) < 5:
+        if cur.weekday() < 5:
+            day = cur.isoformat()
+            n = 100
+            alpha_gc = rng.normal(0.0, 1.0, size=n)
+            close_gc = np.full(n, 5_000, dtype=np.int64)
+            for i in range(n - 5):
+                close_gc[i + 5] = close_gc[i] + round(4.0 * float(alpha_gc[i]))
+            raw_gc = np.zeros((n, 6), dtype=np.int64)
+            raw_gc[:, :4] = close_gc[:, None]
+            raw_gc[:, 4] = 1
+            gc_days.append(
+                dict(day=day, raw=raw_gc, cols=dict(alpha=alpha_gc, vol_ticks=np.full(n, 4.0)))
+            )
+
+            # ES has a constant feature (undefined rank correlation) and NO vol_ticks column.
+            close_es = np.full(n, 4_000, dtype=np.int64)
+            raw_es = np.zeros((n, 6), dtype=np.int64)
+            raw_es[:, :4] = close_es[:, None]
+            raw_es[:, 4] = 1
+            es_days.append(dict(day=day, raw=raw_es, cols=dict(alpha=np.ones(n))))
+        cur += timedelta(days=1)
+
+    _make_dataset(store, "GC", gc_days, ("alpha", "vol_ticks"))
+    _make_dataset(store, "ES", es_days, ("alpha",))
+
+    # 1. Multi-product screen with ES undefined must NOT pass on GC alone.
+    screen = second_screen.screen_features(
+        store,
+        ["GC", "ES"],
+        features=["alpha"],
+        horizons=(5,),
+        sample_seconds=1,
+        min_rows=20,
+        resamples=100,
+        looks=looks_path,
+    )
+    row = screen["rows"][0]
+    assert row["products"]["GC"] is not None and row["products"]["GC"] > 0.5
+    assert row["products"]["ES"] is None
+    assert row["requested_products"] == 2
+    assert row["defined_products"] == 1
+    assert row["required_agreement"] == 2
+    assert row["missing_products"] == ["ES"]
+    assert row["insufficient_coverage"] is True
+    assert row["passed"] is False
+
+    # 2. what_followed with GC having vol_ticks=4.0 and ES lacking vol_ticks must use raw ticks
+    # for BOTH products (not normalize GC to 1.0 and leave ES at 4.0).
+    store_u = tmp_path / "seconds_units"
+    n = 20
+    # Both GC and ES move +4 ticks over horizon=2 on every decision row.
+    close_drift = 1_000 + 2 * np.arange(n, dtype=np.int64)
+    raw_drift = np.zeros((n, 6), dtype=np.int64)
+    raw_drift[:, :4] = close_drift[:, None]
+    raw_drift[:, 4] = 1
+    _make_dataset(
+        store_u,
+        "GC",
+        [
+            dict(
+                day="2021-10-01",
+                raw=raw_drift,
+                cols=dict(flag=np.ones(n), vol_ticks=np.full(n, 4.0)),
+            ),
+            dict(
+                day="2021-10-04",
+                raw=raw_drift,
+                cols=dict(flag=np.ones(n), vol_ticks=np.full(n, 4.0)),
+            ),
+        ],
+        ("flag", "vol_ticks"),
+    )
+    _make_dataset(
+        store_u,
+        "ES",
+        [
+            dict(day="2021-10-01", raw=raw_drift, cols=dict(flag=np.ones(n))),
+            dict(day="2021-10-04", raw=raw_drift, cols=dict(flag=np.ones(n))),
+        ],
+        ("flag",),
+    )
+    card = second_screen.what_followed(
+        store_u,
+        ["GC", "ES"],
+        "flag = 1",
+        horizons=(2,),
+        sample_seconds=1,
+        resamples=50,
+        looks=looks_path,
+    )
+    assert card["units"] == "ticks"
+    assert card["horizons"]["2"]["match"]["mean"] == pytest.approx(4.0)
+    assert card["by_product"]["2"][0]["match"]["mean"] == pytest.approx(4.0)
+    assert card["by_product"]["2"][1]["match"]["mean"] == pytest.approx(4.0)
+
+
+def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from backtest_runner.bar_cli import main
+
+    store = tmp_path / "seconds"
+    looks_path = tmp_path / "looks.jsonl"
+    rng = np.random.default_rng(77)
+    gc_days, zn_days_v1, zn_days_v2 = [], [], []
+    cur = date(2021, 10, 1)
+    while len(gc_days) < 4:
+        if cur.weekday() < 5:
+            day = cur.isoformat()
+            n = 80
+            zn_mom_v1 = rng.normal(0.0, 1.0, size=n)
+            zn_mom_v2 = -zn_mom_v1  # Opposite sign in v2 revision!
+            close_gc = np.full(n, 3_000, dtype=np.int64)
+            for i in range(n - 5):
+                close_gc[i + 5] = close_gc[i] + round(4.0 * float(zn_mom_v1[i]))
+            raw_gc = np.zeros((n, 6), dtype=np.int64)
+            raw_gc[:, :4] = close_gc[:, None]
+            raw_gc[:, 4] = 1
+            raw_zn = np.zeros((n, 6), dtype=np.int64)
+            raw_zn[:, :4] = 1_000
+            raw_zn[:, 4] = 1
+            gc_days.append(dict(day=day, raw=raw_gc, cols=dict(vol_ticks=np.full(n, 2.0))))
+            zn_days_v1.append(dict(day=day, raw=raw_zn, cols=dict(mom_60=zn_mom_v1)))
+            zn_days_v2.append(dict(day=day, raw=raw_zn, cols=dict(mom_60=zn_mom_v2)))
+        cur += timedelta(days=1)
+
+    pin_gc = _make_dataset(store, "GC", gc_days, ("vol_ticks", "peer_ZN_mom_60"))
+    pin_zn_v1 = _make_dataset(store, "ZN", zn_days_v1, ("mom_60",))
+
+    # 1. Run GC-only screen & what-followed on peer_ZN_mom_60 against ZN v1.
+    screen1 = second_screen.screen_features(
+        store,
+        ["GC"],
+        features=["peer_ZN_mom_60"],
+        horizons=(5,),
+        sample_seconds=1,
+        min_rows=20,
+        resamples=50,
+        looks=looks_path,
+    )
+    assert screen1["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
+    assert screen1["rows"][0]["ic"] > 0.5
+
+    card1 = second_screen.what_followed(
+        store,
+        ["GC"],
+        "peer_ZN_mom_60 > 0.5",
+        horizons=(5,),
+        sample_seconds=1,
+        resamples=50,
+        looks=looks_path,
+    )
+    assert card1["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
+    assert card1["horizons"]["5"]["match"]["mean"] > 0
+
+    # 2. Advance ZN's `current` pointer to v2 (opposite sign) using separate day folders.
+    prod_zn = store / "ZN"
+    days_v2 = {}
+    ordinal = 1
+    for idx, spec in enumerate(zn_days_v2):
+        day = spec["day"]
+        day_dir = prod_zn / f"{day}_v2"
+        day_dir.mkdir(parents=True, exist_ok=True)
+        file = day_dir / "rows.npz"
+        np.savez(file, raw=spec["raw"], **spec["cols"])
+        start_ns = idx * 86_400 * SECOND
+        days_v2[day] = dict(
+            id=f"{day}_v2",
+            rows_sha=digest(file),
+            segments=[[start_ns, start_ns + len(spec["raw"]) * SECOND]],
+            first=ordinal,
+            symbol="ZNZ1",
+            delivery="2021-12",
+            status="active",
+            first_other_opens={},
+            tick=1,
+        )
+        ordinal += len(spec["raw"])
+    seal_v2 = dict(
+        format=FORMAT, product="ZN", edition="fixture", days=days_v2, features={"mom_60": {}}
+    )
+    pin_zn_v2 = fingerprint(seal_v2)
+    (prod_zn / (pin_zn_v2 + ".json")).write_text(json.dumps(seal_v2))
+    (prod_zn / "current").write_text(pin_zn_v2)
+    assert pin_zn_v2 != pin_zn_v1
+
+    # 3. Retry both commands via CLI with saved `--pins` and verify exact digest reproduction.
+    saved_pins_json = json.dumps(screen1["pins"])
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-screen",
+            "GC",
+            "--features",
+            "peer_ZN_mom_60",
+            "--horizons",
+            "5",
+            "--sample-seconds",
+            "1",
+            "--min-rows",
+            "20",
+            "--resamples",
+            "50",
+            "--pins",
+            saved_pins_json,
+            "--store",
+            str(store),
+            "--looks",
+            str(looks_path),
+        ],
+    )
+    main()
+    screen2 = json.loads(capsys.readouterr().out)
+    assert screen2["rows"][0]["ic"] == pytest.approx(screen1["rows"][0]["ic"])
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-what-followed",
+            "GC",
+            "--where",
+            "peer_ZN_mom_60 > 0.5",
+            "--horizons",
+            "5",
+            "--sample-seconds",
+            "1",
+            "--resamples",
+            "50",
+            "--pins",
+            saved_pins_json,
+            "--store",
+            str(store),
+            "--looks",
+            str(looks_path),
+        ],
+    )
+    main()
+    card2 = json.loads(capsys.readouterr().out)
+    assert card2["horizons"]["5"]["match"]["mean"] == pytest.approx(
+        card1["horizons"]["5"]["match"]["mean"]
+    )
+
+    logged = [json.loads(line) for line in looks_path.read_text().splitlines()]
+    assert len(logged) == 4
+    assert logged[0]["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
+    assert logged[1]["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
+    assert logged[2]["digest"] == logged[0]["digest"]
+    assert logged[3]["digest"] == logged[1]["digest"]

@@ -151,6 +151,63 @@ def test_forward_bracket_short_side_and_one_tick_floor():
     assert not ambig[0]
 
 
+def test_forward_bracket_open_first_and_tick_grid_quantization():
+    # Mirrored long and short: open already crosses target, then bar trades past stop.
+    # Must resolve at bar open as target with ambiguous=False (never reversed to stop).
+    n = 6
+    eligible = np.ones(n, dtype=bool)
+    # horizon=3, horizon_vol = 2.0 -> stop=2, target=4 (exact whole ticks)
+    vol = np.full(n, 2.0 * np.sqrt(60.0 / 3.0), dtype=np.float64)
+
+    raw_long = np.zeros((n, 6), dtype=np.int64)
+    raw_long[:, :4] = 100
+    raw_long[:, 4] = 1
+    # Entry close=100, stop=98, target=104. Bar 1 opens at 105 (past target) and trades down to 97.
+    raw_long[1, 0] = 105
+    raw_long[1, 1] = 105
+    raw_long[1, 2] = 97
+    raw_long[1, 3] = 98
+    hit_l, pnl_l, rsn_l, amb_l = second_model.forward_bracket(
+        raw_long, eligible, vol, horizon=3, stop_vol=1.0, target_vol=2.0, side=1, tick=1
+    )
+    assert hit_l[0] == 1.0
+    assert pnl_l[0] == pytest.approx(5.0)
+    assert rsn_l[0] == second_model.EXIT_TARGET
+    assert not amb_l[0]
+
+    raw_short = np.zeros((n, 6), dtype=np.int64)
+    raw_short[:, :4] = 100
+    raw_short[:, 4] = 1
+    # Entry close=100, stop=102, target=96. Bar 1 opens at 95 (past target) and trades up to 103.
+    raw_short[1, 0] = 95
+    raw_short[1, 1] = 103
+    raw_short[1, 2] = 95
+    raw_short[1, 3] = 102
+    hit_s, pnl_s, rsn_s, amb_s = second_model.forward_bracket(
+        raw_short, eligible, vol, horizon=3, stop_vol=1.0, target_vol=2.0, side=-1, tick=1
+    )
+    assert hit_s[0] == 1.0
+    assert pnl_s[0] == pytest.approx(5.0)
+    assert rsn_s[0] == second_model.EXIT_TARGET
+    assert not amb_s[0]
+
+    # Fractional distances quantize to nearest whole tick (min 1 tick):
+    # scale=1.4 -> stop_vol=1.0 => round(1.4)=1 tick; target_vol=1.15 => round(1.61)=2 ticks.
+    vol_frac = np.full(n, 1.4 * np.sqrt(60.0 / 3.0), dtype=np.float64)
+    assert second_model.bracket_distances_ticks(vol_frac[0], 3, 1.0, 1.15) == (1, 2)
+    raw_frac = np.zeros((n, 6), dtype=np.int64)
+    raw_frac[:, :4] = 100
+    raw_frac[:, 4] = 1
+    raw_frac[1, 1] = 102  # reaches quantized 2-tick target at 102 (not fractional 101.61)
+    hit_f, pnl_f, rsn_f, amb_f = second_model.forward_bracket(
+        raw_frac, eligible, vol_frac, horizon=3, stop_vol=1.0, target_vol=1.15, side=1, tick=1
+    )
+    assert hit_f[0] == 1.0
+    assert pnl_f[0] == pytest.approx(2.0)
+    assert rsn_f[0] == second_model.EXIT_TARGET
+    assert not amb_f[0]
+
+
 def test_gbdt_regressor_and_classifier_learn_nonlinear_patterns_with_nans():
     rng = np.random.default_rng(42)
     n_train, n_test = 400, 200

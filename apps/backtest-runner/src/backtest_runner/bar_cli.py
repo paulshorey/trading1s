@@ -45,6 +45,24 @@ def _parse_int_csv(text, label):
         raise ValueError(f"{label} must be comma-separated integers, got {text!r}") from None
 
 
+def _parse_pins(text):
+    if text is None:
+        return None
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        raise ValueError(
+            f"--pins must be a JSON object mapping product to revision, got {text!r}"
+        ) from None
+    if (
+        not isinstance(parsed, dict)
+        or not parsed
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in parsed.items())
+    ):
+        raise ValueError("--pins must be a non-empty JSON object of {product: revision} strings")
+    return parsed
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="research", description="Databento OHLCV-1s research")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -102,6 +120,9 @@ def main() -> None:
     screen_cmd.add_argument("--min-rows", type=int, default=30)
     screen_cmd.add_argument("--resamples", type=int, default=300)
     screen_cmd.add_argument("--seed", type=int, default=2026)
+    screen_cmd.add_argument(
+        "--pins", help='JSON object mapping product to revision, e.g. \'{"GC":"..."}\''
+    )
     screen_cmd.add_argument("--looks", type=Path, help="Path to looks.jsonl log")
     screen_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
 
@@ -124,6 +145,9 @@ def main() -> None:
     followed_cmd.add_argument("--cost-ticks", type=float, default=0.0)
     followed_cmd.add_argument("--resamples", type=int, default=500)
     followed_cmd.add_argument("--seed", type=int, default=2026)
+    followed_cmd.add_argument(
+        "--pins", help='JSON object mapping product to revision, e.g. \'{"GC":"..."}\''
+    )
     followed_cmd.add_argument("--looks", type=Path, help="Path to looks.jsonl log")
     followed_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
     inspect_cmd = sub.add_parser(
@@ -404,6 +428,7 @@ def main() -> None:
                 features=feats,
                 horizons=_parse_int_csv(args.horizons, "--horizons"),
                 sample_seconds=args.sample_seconds,
+                pins=_parse_pins(args.pins),
                 start=args.start,
                 end=args.end,
                 min_rows=args.min_rows,
@@ -422,6 +447,7 @@ def main() -> None:
                 args.where,
                 horizons=_parse_int_csv(args.horizons, "--horizons"),
                 sample_seconds=args.sample_seconds,
+                pins=_parse_pins(args.pins),
                 start=args.start,
                 end=args.end,
                 cost_ticks=args.cost_ticks,

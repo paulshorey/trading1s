@@ -13,14 +13,44 @@ from . import second_data, second_study
 from .feature_archive import fingerprint
 from .session_pilot import digest
 
+_EXTRA_KEYS = ("pnl_ticks", "exit_reason", "ambiguous", "scale", "stop_dist", "target_dist")
 
-def _bracket_payoff_summary(proba, y_true, extra, cost):
-    expected_gross = proba * extra["target_dist"] - (1.0 - proba) * extra["stop_dist"]
+
+def _bracket_payoff_params(y_train, extra_train):
+    """Estimate causal per-horizon-vol conditional payoffs from training outcomes."""
+    hit_mask = y_train > 0.5
+    miss_mask = ~hit_mask
+    scale = extra_train["scale"]
+    pnl = extra_train["pnl_ticks"]
+    hit_payoff_per_vol = (
+        float(np.mean(pnl[hit_mask] / scale[hit_mask]))
+        if hit_mask.any()
+        else float(np.mean(extra_train["target_dist"] / scale))
+    )
+    miss_payoff_per_vol = (
+        float(np.mean(pnl[miss_mask] / scale[miss_mask]))
+        if miss_mask.any()
+        else float(-np.mean(extra_train["stop_dist"] / scale))
+    )
+    return hit_payoff_per_vol, miss_payoff_per_vol
+
+
+def _bracket_payoff_summary(
+    expected_gross,
+    y_true,
+    extra,
+    cost,
+    *,
+    hit_payoff_per_vol=None,
+    miss_payoff_per_vol=None,
+):
     expected_net = expected_gross - cost
     realized_gross = extra["pnl_ticks"]
     realized_net = realized_gross - cost
     take = expected_net > 0.0
-    return dict(
+    reason = extra["exit_reason"]
+    summary = dict(
+        payoff_estimate_source="training_conditional_outcomes",
         cost_ticks=float(cost),
         expected_gross_ticks_mean=float(np.mean(expected_gross)),
         expected_net_ticks_mean=float(np.mean(expected_net)),
@@ -36,7 +66,17 @@ def _bracket_payoff_summary(proba, y_true, extra, cost):
         else None,
         positive_ev_hit_rate=float((y_true[take] > 0.5).mean()) if take.any() else None,
         ambiguous_count=int(extra["ambiguous"].sum()),
+        exit_reasons=dict(
+            target=int((reason == second_model.EXIT_TARGET).sum()),
+            stop=int((reason == second_model.EXIT_STOP).sum()),
+            time=int((reason == second_model.EXIT_TIME).sum()),
+        ),
     )
+    if hit_payoff_per_vol is not None:
+        summary["train_hit_payoff_per_vol"] = float(hit_payoff_per_vol)
+    if miss_payoff_per_vol is not None:
+        summary["train_miss_payoff_per_vol"] = float(miss_payoff_per_vol)
+    return summary
 
 
 def _concat_days(loaded, days, width, is_bracket):
@@ -50,6 +90,7 @@ def _concat_days(loaded, days, width, is_bracket):
                 pnl_ticks=np.empty(0, dtype=np.float64),
                 exit_reason=np.empty(0, dtype=np.int8),
                 ambiguous=np.empty(0, dtype=bool),
+                scale=np.empty(0, dtype=np.float64),
                 stop_dist=np.empty(0, dtype=np.float64),
                 target_dist=np.empty(0, dtype=np.float64),
             )
@@ -61,10 +102,9 @@ def _concat_days(loaded, days, width, is_bracket):
     y_all = np.concatenate(ys, axis=0)
     if not is_bracket:
         return x_all, y_all, None
-    keys = ("pnl_ticks", "exit_reason", "ambiguous", "stop_dist", "target_dist")
     extra_all = {
         k: np.concatenate([loaded[d][2][k] for d in days if len(loaded[d][1])], axis=0)
-        for k in keys
+        for k in _EXTRA_KEYS
     }
     return x_all, y_all, extra_all
 
@@ -74,6 +114,7 @@ def _fit_and_score(
     target,
     x_train,
     y_train,
+    extra_train,
     x_test,
     y_test,
     extra_test,
@@ -118,6 +159,7 @@ def _fit_and_score(
             model=model_summary,
             pred=pred,
             baseline_pred=np.full(len(y_test), train_mean, dtype=np.float64),
+            expected_gross=None,
             test=test_block,
             baseline=base_block,
             bracket=None,
@@ -145,7 +187,18 @@ def _fit_and_score(
         model_summary = dict(**fitted, clipped_probability=True, training_prevalence=prevalence)
 
     cm = second_model.classification_metrics(y_test, proba, prevalence)
-    payoff = _bracket_payoff_summary(proba, y_test, extra_test, cost)
+    hit_payoff_per_vol, miss_payoff_per_vol = _bracket_payoff_params(y_train, extra_train)
+    expected_gross = extra_test["scale"] * (
+        proba * hit_payoff_per_vol + (1.0 - proba) * miss_payoff_per_vol
+    )
+    payoff = _bracket_payoff_summary(
+        expected_gross,
+        y_test,
+        extra_test,
+        cost,
+        hit_payoff_per_vol=hit_payoff_per_vol,
+        miss_payoff_per_vol=miss_payoff_per_vol,
+    )
     test_block = dict(
         brier=cm["brier"],
         log_loss=cm["log_loss"],
@@ -167,6 +220,7 @@ def _fit_and_score(
         model=model_summary,
         pred=proba,
         baseline_pred=np.full(len(y_test), prevalence, dtype=np.float64),
+        expected_gross=expected_gross,
         test=test_block,
         baseline=base_block,
         bracket=payoff,
@@ -329,13 +383,18 @@ def run(
     is_bracket = target == "bracket"
 
     # Load each clearing date once so expanding walk-forward folds reuse cached examples.
+    # Build one estimator-independent readiness mask from the current condition, target
+    # prerequisites, and declared lagged inputs so ridge and GBDT evaluate identical rows.
     loaded = {}
     for day in all_days:
         rows = strategy.data.day(day, fetch_required)
         match, defined = conditions.evaluate(strategy.clauses, rows.values.__getitem__)
-        ready = rows.ready(fetch_required) & defined
-        ordinal = strategy.days[day]["first"] + np.arange(len(ready))
-        signal = ready & match & (ordinal % strategy.stride == 0)
+        base_ready = rows.eligible & defined
+        if is_bracket:
+            vol_cur = np.asarray(rows.values["vol_ticks"], dtype=np.float64)
+            base_ready = base_ready & np.isfinite(vol_cur) & (vol_cur > 0.0)
+        ordinal = strategy.days[day]["first"] + np.arange(len(base_ready))
+        signal = base_ready & match & (ordinal % strategy.stride == 0)
         tick = strategy.days[day]["tick"]
         if not is_bracket:
             labels = second_study.forward_ticks(rows, strategy.horizon, tick)
@@ -355,17 +414,18 @@ def run(
             )
             keep = signal & np.isfinite(hit) & np.isfinite(pnl)
             y = hit[keep]
-            vol_kept = rows.values["vol_ticks"][keep]
+            vol_kept = np.asarray(rows.values["vol_ticks"][keep], dtype=np.float64)
             scale = np.maximum(1.0, vol_kept * math.sqrt(strategy.horizon / 60.0))
             extra = dict(
                 pnl_ticks=pnl[keep],
                 exit_reason=reason[keep],
                 ambiguous=ambig[keep],
-                stop_dist=np.maximum(1.0, sv * scale),
-                target_dist=np.maximum(1.0, tv * scale),
+                scale=scale,
+                stop_dist=np.maximum(1.0, np.rint(sv * scale)),
+                target_dist=np.maximum(1.0, np.rint(tv * scale)),
             )
         x, _ = second_model.build_lagged_matrix(rows.values, names, checked_lags, keep)
-        if model_type == "ridge" and len(x):
+        if len(x):
             finite = np.all(np.isfinite(x), axis=1)
             x = x[finite]
             y = y[finite]
@@ -377,7 +437,7 @@ def run(
         format="second-fit.v2",
         algorithm="hist-gbdt" if model_type == "gbdt" else "standardized ridge",
         model_type=model_type,
-        target="volatility-scaled bracket target-hit"
+        target="close-based volatility-scaled bracket excursion (no fills)"
         if is_bracket
         else "side-adjusted close-to-close ticks",
         target_kind=target,
@@ -409,13 +469,19 @@ def run(
         identity["sklearn"] = sklearn.__version__
     if is_bracket:
         identity["bracket_spec"] = dict(stop_vol=sv, target_vol=tv)
+        identity["bracket_target_definition"] = dict(
+            entry="decision_close",
+            timeout="horizon_close",
+            tick_rounding="nearest_integer_min_1",
+            fills=False,
+        )
     if walk_forward_days is not None:
         identity["walk_forward_days"] = walk_forward_days
 
     if walk_forward_days is None:
         train_days = [d for d in all_days if d < first_test]
         test_days = [d for d in all_days if d >= first_test]
-        x_train, y_train, _ = _concat_days(loaded, train_days, width, is_bracket)
+        x_train, y_train, extra_train = _concat_days(loaded, train_days, width, is_bracket)
         x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
         if len(y_train) < 2:
             raise ValueError("Fitting needs at least two eligible training examples")
@@ -428,6 +494,7 @@ def run(
             target,
             x_train,
             y_train,
+            extra_train,
             x_test,
             y_test,
             extra_test,
@@ -454,14 +521,14 @@ def run(
         eval_days[k : k + walk_forward_days] for k in range(0, len(eval_days), walk_forward_days)
     ]
     folds = []
-    oos_y, oos_pred, oos_base, oos_extra = [], [], [], []
+    oos_y, oos_pred, oos_base, oos_extra, oos_expected_gross = [], [], [], [], []
     last_model = None
     last_train_count = 0
     last_fit_through = None
 
     for fold_idx, test_days in enumerate(chunks):
         train_days = [d for d in all_days if d < test_days[0]]
-        x_train, y_train, _ = _concat_days(loaded, train_days, width, is_bracket)
+        x_train, y_train, extra_train = _concat_days(loaded, train_days, width, is_bracket)
         x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
         if len(y_train) < 2 or len(y_test) == 0:
             folds.append(
@@ -481,6 +548,7 @@ def run(
             target,
             x_train,
             y_train,
+            extra_train,
             x_test,
             y_test,
             extra_test,
@@ -507,6 +575,7 @@ def run(
         oos_base.append(scored["baseline_pred"])
         if is_bracket:
             oos_extra.append(extra_test)
+            oos_expected_gross.append(scored["expected_gross"])
         last_model = scored["model"]
         last_train_count = len(y_train)
         last_fit_through = train_days[-1]
@@ -532,10 +601,12 @@ def run(
         )
         pooled_bracket = None
     else:
-        keys = ("pnl_ticks", "exit_reason", "ambiguous", "stop_dist", "target_dist")
-        merged_extra = {k: np.concatenate([e[k] for e in oos_extra]) for k in keys}
+        merged_extra = {k: np.concatenate([e[k] for e in oos_extra]) for k in _EXTRA_KEYS}
+        pooled_expected_gross = np.concatenate(oos_expected_gross)
         pcm = second_model.classification_metrics(pooled_y, pooled_pred, pooled_base)
-        pooled_bracket = _bracket_payoff_summary(pooled_pred, pooled_y, merged_extra, strategy.cost)
+        pooled_bracket = _bracket_payoff_summary(
+            pooled_expected_gross, pooled_y, merged_extra, strategy.cost
+        )
         pooled_test = dict(
             brier=pcm["brier"],
             log_loss=pcm["log_loss"],
