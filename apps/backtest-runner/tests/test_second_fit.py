@@ -339,6 +339,40 @@ def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, mo
             "-1",
         )
     assert "non-negative" in capsys.readouterr().err
+    # GBDT enforces scikit-learn's 2**32 - 1 upper bound before opening data; 2**32 - 1 succeeds.
+    with pytest.raises(SystemExit):
+        invoke(
+            monkeypatch,
+            capsys,
+            "second-fit",
+            config,
+            tmp_path / "cli_seed_overflow",
+            "--model",
+            "gbdt",
+            "--target",
+            "ticks",
+            "--test-start",
+            day_list[2],
+            "--seed",
+            str(2**32),
+        )
+    assert "2**32" in capsys.readouterr().err
+    max_seed_out = invoke(
+        monkeypatch,
+        capsys,
+        "second-fit",
+        config,
+        tmp_path / "cli_seed_max",
+        "--model",
+        "gbdt",
+        "--target",
+        "ticks",
+        "--test-start",
+        day_list[2],
+        "--seed",
+        str(2**32 - 1),
+    )
+    assert json.loads(max_seed_out.read_text())["seed"] == 2**32 - 1
 
     # Omitting both --test-start and --walk-forward-days exits cleanly with an error.
     with pytest.raises(SystemExit):

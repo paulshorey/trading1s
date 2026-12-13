@@ -253,6 +253,24 @@ def test_forward_bracket_open_first_and_tick_grid_quantization():
     assert ac[0] == amb_l[0] and not ac[1:].any()
     assert np.isnan(hc[1:]).all() and (rc[1:] == second_model.EXIT_NONE).all()
 
+    # Side arrays must be validated BEFORE casting to int8 (no 255 -> -1 wrap or 0.5 -> 0 drop).
+    for bad_side in (
+        np.full(n, 255, dtype=np.int64),
+        np.full(n, 0.5, dtype=np.float64),
+        np.full(n, True, dtype=np.bool_),
+    ):
+        with pytest.raises(ValueError, match="side"):
+            second_model.forward_bracket(
+                raw_long,
+                eligible,
+                vol,
+                horizon=3,
+                stop_vol=1.0,
+                target_vol=2.0,
+                side=bad_side,
+                tick=1,
+            )
+
 
 def test_gbdt_regressor_and_classifier_learn_nonlinear_patterns_with_nans():
     rng = np.random.default_rng(42)
@@ -288,6 +306,8 @@ def test_gbdt_regressor_and_classifier_learn_nonlinear_patterns_with_nans():
     assert sum(b["count"] for b in cm["calibration_bins"]) == n_test
     json.dumps(cm, allow_nan=False)
 
-    # Single-class fallback should not crash.
+    # Single-class fallback should not crash, and out-of-range seeds are rejected before fallback.
     const_clf = second_model.fit_gbdt_classifier(x_train, np.zeros(n_train), seed=2026)
     np.testing.assert_equal(second_model.predict_gbdt_proba(const_clf, x_test), 0.0)
+    with pytest.raises(ValueError, match="2\\*\\*32"):
+        second_model.fit_gbdt_classifier(x_train, np.zeros(n_train), seed=2**32)

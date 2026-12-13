@@ -395,13 +395,19 @@ def forward_bracket(
         raise ValueError("tick must be a positive finite number")
 
     if np.ndim(side) == 0:
-        if side not in (-1, 1):
+        if isinstance(side, (bool, np.bool_)) or side not in (-1, 1):
             raise ValueError("side must be -1 or +1")
         sides = np.full(n, int(side), dtype=np.int8)
     else:
-        sides = np.ascontiguousarray(side, dtype=np.int8)
-        if sides.shape != (n,) or not np.isin(sides, (-1, 0, 1)).all():
+        raw_sides = np.asarray(side)
+        if (
+            raw_sides.shape != (n,)
+            or np.issubdtype(raw_sides.dtype, np.bool_)
+            or not np.issubdtype(raw_sides.dtype, np.number)
+            or not ((raw_sides == -1) | (raw_sides == 0) | (raw_sides == 1)).all()
+        ):
             raise ValueError("side array must have length n with values in {-1, 0, 1}")
+        sides = np.ascontiguousarray(raw_sides, dtype=np.int8)
 
     if candidates is None:
         cand_arr = np.ones(n, dtype=np.bool_)
@@ -450,9 +456,17 @@ def _prepare_gbdt_inputs(x, y):
     return x_arr[known], y_arr[known]
 
 
+GBDT_MAX_SEED = 2**32 - 1
+
+
 def _gbdt_params(n_samples, seed, overrides):
+    if isinstance(seed, (bool, np.bool_)) or not isinstance(seed, (int, np.integer)):
+        raise ValueError("seed must be an integer between 0 and 2**32 - 1")
+    seed_int = int(seed)
+    if seed_int < 0 or seed_int > GBDT_MAX_SEED:
+        raise ValueError("seed must be an integer between 0 and 2**32 - 1")
     params = dict(GBDT_DEFAULTS)
-    params["random_state"] = int(seed)
+    params["random_state"] = seed_int
     if "min_samples_leaf" not in overrides:
         params["min_samples_leaf"] = min(params["min_samples_leaf"], max(2, n_samples // 10))
     params.update(overrides)

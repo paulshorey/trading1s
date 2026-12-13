@@ -269,21 +269,15 @@ def what_followed(
             vol = rows.values["vol_ticks"] if used_vol_units else None
             for h in horizon_list:
                 fwd_ticks = second_study.forward_ticks(rows, h, meta["tick"])
+                ticks_s = fwd_ticks[idx]
                 if used_vol_units:
-                    vol_s = np.asarray(vol[idx], dtype=np.float64)
-                    scale = np.where(
-                        np.isfinite(vol_s) & (vol_s > 0.0),
-                        np.maximum(1.0, vol_s * math.sqrt(h / 60.0)),
-                        np.nan,
+                    move_s, cost_s = research_stats.normalize_horizon_ticks(
+                        ticks_s, vol[idx], h, cost_ticks=cost_ticks
                     )
-                    ticks_s = fwd_ticks[idx]
-                    move_s = ticks_s / scale
-                    cost_s = cost_ticks / scale
                     fvol_s = research_stats.forward_log_vol(
                         rows.raw, rows.eligible, h, vol, meta["tick"]
                     )[idx]
                 else:
-                    ticks_s = fwd_ticks[idx]
                     move_s = ticks_s
                     cost_s = np.full(len(idx), cost_ticks, dtype=np.float64)
                     fvol_s = np.full(len(idx), np.nan, dtype=np.float64)
@@ -581,18 +575,11 @@ def screen_features(
             dates_buf.append(np.full(len(idx), day_int, dtype=np.int64))
             for name in feature_names:
                 feat_buf[name].append(np.asarray(rows.values[name][idx], dtype=np.float64))
-            vol_s = (
-                np.asarray(rows.values["vol_ticks"][idx], dtype=np.float64) if has_vol_all else None
-            )
+            vol_s = rows.values["vol_ticks"][idx] if has_vol_all else None
             for h in horizon_list:
                 fwd = second_study.forward_ticks(rows, h, meta["tick"])[idx]
                 if has_vol_all:
-                    scale = np.where(
-                        np.isfinite(vol_s) & (vol_s > 0.0),
-                        np.maximum(1.0, vol_s * math.sqrt(h / 60.0)),
-                        np.nan,
-                    )
-                    fwd = fwd / scale
+                    fwd = research_stats.normalize_horizon_ticks(fwd, vol_s, h)
                 y_buf[h].append(fwd)
 
         if not dates_buf:
@@ -758,14 +745,17 @@ def screen_features(
     empty_joint_intersection = any(v["empty_joint_intersection"] for v in horizon_coverage.values())
     empty_intersection_features = sorted(all_empty_culprits)
 
-    rows_out.sort(
-        key=lambda r: (
-            r["t_stat"] is None,
-            -(abs(r["t_stat"]) if r["t_stat"] is not None else -1.0),
-            r["feature"],
-            r["horizon_seconds"],
-        )
-    )
+    def _rank_key(row):
+        # Verified zero-SE passes have infinite signal-to-noise (JSON-safe t_stat=None), so rank
+        # them ahead of finite t-statistics, followed by finite t-statistics, then undefined rows.
+        t_stat = row["t_stat"]
+        if row["passed"] and t_stat is None and row["se"] is not None and row["ic"] is not None:
+            return (0, -abs(row["ic"]), row["feature"], row["horizon_seconds"])
+        if t_stat is not None:
+            return (1, -abs(t_stat), row["feature"], row["horizon_seconds"])
+        return (2, 0.0, row["feature"], row["horizon_seconds"])
+
+    rows_out.sort(key=_rank_key)
     used_pins = _dependency_pins(product_list, feature_names, resolved_pins)
     provenance = _calculation_provenance()
     request = dict(

@@ -6,6 +6,8 @@ re-derived for each resample from per-date sums, which keeps a screen of hundred
 pairs fast. Nothing here fits a model.
 """
 
+import math
+
 import numpy as np
 from scipy.stats import rankdata
 
@@ -114,6 +116,25 @@ def walk_forward_years(years, first_test, minimum_train=4):
 
 def _finite_float(value):
     return float(value) if value is not None and np.isfinite(value) else None
+
+
+def horizon_vol_scale(vol_ticks, horizon):
+    """Horizon-scaled volatility in ticks with 1-tick floor; NaN where `vol_ticks` is invalid."""
+    vol = np.asarray(vol_ticks, dtype=np.float64)
+    return np.where(
+        np.isfinite(vol) & (vol > 0.0),
+        np.maximum(1.0, vol * math.sqrt(horizon / 60.0)),
+        np.nan,
+    )
+
+
+def normalize_horizon_ticks(ticks, vol_ticks, horizon, *, cost_ticks=None):
+    """Normalize forward tick moves (and optional cost) by horizon-scaled volatility."""
+    scale = horizon_vol_scale(vol_ticks, horizon)
+    norm_ticks = np.asarray(ticks, dtype=np.float64) / scale
+    if cost_ticks is None:
+        return norm_ticks
+    return norm_ticks, float(cost_ticks) / scale
 
 
 def forward_log_vol(raw, eligible, horizon, vol_ticks, tick):

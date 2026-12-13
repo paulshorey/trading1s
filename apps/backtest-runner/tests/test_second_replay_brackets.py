@@ -1183,6 +1183,44 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_multi["t_stat"] is None
     assert row_multi["passed"] is True
 
+    # Verified zero-SE pass (JSON-safe t_stat=None) must rank ahead of finite-t failures and
+    # undefined features when screened together.
+    store_rank = tmp_path / "seconds_zero_se_rank"
+    rng_r = np.random.default_rng(19)
+    rank_days = []
+    for d in ("2021-10-01", "2021-10-04", "2021-10-05"):
+        rank_days.append(
+            dict(
+                day=d,
+                raw=raw,
+                cols=dict(
+                    perfect=alpha,
+                    weak_noise=rng_r.normal(0.0, 1.0, size=n),
+                    const_undef=np.ones(n, dtype=np.float64),
+                    vol_ticks=np.full(n, 2.0),
+                ),
+            )
+        )
+    _make_dataset(
+        store_rank, "GC", rank_days, ("perfect", "weak_noise", "const_undef", "vol_ticks")
+    )
+    rep_rank = second_screen.screen_features(
+        store_rank,
+        ["GC"],
+        features=["weak_noise", "const_undef", "perfect"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=50,
+        common_rows=False,
+        looks=looks_path,
+    )
+    ranked_names = [r["feature"] for r in rep_rank["rows"]]
+    assert ranked_names == ["perfect", "weak_noise", "const_undef"]
+    assert rep_rank["rows"][0]["passed"] is True and rep_rank["rows"][0]["t_stat"] is None
+    assert rep_rank["rows"][1]["t_stat"] is not None and rep_rank["rows"][1]["passed"] is False
+    assert rep_rank["rows"][2]["t_stat"] is None and rep_rank["rows"][2]["passed"] is False
+
     # Single date cannot estimate SE -> se is None -> must NOT pass.
     rep_one = second_screen.screen_features(
         store,

@@ -287,6 +287,8 @@ def run(
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
         raise ValueError("seed must be a non-negative integer")
     seed = int(seed)
+    if model_type == "gbdt" and seed > second_model.GBDT_MAX_SEED:
+        raise ValueError("seed for gbdt must be between 0 and 2**32 - 1")
 
     strategy = second_study.Strategy(root, spec_path)
     names = strategy.inputs
