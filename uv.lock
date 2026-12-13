@@ -179,6 +179,7 @@ dependencies = [
     { name = "numpy" },
     { name = "pandas-market-calendars" },
     { name = "psycopg", extra = ["binary"] },
+    { name = "pyarrow" },
     { name = "scikit-learn" },
     { name = "strategy-core" },
 ]
@@ -189,6 +190,7 @@ requires-dist = [
     { name = "numpy", specifier = ">=2.3" },
     { name = "pandas-market-calendars", specifier = ">=5.6" },
     { name = "psycopg", extras = ["binary"], specifier = ">=3.2" },
+    { name = "pyarrow", specifier = ">=20" },
     { name = "scikit-learn", specifier = ">=1.7" },
     { name = "strategy-core", editable = "lib/strategy-core" },
 ]

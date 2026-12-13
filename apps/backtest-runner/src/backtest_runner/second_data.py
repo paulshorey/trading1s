@@ -6,6 +6,7 @@ from bisect import bisect_left
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import lru_cache
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,7 @@ from strategy_core.market import PX, SECOND
 
 from .decision_view import session_clock
 from .feature_archive import fingerprint
-from .second_archive import FORMAT, STORE, calendar_intervals
+from .second_archive import EXACT_INT64_COLUMNS, FORMAT, MATRIX_COLUMNS, STORE, calendar_intervals
 from .session_pilot import digest
 
 LEVELS = (1, 5, 15, 30, 60, 300, 900, 3600, 14400, 86400)
@@ -53,6 +54,7 @@ def _verified(path, identity, expected):
 def columns(root, product, meta, names):
     rows_format = meta.get("rows_format", "npz")
     if rows_format == "parquet":
+        import pyarrow as pa
         import pyarrow.parquet as pq
 
         path = root / product / meta["id"] / "rows.parquet"
@@ -63,18 +65,16 @@ def columns(root, product, meta, names):
         requested = list(dict.fromkeys(names))
         if not requested:
             return {}
-        matrix_keys = ("raw", "candle_1m", "candle_1h")
-        exact_int_keys = ("instrument_id",)
         pq_cols = []
         for k in requested:
-            if k in matrix_keys:
+            if k in MATRIX_COLUMNS:
                 pq_cols.extend(f"{k}_{j}" for j in range(6))
             else:
                 pq_cols.append(k)
         table = pq.read_table(path, columns=pq_cols)
         out = {}
         for k in requested:
-            if k in matrix_keys:
+            if k in MATRIX_COLUMNS:
                 out[k] = np.column_stack(
                     [
                         table.column(f"{k}_{j}")
@@ -83,12 +83,14 @@ def columns(root, product, meta, names):
                         for j in range(6)
                     ]
                 )
-            elif k in exact_int_keys:
-                out[k] = table.column(k).to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
             else:
-                out[k] = (
-                    table.column(k).to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+                col = table.column(k)
+                dtype = (
+                    np.int64
+                    if k in EXACT_INT64_COLUMNS or pa.types.is_integer(col.type)
+                    else np.float64
                 )
+                out[k] = col.to_numpy(zero_copy_only=False).astype(dtype, copy=False)
         return out
     if rows_format != "npz":
         raise ValueError(f"Unsupported decision rows format: {rows_format!r}")
@@ -163,6 +165,8 @@ class Dataset:
         self.product = product
         self.pins = dict(pins)
         self.spec = manifest(self.root, product, self.pins[product])
+        dates = sorted(self.spec["days"])
+        self._previous_day = {d: prev for prev, d in pairwise(dates)}
 
     def day(self, day, required):
         unknown = set(required) - self.spec["features"].keys()
@@ -235,9 +239,14 @@ class Dataset:
         if not keys or not meta["delivery"]:
             return {}
         delivery = meta["delivery"]
-        dates = sorted(self.spec["days"])
-        index = bisect_left(dates, day)
-        previous = self.spec["days"][dates[index - 1]] if index else None
+        prev_map = getattr(self, "_previous_day", None)
+        if prev_map is not None:
+            prev_day = prev_map.get(day)
+            previous = self.spec["days"][prev_day] if prev_day is not None else None
+        else:
+            dates = sorted(self.spec["days"])
+            index = bisect_left(dates, day)
+            previous = self.spec["days"][dates[index - 1]] if index else None
         counts = {"daily_bars": 0, "volumes": 0}
         if previous and previous["tick"] == meta["tick"] and delivery in previous["warmed"]:
             warmup_map = previous.get("warmup_counts")

@@ -492,8 +492,9 @@ def _seconds_product_verified_in_active(
             if state_sha is not None and (not isinstance(state_sha, str) or not state_sha):
                 return False
             needs_state = state_sha is not None
+            has_null_state = "state_sha" in meta and state_sha is None
             needs_pivots = "pivots_sha" in meta
-            if needs_rows or needs_state or needs_pivots:
+            if needs_rows or needs_state or needs_pivots or has_null_state:
                 if not isinstance(part_id, str) or not part_id:
                     return False
                 active_part = active_prod / part_id
@@ -526,6 +527,10 @@ def _seconds_product_verified_in_active(
                 ):
                     return False
                 verified_part_files[part_id].add("state.npz")
+            elif has_null_state:
+                active_state = active_prod / part_id / "state.npz"
+                if active_state.exists() or active_state.is_symlink():
+                    return False
             if needs_pivots:
                 pivots_sha = meta.get("pivots_sha")
                 if not isinstance(pivots_sha, str) or not pivots_sha:

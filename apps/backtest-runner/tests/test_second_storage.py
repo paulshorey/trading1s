@@ -273,17 +273,18 @@ def test_parquet_vs_npz_equivalence_footprint_and_column_projection(tmp_path, mo
     second_data._verified.cache_clear()
 
 
-def test_periodic_checkpoints_month_end_resume_and_walkback_parity(tmp_path, monkeypatch):
+@pytest.mark.parametrize("storage", ("parquet", "npz"))
+def test_periodic_checkpoints_month_end_resume_and_walkback_parity(tmp_path, monkeypatch, storage):
     # Spans November -> December month-end boundary (2021-11-30 -> 2021-12-01).
     days = ("2021-11-29", "2021-11-30", "2021-12-01", "2021-12-02")
     source_dir, _, read_calls = _make_synthetic_multiday_source(
-        tmp_path, monkeypatch, days=days, n_seconds=900
+        tmp_path, monkeypatch, days=days, n_seconds=900, tag=f"src_{storage}"
     )
 
     # 1. Uninterrupted build in periodic mode.
-    dest_full = tmp_path / "full"
+    dest_full = tmp_path / f"full_{storage}"
     full_path = second_archive.build(
-        [source_dir], destination=dest_full, storage="parquet", checkpoint_mode="periodic"
+        [source_dir], destination=dest_full, storage=storage, checkpoint_mode="periodic"
     )
     full = json.loads(full_path.read_text())
 
@@ -304,12 +305,12 @@ def test_periodic_checkpoints_month_end_resume_and_walkback_parity(tmp_path, mon
         }
 
     # 2. Resumed build: --through day 1, then resume through day 4.
-    dest_resumed = tmp_path / "resumed"
+    dest_resumed = tmp_path / f"resumed_{storage}"
     step1_path = second_archive.build(
         [source_dir],
         destination=dest_resumed,
         through="2021-11-29",
-        storage="parquet",
+        storage=storage,
         checkpoint_mode="periodic",
     )
     step1 = json.loads(step1_path.read_text())
@@ -322,72 +323,151 @@ def test_periodic_checkpoints_month_end_resume_and_walkback_parity(tmp_path, mon
         [source_dir],
         destination=dest_resumed,
         through="2021-12-02",
-        storage="parquet",
+        storage=storage,
         checkpoint_mode="periodic",
     )
     resumed = json.loads(step2_path.read_text())
-    # Day 1 was a cache hit and restored directly from its state.npz without re-reading day 1 bars.
-    assert "2021-11-29" not in read_calls
+    # Day 1 materialized its checkpoint-free partition and restored from its sibling checkpoint
+    # with zero re-reads of day 1 bars.
     assert read_calls == ["2021-11-30", "2021-12-01", "2021-12-02"]
+    # Clean and resumed publications match completely, including every state_sha and revision pin.
+    assert step2_path.stem == full_path.stem
+    assert resumed == full
+    # Earlier step1 pin remains readable after extending.
+    prior_rec = second_data.Dataset(dest_resumed, "GC", {"GC": step1_path.stem}).day(
+        "2021-11-29", ["rsi_15"]
+    )
+    assert len(prior_rec.raw) == 900
 
-    # Every day's partition id, rows.parquet, pivots.npz, and warmup_counts match bit-for-bit!
+    # 3. Repeated day-by-day incremental extensions converge to the identical manifest & pin.
+    dest_inc = tmp_path / f"incremental_{storage}"
+    inc_pins = []
     for day in days:
-        assert resumed["days"][day]["id"] == full["days"][day]["id"]
-        assert resumed["days"][day]["rows_sha"] == full["days"][day]["rows_sha"]
-        assert resumed["days"][day]["pivots_sha"] == full["days"][day]["pivots_sha"]
-        assert resumed["days"][day]["warmup_counts"] == full["days"][day]["warmup_counts"]
-    assert resumed["days"]["2021-11-30"]["state_sha"] == full["days"]["2021-11-30"]["state_sha"]
-    assert resumed["days"]["2021-12-01"]["state_sha"] is None
-    assert resumed["days"]["2021-12-02"]["state_sha"] == full["days"]["2021-12-02"]["state_sha"]
+        read_calls.clear()
+        inc_path = second_archive.build(
+            [source_dir],
+            destination=dest_inc,
+            through=day,
+            storage=storage,
+            checkpoint_mode="periodic",
+        )
+        assert read_calls == [day]
+        inc_manifest = json.loads(inc_path.read_text())
+        assert isinstance(inc_manifest["days"][day]["state_sha"], str)
+        assert (dest_inc / "GC" / inc_manifest["days"][day]["id"] / "state.npz").is_file()
+        inc_pins.append((day, inc_path.stem))
+    assert inc_pins[-1][1] == full_path.stem
+    assert json.loads((dest_inc / "GC" / f"{inc_pins[-1][1]}.json").read_text()) == full
+    for day, pin in inc_pins:
+        assert len(second_data.Dataset(dest_inc, "GC", {"GC": pin}).day(day, ["rsi_15"]).raw) == 900
 
-    # 3. Walk-back replay when latest cached day (2021-12-01) has state_sha=None:
+    # 4. Walk-back replay when latest cached day (2021-12-01) has state_sha=None:
     #    Delete day 4's partition so day 1..3 hit cache and day 4 must walk back to 2021-11-30.
     day4_dir = dest_full / "GC" / full["days"]["2021-12-02"]["id"]
     shutil.rmtree(day4_dir)
     read_calls.clear()
     rebuilt_path = second_archive.build(
-        [source_dir], destination=dest_full, storage="parquet", checkpoint_mode="periodic"
+        [source_dir], destination=dest_full, storage=storage, checkpoint_mode="periodic"
     )
     rebuilt = json.loads(rebuilt_path.read_text())
     # Restored from 2021-11-30 checkpoint, replayed ONLY 2021-12-01, then built 2021-12-02.
     assert read_calls == ["2021-12-01", "2021-12-02"]
+    assert rebuilt_path.stem == full_path.stem
     assert rebuilt == full
 
-    # 4. Walk-back to empty streams when no earlier cached day has state.npz:
+    # 5. Walk-back to empty streams when no earlier cached day has state.npz:
     #    Remove days 2..4 (leaving only day 1 with state_sha=None) and rebuild.
     for day in days[1:]:
         shutil.rmtree(dest_full / "GC" / full["days"][day]["id"])
     read_calls.clear()
     rebuilt_from_zero = json.loads(
         second_archive.build(
-            [source_dir], destination=dest_full, storage="parquet", checkpoint_mode="periodic"
+            [source_dir], destination=dest_full, storage=storage, checkpoint_mode="periodic"
         ).read_text()
     )
     assert read_calls == list(days)
     assert rebuilt_from_zero == full
 
-    # 5. Earlier cutoff --through on already-built periodic store hits cache cleanly.
-    read_calls.clear()
-    cutoff_manifest = json.loads(
+    # 6. Shortening an existing build to an intermediate date produces a verified final checkpoint,
+    #    preserves the earlier full pin, and recovers cleanly if checkpoint publication fails once.
+    clean_cutoff_path = second_archive.build(
+        [source_dir],
+        destination=tmp_path / f"clean_cutoff_{storage}",
+        through="2021-12-01",
+        storage=storage,
+        checkpoint_mode="periodic",
+    )
+    clean_cutoff = json.loads(clean_cutoff_path.read_text())
+
+    # Simulate a write failure while producing the newly required 2021-12-01 checkpoint.
+    current_before = (dest_full / "GC" / "current").read_text()
+    real_savez = second_archive.np.savez_compressed
+
+    def fail_on_state(file, *args, **kwargs):
+        if Path(file).name == "state.npz":
+            raise OSError("simulated checkpoint write failure")
+        return real_savez(file, *args, **kwargs)
+
+    monkeypatch.setattr(second_archive.np, "savez_compressed", fail_on_state)
+    with pytest.raises(OSError, match="simulated checkpoint write failure"):
         second_archive.build(
             [source_dir],
             destination=dest_full,
             through="2021-12-01",
-            storage="parquet",
+            storage=storage,
             checkpoint_mode="periodic",
-        ).read_text()
-    )
-    assert read_calls == []
-    assert list(cutoff_manifest["days"]) == ["2021-11-29", "2021-11-30", "2021-12-01"]
+        )
+    assert (dest_full / "GC" / "current").read_text() == current_before
+    monkeypatch.setattr(second_archive.np, "savez_compressed", real_savez)
 
-    # 6. Stray state.npz on a state_sha=None cached day fails closed.
+    # Retry succeeds, writes verified state.npz for 2021-12-01, matches clean build bit-for-bit.
+    read_calls.clear()
+    cutoff_path = second_archive.build(
+        [source_dir],
+        destination=dest_full,
+        through="2021-12-01",
+        storage=storage,
+        checkpoint_mode="periodic",
+    )
+    cutoff_manifest = json.loads(cutoff_path.read_text())
+    assert read_calls == ["2021-12-01"]
+    assert list(cutoff_manifest["days"]) == ["2021-11-29", "2021-11-30", "2021-12-01"]
+    assert isinstance(cutoff_manifest["days"]["2021-12-01"]["state_sha"], str)
+    cutoff_state = dest_full / "GC" / cutoff_manifest["days"]["2021-12-01"]["id"] / "state.npz"
+    assert cutoff_state.is_file()
+    assert second_archive.digest(cutoff_state) == cutoff_manifest["days"]["2021-12-01"]["state_sha"]
+    assert cutoff_path.stem == clean_cutoff_path.stem
+    assert cutoff_manifest == clean_cutoff
+    # Previously published full pin remains readable after shortening.
+    assert (
+        len(
+            second_data.Dataset(dest_full, "GC", {"GC": full_path.stem})
+            .day("2021-12-02", ["rsi_15"])
+            .raw
+        )
+        == 900
+    )
+
+    # 7. Stray state.npz on a state_sha=None cached day fails closed.
     stray = dest_full / "GC" / full["days"]["2021-12-01"]["id"] / "state.npz"
     stray.write_bytes(b"stray")
     with pytest.raises(ValueError, match="Corrupt decision partition"):
         second_archive.build(
-            [source_dir], destination=dest_full, storage="parquet", checkpoint_mode="periodic"
+            [source_dir], destination=dest_full, storage=storage, checkpoint_mode="periodic"
         )
     stray.unlink()
+
+    # 8. Malformed cached warmup_counts fails closed instead of being republished.
+    day1_json = dest_full / "GC" / full["days"]["2021-11-29"]["id"] / "day.json"
+    orig_day1_text = day1_json.read_text()
+    corrupt_meta = json.loads(orig_day1_text)
+    corrupt_meta["warmup_counts"] = {}
+    day1_json.write_text(json.dumps(corrupt_meta))
+    with pytest.raises(ValueError, match="Corrupt decision partition"):
+        second_archive.build(
+            [source_dir], destination=dest_full, storage=storage, checkpoint_mode="periodic"
+        )
+    day1_json.write_text(orig_day1_text)
 
 
 def test_periodic_checkpoints_year_end_transition(tmp_path, monkeypatch):
@@ -491,12 +571,21 @@ def test_prune_data_verifies_parquet_and_periodic_checkpoint_duplicates(tmp_path
     assert dup.exists()
     dup_rows.write_bytes(valid_rows)
 
-    # Stray state.npz inside an intermediate state_sha=None partition preserves the duplicate.
+    # Stray state.npz inside an intermediate state_sha=None duplicate partition preserves it.
     stray_state = dup / "GC" / day1_id / "state.npz"
     stray_state.write_bytes(b"stray")
+    assert prune_data.prune_research_data(root)["candidate_count"] == 0
     assert prune_data.prune_research_data(root, apply=True)["deleted_count"] == 0
     assert dup.exists()
     stray_state.unlink()
+
+    # Stray state.npz inside an intermediate state_sha=None active partition also fails closed.
+    active_stray = active_seconds / "GC" / day1_id / "state.npz"
+    active_stray.write_bytes(b"stray")
+    assert prune_data.prune_research_data(root)["candidate_count"] == 0
+    assert prune_data.prune_research_data(root, apply=True)["deleted_count"] == 0
+    assert dup.exists()
+    active_stray.unlink()
 
     # Restored verified Parquet + periodic-checkpoint duplicate is pruned cleanly.
     applied = prune_data.prune_research_data(root, apply=True)
@@ -610,3 +699,161 @@ def test_parquet_abstain_day_and_invalid_options(tmp_path, monkeypatch):
     res = prune_data.prune_research_data(tmp_path / "research", apply=True)
     assert res["deleted_count"] == 1
     assert not dup.exists()
+
+
+def test_periodic_walkback_multi_delivery_roll_and_degraded_session(tmp_path, monkeypatch):
+    """Walk-back replays multiple deliveries across a degraded session and a scheduled roll."""
+    days = ("2021-11-29", "2021-11-30", "2021-12-01", "2021-12-02")
+    n_seconds = 600
+    src = tmp_path / "roll_src"
+    src.mkdir()
+    (src / "manifest.json").write_text(json.dumps({"synthetic": "roll", "days": list(days)}))
+
+    deliveries = (("GCG2", "2022-02-01", 4201, 1800), ("GCJ2", "2022-04-01", 4202, 1805))
+    raw_by_key: dict[tuple[str, str], tuple[np.ndarray, np.ndarray]] = {}
+    sessions = {}
+    front_sessions = []
+    parts = {}
+    first_ordinal = 1
+    rng = np.random.default_rng(20260413)
+
+    for day_idx, day in enumerate(days):
+        base_s = int(datetime.fromisoformat(f"{day}T14:00:00+00:00").timestamp())
+        utc_day = datetime.fromtimestamp(base_s, tz=UTC).date().isoformat()
+        sessions[day] = {
+            "intervals": [[base_s * SECOND, (base_s + n_seconds) * SECOND]],
+            "scheduled_seconds": n_seconds,
+            "first_ordinal": first_ordinal,
+            "utc_conditions": {utc_day: "available"},
+        }
+        first_ordinal += n_seconds
+
+        candidates = []
+        for sym, delivery, inst_id, base_px in deliveries:
+            t = np.arange(n_seconds, dtype=np.float64) + day_idx * n_seconds
+            wave = np.rint(base_px * PX + (5 * PX) * np.sin(t / 31.0))
+            close = (wave + rng.integers(-2, 3, size=n_seconds) * (PX // 10)).astype(np.int64)
+            open_px = np.r_[close[:1], close[:-1]]
+            high = np.maximum(open_px, close) + (PX // 10)
+            low = np.minimum(open_px, close) - (PX // 10)
+            # Let GCJ2 overtake GCG2 in volume from 2021-11-30 so a roll occurs on 12-01/12-02.
+            vol_scale = (
+                40 if (sym == "GCJ2" and day >= "2021-11-30") else (25 if sym == "GCG2" else 10)
+            )
+            volume = rng.integers(1, vol_scale, size=n_seconds, dtype=np.int64)
+            flags = np.zeros(n_seconds, dtype=np.int64)
+            # Introduce a degraded second on 2021-12-01 for GCG2 to verify daily history reset.
+            if day == "2021-12-01" and sym == "GCG2":
+                flags[100] = 1
+            raw = np.column_stack((open_px, high, low, close, volume, flags))
+            ids = np.full(n_seconds, inst_id, dtype=np.int64)
+            raw_by_key[(day, sym)] = (raw, ids)
+            part = {
+                "trade_date": day,
+                "symbol": sym,
+                "delivery_month": delivery,
+                "volume": int(volume.sum()),
+            }
+            parts[(day, sym)] = part
+            candidates.append(
+                {
+                    "symbol": sym,
+                    "delivery": delivery,
+                    "reason": "eligible",
+                    "prior_volume": int(volume.sum()),
+                    "opening_instrument_id": inst_id,
+                }
+            )
+        selected = max(candidates, key=lambda c: c["prior_volume"])
+        front_sessions.append(
+            {
+                "trade_date": day,
+                "reason": "retain" if day_idx else "initialize",
+                "candidates": candidates,
+                "selected": selected,
+            }
+        )
+
+    manifest = {
+        "sessions": sessions,
+        "reference": {
+            "product": "GC",
+            "reference_edition": second_archive.rc.edition(),
+            "deliveries": {
+                "GCG2": {
+                    "delivery_month": "2022-02-01",
+                    "listed": "2020-01-01",
+                    "exclude_from": "2022-01-24",
+                },
+                "GCJ2": {
+                    "delivery_month": "2022-04-01",
+                    "listed": "2020-01-01",
+                    "exclude_from": "2022-03-24",
+                },
+            },
+        },
+    }
+    front = {
+        "product": "GC",
+        "delivery_evidence": {d: True for _, d, _, _ in deliveries},
+        "sessions": front_sessions,
+    }
+    mappings = {
+        sym: [
+            {
+                "start_date": date(2020, 1, 1),
+                "end_date": date(2024, 1, 1),
+                "symbol": str(inst_id),
+            }
+        ]
+        for sym, _, inst_id, _ in deliveries
+    }
+    read_calls: list[tuple[str, str]] = []
+
+    monkeypatch.setattr(
+        second_archive, "verified_source", lambda _: (manifest, front, parts, mappings)
+    )
+    monkeypatch.setattr(second_archive, "checked_segments", lambda _p, _s: None)
+
+    def fake_native_seconds(_src, part, sym, _ends, _cond, _map):
+        day = part["trade_date"]
+        read_calls.append((day, sym))
+        raw, ids = raw_by_key[(day, sym)]
+        return raw.copy(), ids.copy()
+
+    monkeypatch.setattr(second_archive, "native_seconds", fake_native_seconds)
+
+    dest = tmp_path / "seconds_roll"
+    full_path = second_archive.build(
+        [src], destination=dest, storage="parquet", checkpoint_mode="periodic"
+    )
+    full = json.loads(full_path.read_text())
+
+    # Confirm pre_roll on 12-01, post_roll on 12-02, and both deliveries warmed.
+    assert full["days"]["2021-12-01"]["status"] == "pre_roll"
+    assert full["days"]["2021-12-02"]["status"] == "post_roll"
+    assert full["days"]["2021-12-01"]["symbol"] == "GCG2"
+    assert full["days"]["2021-12-02"]["symbol"] == "GCJ2"
+    # Degraded 2021-12-01 on GCG2 resets its daily_bars/volumes to 0 while GCJ2 reaches 3.
+    assert full["days"]["2021-12-01"]["warmup_counts"]["2022-02-01"] == {
+        "daily_bars": 0,
+        "volumes": 0,
+    }
+    assert full["days"]["2021-12-01"]["warmup_counts"]["2022-04-01"] == {
+        "daily_bars": 3,
+        "volumes": 3,
+    }
+    assert full["days"]["2021-12-01"]["state_sha"] is None
+    assert isinstance(full["days"]["2021-11-30"]["state_sha"], str)
+
+    # Delete post-roll final day so rebuild walks back to 11-30 checkpoint, replays both deliveries
+    # on degraded pre-roll day 12-01, and builds 12-02 identically.
+    shutil.rmtree(dest / "GC" / full["days"]["2021-12-02"]["id"])
+    read_calls.clear()
+    rebuilt_path = second_archive.build(
+        [src], destination=dest, storage="parquet", checkpoint_mode="periodic"
+    )
+    rebuilt = json.loads(rebuilt_path.read_text())
+    assert [d for d, _ in read_calls] == ["2021-12-01", "2021-12-01", "2021-12-02", "2021-12-02"]
+    assert rebuilt_path.stem == full_path.stem
+    assert rebuilt == full
