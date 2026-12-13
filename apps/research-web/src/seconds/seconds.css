@@ -267,6 +267,18 @@ a {
   font-size: 0.75rem;
   color: #a3dcca;
 }
+.controls select.replay-select {
+  max-width: 15rem;
+}
+.trade-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+}
+.overlay-hint {
+  font-size: 0.73rem;
+  color: #b7c8ce;
+}
 .readout-head {
   display: flex;
   align-items: center;

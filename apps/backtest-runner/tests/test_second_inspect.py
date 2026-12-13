@@ -3,7 +3,13 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
-from backtest_runner import second_annotations, second_data, second_find, second_inspect
+from backtest_runner import (
+    second_annotations,
+    second_data,
+    second_find,
+    second_inspect,
+    second_runs,
+)
 from backtest_runner.feature_archive import fingerprint
 from backtest_runner.second_archive import FORMAT
 from backtest_runner.session_pilot import digest
@@ -1291,6 +1297,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
     from pathlib import Path
 
     from backtest_runner import bar_cli
+    from strategy_core.native_pivots import RECORD
 
     web = Path(__file__).resolve().parents[2] / "research-web"
     script = web / "tests" / "seconds-ai.mjs"
@@ -1300,7 +1307,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
 
     root, pins_a, day1_start, day2_start = _build_fixture(tmp_path)
     rev_a = pins_a["GC"]
-    # Publish a second revision B with genuinely shifted rsi_15 (+10) in separate partition folders.
+    # Publish a second revision B with genuinely shifted rsi_15 (+10) and pivots.npz sidecars.
     manifest_a = json.loads((root / "GC" / (rev_a + ".json")).read_text())
     manifest_b = json.loads(json.dumps(manifest_a))
     for day in ("2021-11-22", "2021-11-23"):
@@ -1313,11 +1320,148 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
             arrays = {k: saved[k] for k in saved.files}
         arrays["rsi_15"] = arrays["rsi_15"] + 10.0
         np.savez(dst, **arrays)
+        pivots_dst = dst_dir / "pivots.npz"
+        if day == "2021-11-22":
+            p_hi = np.array(
+                [
+                    (
+                        (day1_start + 25) * SECOND,
+                        (day1_start + 15) * SECOND,
+                        (day1_start + 25) * SECOND,
+                        1801.0,
+                        0.2,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            p_lo = np.array(
+                [
+                    (
+                        (day1_start + 45) * SECOND,
+                        (day1_start + 35) * SECOND,
+                        (day1_start + 45) * SECOND,
+                        1801.5,
+                        0.2,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            r_hi = np.array(
+                [
+                    (
+                        (day1_start + 38) * SECOND,
+                        (day1_start + 30) * SECOND,
+                        (day1_start + 38) * SECOND,
+                        56.0,
+                        4.0,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            r_lo = np.array(
+                [
+                    (
+                        (day1_start + 22) * SECOND,
+                        (day1_start + 15) * SECOND,
+                        (day1_start + 22) * SECOND,
+                        38.0,
+                        4.0,
+                        -1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+        else:
+            p_hi = p_lo = r_hi = r_lo = np.empty(0, dtype=RECORD)
+        np.savez_compressed(
+            pivots_dst,
+            price_high_15=p_hi,
+            price_low_15=p_lo,
+            rsi_high_15=r_hi,
+            rsi_low_15=r_lo,
+        )
         manifest_b["days"][day]["id"] = dst_id
         manifest_b["days"][day]["rows_sha"] = digest(dst)
+        manifest_b["days"][day]["pivots_sha"] = digest(pivots_dst)
     rev_b = fingerprint(manifest_b)
     (root / "GC" / (rev_b + ".json")).write_text(json.dumps(manifest_b))
     (root / "GC" / "current").write_text(rev_b)
+
+    runs_root = tmp_path / "second-runs"
+    run_id = "replay-fixture-1"
+    run_dir = runs_root / run_id
+    run_dir.mkdir(parents=True)
+    tick = int(0.1 * PX)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            dict(
+                format="second-rule.v1",
+                mode="replay",
+                spec=dict(
+                    product="GC",
+                    pins={"GC": rev_b},
+                    condition="rsi_low_class_15 = 1",
+                    inputs=["rsi_15"],
+                    start="2021-11-22",
+                    end="2021-11-22",
+                    horizon_seconds=10,
+                    side=1,
+                    round_trip_ticks=0.5,
+                    stop_vol=1.0,
+                    target_vol=2.0,
+                ),
+                trades=2,
+                total_trades=2,
+                gross_ticks=2.0,
+                net_ticks=1.0,
+                win_rate=0.5,
+                exit_reasons=dict(target=1, stop=1, time=0),
+                cost_ticks=0.5,
+            )
+        )
+    )
+    fixture_trades = [
+        dict(
+            symbol="GCZ1",
+            delivery="2021-12",
+            tick=tick,
+            day="2021-11-22",
+            decision_ns=(day1_start + 10) * SECOND,
+            entry_ns=(day1_start + 10) * SECOND,
+            exit_ns=(day1_start + 20) * SECOND,
+            price=int(1800.5 * PX),
+            exit_price=int(1800.9 * PX),
+            stop_price=int(1800.3 * PX),
+            target_price=int(1800.9 * PX),
+            exit_reason="target",
+            ambiguous=False,
+            crossed_unknown=False,
+            gross_ticks=4.0,
+            net_ticks=3.5,
+        ),
+        dict(
+            symbol="GCZ1",
+            delivery="2021-12",
+            tick=tick,
+            day="2021-11-22",
+            decision_ns=(day1_start + 30) * SECOND,
+            entry_ns=(day1_start + 30) * SECOND,
+            exit_ns=(day1_start + 40) * SECOND,
+            price=int(1801.5 * PX),
+            exit_price=int(1801.3 * PX),
+            stop_price=int(1801.3 * PX),
+            target_price=int(1801.9 * PX),
+            exit_reason="stop",
+            ambiguous=False,
+            crossed_unknown=False,
+            gross_ticks=-2.0,
+            net_ticks=-2.5,
+        ),
+    ]
+    (run_dir / "trades.jsonl").write_text("".join(json.dumps(t) + "\n" for t in fixture_trades))
 
     ann_path = tmp_path / "annotations.jsonl"
     # Pre-seed two positives (one saved under revision A with no condition!) and one negative.
@@ -1372,6 +1516,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(second_annotations, "ANNOTATIONS", ann_path)
     monkeypatch.setattr(second_inspect, "STORE", root)
     monkeypatch.setattr(second_inspect, "ANNOTATIONS", ann_path)
+    monkeypatch.setattr(second_runs, "RUNS", runs_root)
 
     api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
     threading.Thread(target=api.serve_forever, daemon=True).start()
@@ -1406,6 +1551,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
                 saved_a["id"],
                 neg["id"],
                 str(day1_start),
+                run_id,
             ],
             cwd=web,
             capture_output=True,

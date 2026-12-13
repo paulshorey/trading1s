@@ -138,6 +138,92 @@ export type ComparisonResponse = {
   candidate_coverage: CandidateCoverage | null;
   markdown: string;
 };
+export type PivotFrame = 0 | 1 | 15 | 60;
+export type PivotRecord = {
+  side: "high" | "low";
+  day: string;
+  symbol: string | null;
+  extreme_t: number;
+  confirmed_t: number;
+  level: number | null;
+  threshold: number | null;
+  classification: number | null;
+};
+export type PivotsResponse = {
+  product: string;
+  frame: number;
+  series: "price" | "rsi";
+  start: number;
+  end: number;
+  available: boolean;
+  total: number;
+  truncated: boolean;
+  pivots: PivotRecord[];
+  pins: Pins;
+};
+export type ReplayRunSummary = {
+  id: string;
+  product: string;
+  condition: string;
+  start: string;
+  end: string;
+  horizon_seconds: number;
+  side: number;
+  trades: number;
+  total_trades?: number;
+  net_ticks: number | null;
+  gross_ticks: number | null;
+  win_rate: number | null;
+  exit_reasons: Record<string, number> | null;
+  stop_vol: number | null;
+  target_vol: number | null;
+  pins: Pins;
+};
+export type ReplayRunsResponse = {
+  product: string;
+  runs: ReplayRunSummary[];
+};
+export type ReplayTrade = {
+  decision_t: number;
+  entry_t: number;
+  exit_t: number;
+  side: number;
+  entry_price: number | null;
+  exit_price: number | null;
+  stop_price: number | null;
+  target_price: number | null;
+  net_ticks: number | null;
+  gross_ticks: number | null;
+  exit_reason: string;
+  ambiguous: boolean;
+  crossed_unknown: boolean;
+  symbol: string | null;
+  day: string;
+};
+export type ReplayTradesResponse = {
+  run_id: string;
+  product: string;
+  condition: string;
+  start: number | null;
+  end: number | null;
+  side: number;
+  horizon_seconds: number;
+  pins: Pins;
+  total_trades: number;
+  truncated: boolean;
+  trades: ReplayTrade[];
+  equity_t: number[];
+  equity_net_ticks: number[];
+  trade_entry_t: number[];
+  trade_exit_t: number[];
+};
+
+export function parsePivotFrame(raw: string | null): PivotFrame {
+  if (raw === "1") return 1;
+  if (raw === "15") return 15;
+  if (raw === "60") return 60;
+  return 0;
+}
 
 export function parseExplorerHash(urlOrHash: string): URLSearchParams {
   const hashIdx = urlOrHash.indexOf("#");
@@ -320,6 +406,8 @@ export function useLocation({
   step,
   pinned,
   where,
+  pivots,
+  run,
   pins,
 }: {
   product: string;
@@ -330,6 +418,8 @@ export function useLocation({
   step?: number;
   pinned?: number | null;
   where?: string;
+  pivots?: PivotFrame;
+  run?: string;
   pins: Pins;
 }) {
   const next = new URLSearchParams({
@@ -343,6 +433,8 @@ export function useLocation({
   if (step && step > 0) next.set("s", String(step));
   if (pinned !== undefined && pinned !== null) next.set("at", String(pinned));
   if (where) next.set("w", where);
+  if (pivots) next.set("pv", String(pivots));
+  if (run) next.set("run", run);
   const hash = "#" + next;
   useEffect(() => {
     history.replaceState(null, "", hash);

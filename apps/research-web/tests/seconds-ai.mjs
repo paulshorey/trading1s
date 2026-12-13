@@ -4,7 +4,8 @@
 import { existsSync } from "node:fs";
 import { chromium } from "playwright-core";
 
-const [base, revA, revB, savedAId, negId, day1StartRaw] = process.argv.slice(2);
+const [base, revA, revB, savedAId, negId, day1StartRaw, replayRunId] =
+  process.argv.slice(2);
 const day1Start = Number(day1StartRaw);
 
 if (!existsSync(chromium.executablePath())) {
@@ -39,6 +40,47 @@ try {
     `${base}/signals/#p=GC&a=${day1Start}&b=${day1Start + 60}&c=rsi_15,rsi_low_class_15&s=60`,
   );
   await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+
+  // 1b. Pivot overlay selector on revB (has pivots.npz sidecars for price & rsi_15):
+  //     Selecting 15m fetches both series=price and series=rsi, persists pv=15 in hash,
+  //     and renders cleanly without console/page errors.
+  const pivotSelect = page.getByLabel("Pivot overlay");
+  const pricePivotResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("frame=15") &&
+      r.url().includes("series=price") &&
+      r.status() === 200,
+  );
+  const rsiPivotResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("frame=15") &&
+      r.url().includes("series=rsi") &&
+      r.status() === 200,
+  );
+  await pivotSelect.selectOption("15");
+  const [pricePivData, rsiPivData] = await Promise.all([
+    pricePivotResp.then((r) => r.json()),
+    rsiPivotResp.then((r) => r.json()),
+  ]);
+  if (!pricePivData.available || pricePivData.pivots.length !== 2) {
+    failures.push(
+      `unexpected revB price pivots payload: ${JSON.stringify(pricePivData)}`,
+    );
+  }
+  if (!rsiPivData.available || rsiPivData.pivots.length !== 2) {
+    failures.push(
+      `unexpected revB rsi pivots payload: ${JSON.stringify(rsiPivData)}`,
+    );
+  }
+  await page.waitForFunction(
+    () => new URLSearchParams(location.hash.slice(1)).get("pv") === "15",
+  );
+  await pivotSelect.selectOption("0");
+  await page.waitForFunction(
+    () => !new URLSearchParams(location.hash.slice(1)).has("pv"),
+  );
 
   // 2. Test off-bucket pinned readout (Finding 3): Find where -> Next jumps to day1Start+41
   //    while display step is 60s. Sidebar must show exact second 14:00:41, not bucket end 14:01:00.
@@ -1238,6 +1280,73 @@ try {
     failures.push(
       `VLine priority check: Annotation stroke did not paint after Event stroke (${JSON.stringify(annVlineCheck)})`,
     );
+  }
+
+  // 8. Pre-sidecar Pivot hint (currently on revA which has no pivots.npz) & Replay Trade overlays:
+  const revAPivotResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("frame=15") &&
+      r.url().includes("series=price") &&
+      r.status() === 200,
+  );
+  await page.getByLabel("Pivot overlay").selectOption("15");
+  const revAPivData = await revAPivotResp.then((r) => r.json());
+  if (revAPivData.available !== false) {
+    failures.push(
+      `expected pre-sidecar revA pivots available=false, got ${JSON.stringify(revAPivData)}`,
+    );
+  }
+  await page.getByText(/Pivots unavailable on this dataset revision/).waitFor();
+  await page.getByLabel("Pivot overlay").selectOption("0");
+
+  if (replayRunId) {
+    const replaySelect = page.getByLabel("Replay run");
+    const tradesResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes(`run=${replayRunId}`) &&
+        r.status() === 200,
+    );
+    await replaySelect.selectOption(replayRunId);
+    const tradesData = await tradesResp.then((r) => r.json());
+    if (tradesData.total_trades < 1 || tradesData.equity_t.length !== 2) {
+      failures.push(
+        `unexpected replay trades payload: ${JSON.stringify(tradesData)}`,
+      );
+    }
+    await page.waitForFunction(
+      (rid) => new URLSearchParams(location.hash.slice(1)).get("run") === rid,
+      replayRunId,
+    );
+    const nextTradeBtn = page.getByRole("button", { name: /Trade ▶/ });
+    const prevTradeBtn = page.getByRole("button", { name: /◀ Trade/ });
+    await nextTradeBtn.waitFor();
+    await prevTradeBtn.waitFor();
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await nextTradeBtn.click();
+    await page.getByText("Trade 1 of 2").waitFor();
+    await readout.getByText("14:00:10").waitFor();
+    await page.waitForTimeout(150);
+    const equityRendered = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (!equityRendered) {
+      failures.push("Replay Equity (net ticks) pane title was not drawn");
+    }
+    await replaySelect.selectOption("");
+    await page.waitForFunction(
+      () => !new URLSearchParams(location.hash.slice(1)).has("run"),
+    );
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push(
+        "Trade step buttons remained visible after turning Replay off",
+      );
+    }
   }
 
   // Verify savedAId is still intact in the casebook.

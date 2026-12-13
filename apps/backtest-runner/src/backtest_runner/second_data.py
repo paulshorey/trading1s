@@ -413,8 +413,10 @@ def calendar_code():
     }
 
 
-def route(action, query, root=None, *, method="GET", body=None, annotations_path=None):
-    from . import chart_overlays, second_inspect
+def route(
+    action, query, root=None, *, method="GET", body=None, annotations_path=None, runs_root=None
+):
+    from . import chart_overlays, second_inspect, second_runs
 
     root = STORE if root is None else Path(root)
     ann_path = annotations_path or second_inspect.ANNOTATIONS
@@ -446,6 +448,20 @@ def route(action, query, root=None, *, method="GET", body=None, annotations_path
         )
     if method != "GET":
         raise FileNotFoundError("Unknown decision route")
+    if action == "runs":
+        return second_runs.list_runs(
+            runs_root if runs_root is not None else second_runs.RUNS, query["product"][0]
+        )
+    if action == "trades":
+        start_raw = query.get("start", [""])[0]
+        end_raw = query.get("end", [""])[0]
+        return second_runs.load_trades(
+            runs_root if runs_root is not None else second_runs.RUNS,
+            query["run"][0],
+            start=int(start_raw) if start_raw else None,
+            end=int(end_raw) if end_raw else None,
+            limit=min(5000, max(1, int(query.get("limit", ["500"])[0]))),
+        )
     pins = json.loads(query["pins"][0]) if "pins" in query else revisions(root)
     if action == "catalog":
         return dict(pins=pins, products=sorted(pins))

@@ -19,7 +19,7 @@ Hover over a decision to see the delivery, any session exclusion or coverage gap
 
 ### Inspecting charts with AI agents
 
-Click any candle in `/signals/` to pin a decision second (the URL hash records `p`, `a`, `b`, `c`, `candle`, `s`, `at`, `w` and `pins`), jump directly to a UTC timestamp, toggle calendar events, search conditions with **Find where**, copy a structured Markdown snapshot via **Copy for AI** / **Snapshot**, or save and generalize positive and negative pattern examples in **Tags** (`data/research/annotations.jsonl`, development dates only).
+Click any candle in `/signals/` to pin a decision second (the URL hash records `p`, `a`, `b`, `c`, `candle`, `s`, `at`, `w`, `pv`, `run` and `pins`), jump directly to a UTC timestamp, toggle calendar events, overlay causal confirmed **Pivots** (`1m`, `15m`, `60m` on Price and the matching `rsi_<frame>` pane when selected), overlay published **Replay** runs (entry/exit markers, dotted trade paths, volatility-scaled stop/target boxes, a compact **Replay Equity (net ticks)** pane and `◀ Trade` / `Trade ▶` stepping), search conditions with **Find where**, copy a structured Markdown snapshot via **Copy for AI** / **Snapshot**, or save and generalize positive and negative pattern examples in **Tags** (`data/research/annotations.jsonl`, development dates only).
 
 ```sh
 uv run research second-inspect --url '/signals/#...'
@@ -28,7 +28,7 @@ uv run research second-find GC --where "rsi_low_class_15 = 1; price_low_class_15
 uv run research second-annotations compare --tag rsi_hl_bull_div
 ```
 
-Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/pivots` (`product`, `start`, `end`, `frame` in `1,15,60`, `series` in `price,rsi`, `limit`, `pins`; matches confirmations in `(start, end]` and returns `available=false` and empty `pivots` on partitions built before `pivots.npz`), `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
+Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/pivots` (`product`, `start`, `end`, `frame` in `1,15,60`, `series` in `price,rsi`, `limit`, `pins`; matches confirmations in `(start, end]` and returns `available=false` and empty `pivots` on partitions built before `pivots.npz`), `GET /api/seconds/runs` (`product`; lists published development-period `second-replay` runs under `data/research/second-runs` newest-first), `GET /api/seconds/trades` (`run`, optional `start`, `end`, `limit=500`; returns closed trades overlapping `(start, end]` with fixed-point prices converted to display units, bracket levels, and the full-run cumulative equity curve), `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
 
 ## Which rows qualify
 
