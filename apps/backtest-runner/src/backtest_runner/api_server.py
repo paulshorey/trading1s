@@ -179,7 +179,7 @@ class BarHandler(JsonHandler):
                     body = json.loads(self.rfile.read(size))
             return route(
                 path.removeprefix("/api/seconds/"),
-                parse_qs(url.query, max_num_fields=16),
+                parse_qs(url.query, max_num_fields=24),
                 method=self.command,
                 body=body,
             )

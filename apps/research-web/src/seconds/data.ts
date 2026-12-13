@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { TradingAxis, type View } from "@lib/research-charts";
 import { api } from "@/api";
+import { restoreTimelineView } from "@/seconds/overlays";
 
 export type Pins = Record<string, string>;
 export type Feature = {
@@ -103,6 +104,8 @@ export type Annotation = {
   step: number | null;
   columns: string[];
   where: string | null;
+  pivots?: PivotFrame | null;
+  run?: string | null;
   pins: Pins;
   explorer_url: string;
 };
@@ -138,6 +141,98 @@ export type ComparisonResponse = {
   candidate_coverage: CandidateCoverage | null;
   markdown: string;
 };
+export type PivotFrame = 0 | 1 | 15 | 60;
+export type PivotRecord = {
+  side: "high" | "low";
+  day: string;
+  symbol: string | null;
+  extreme_t: number;
+  confirmed_t: number;
+  level: number | null;
+  threshold: number | null;
+  classification: number | null;
+};
+export type PivotsResponse = {
+  product: string;
+  frame: number;
+  series: "price" | "rsi";
+  start: number;
+  end: number;
+  available: boolean;
+  total: number;
+  truncated: boolean;
+  pivots: PivotRecord[];
+  pins: Pins;
+};
+export type ReplayRunSummary = {
+  id: string;
+  version?: string;
+  product: string;
+  condition: string;
+  start: string;
+  end: string;
+  horizon_seconds: number;
+  side: number;
+  trades: number;
+  total_trades?: number;
+  net_ticks: number | null;
+  gross_ticks: number | null;
+  win_rate: number | null;
+  exit_reasons: Record<string, number> | null;
+  stop_vol: number | null;
+  target_vol: number | null;
+  pins: Pins;
+};
+export type ReplayRunsResponse = {
+  product: string;
+  runs: ReplayRunSummary[];
+};
+export type ReplayTrade = {
+  decision_t: number;
+  entry_t: number;
+  exit_t: number;
+  side: number;
+  entry_price: number | null;
+  exit_price: number | null;
+  stop_price: number | null;
+  target_price: number | null;
+  net_ticks: number | null;
+  gross_ticks: number | null;
+  exit_reason: string | null;
+  ambiguous: boolean;
+  breakeven_armed?: boolean;
+  crossed_unknown: boolean;
+  symbol: string | null;
+  day: string;
+};
+export type ReplayTradesResponse = {
+  run_id: string;
+  version?: string;
+  product: string;
+  condition: string;
+  run_start?: string;
+  run_end?: string;
+  start: number | null;
+  end: number | null;
+  side: number;
+  horizon_seconds: number;
+  pins: Pins;
+  total_trades: number;
+  truncated: boolean;
+  trades: ReplayTrade[];
+  equity_t: number[];
+  equity_net_ticks: number[];
+  trade_entry_t: number[];
+  trade_exit_t: number[];
+  trade_symbols?: (string | null)[];
+};
+
+export function parsePivotFrame(raw: string | null): PivotFrame {
+  if (raw === "1") return 1;
+  if (raw === "15") return 15;
+  if (raw === "60") return 60;
+  return 0;
+}
 
 export function parseExplorerHash(urlOrHash: string): URLSearchParams {
   const hashIdx = urlOrHash.indexOf("#");
@@ -155,6 +250,8 @@ export function buildInspectQuery({
   selected,
   pinned,
   where,
+  pivots,
+  run,
   pins,
   note,
   includeSeries,
@@ -167,6 +264,8 @@ export function buildInspectQuery({
   selected: string[];
   pinned: number | null;
   where: string;
+  pivots?: PivotFrame;
+  run?: string;
   pins: Pins;
   note?: string;
   includeSeries?: boolean;
@@ -183,6 +282,8 @@ export function buildInspectQuery({
   });
   if (pinned !== null) q.set("at", String(pinned));
   if (where) q.set("where", where);
+  if (pivots) q.set("pv", String(pivots));
+  if (run) q.set("run", run);
   if (note && note.trim()) q.set("note", note.trim());
   if (includeSeries) q.set("series", "1");
   return q;
@@ -265,6 +366,7 @@ export function useData<T>(url: string | null) {
 export function useTimelineView(
   sessions: Session[],
   initialHash?: URLSearchParams,
+  minSpan = 10,
 ) {
   const [hash] = useState(
     () => initialHash ?? parseExplorerHash(location.hash),
@@ -287,14 +389,14 @@ export function useTimelineView(
       end > axis.spans[0].start &&
       t < axis.spans[axis.spans.length - 1].end
     )
-      return { u0: axis.toU(t), u1: axis.toU(end) };
+      return restoreTimelineView(axis, t, end, minSpan);
     const session =
       sessions.find((s) => s.status === "post_roll") ??
       sessions.find((s) => s.status === "active") ??
       sessions[0];
     const mid = axis.toU(session.segments[0][0]);
     return { u0: Math.max(0, mid - 450), u1: Math.min(axis.total, mid + 450) };
-  }, [sessions, axis, hash]);
+  }, [sessions, axis, hash, minSpan]);
   return { axis, hash, initial };
 }
 
@@ -320,6 +422,8 @@ export function useLocation({
   step,
   pinned,
   where,
+  pivots,
+  run,
   pins,
 }: {
   product: string;
@@ -330,6 +434,8 @@ export function useLocation({
   step?: number;
   pinned?: number | null;
   where?: string;
+  pivots?: PivotFrame;
+  run?: string;
   pins: Pins;
 }) {
   const next = new URLSearchParams({
@@ -343,6 +449,8 @@ export function useLocation({
   if (step && step > 0) next.set("s", String(step));
   if (pinned !== undefined && pinned !== null) next.set("at", String(pinned));
   if (where) next.set("w", where);
+  if (pivots) next.set("pv", String(pivots));
+  if (run) next.set("run", run);
   const hash = "#" + next;
   useEffect(() => {
     history.replaceState(null, "", hash);

@@ -12,6 +12,42 @@ import numpy as np
 
 from .second_data import LEVELS, revisions
 
+PIVOT_FRAMES = (1, 15, 60)
+_PRODUCT_RE = re.compile(r"^[A-Z0-9]{1,8}$")
+_REVISION_RE = re.compile(r"^[a-f0-9]{64}$")
+RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def parse_pivot_frame(value: int | str | None) -> int | None:
+    """Validate and normalize an optional pivot overlay timeframe (`1`, `15`, or `60`)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise ValueError("Pivot overlay frame must be 1, 15, or 60")
+    try:
+        frame = int(value)
+    except (TypeError, ValueError) as err:
+        raise ValueError("Pivot overlay frame must be 1, 15, or 60") from err
+    if frame == 0:
+        return None
+    if frame not in PIVOT_FRAMES:
+        raise ValueError("Pivot overlay frame must be 1, 15, or 60")
+    return frame
+
+
+def parse_run_id(value: str | None) -> str | None:
+    """Validate and normalize an optional replay run identifier."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Invalid replay run id")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not RUN_ID_RE.fullmatch(cleaned):
+        raise ValueError("Invalid replay run id")
+    return cleaned
+
 
 def fmt_utc(ts: int | None) -> str | None:
     if ts is None:
@@ -88,6 +124,10 @@ def parse_explorer_url(url: str) -> dict:
     else:
         columns = None
     where = one("w")
+    pv_raw = one("pv")
+    pivots = int(pv_raw) if pv_raw in ("1", "15", "60") else None
+    run_raw = one("run")
+    run = run_raw if run_raw and RUN_ID_RE.fullmatch(run_raw) else None
     pins_raw = one("pins")
     pins = json.loads(pins_raw) if pins_raw else None
     return dict(
@@ -99,6 +139,8 @@ def parse_explorer_url(url: str) -> dict:
         candle=candle,
         columns=columns,
         where=where,
+        pivots=pivots,
+        run=run,
         pins=pins,
     )
 
@@ -113,10 +155,14 @@ def build_explorer_url(
     step: int | None = None,
     at: int | None = None,
     where: str | None = None,
+    pivots: int | None = None,
+    run: str | None = None,
     pins: dict[str, str] | None = None,
     origin: str = "",
 ) -> str:
     """Build a reproducible `/signals/#...` URL matching the frontend `useLocation` format."""
+    pv_val = parse_pivot_frame(pivots)
+    run_val = parse_run_id(run)
     query: dict[str, str] = {
         "p": product,
         "a": str(int(start)),
@@ -134,6 +180,10 @@ def build_explorer_url(
         query["at"] = str(int(at))
     if where:
         query["w"] = where
+    if pv_val is not None:
+        query["pv"] = str(pv_val)
+    if run_val is not None:
+        query["run"] = run_val
     return f"{origin}/signals/#{urlencode(query)}"
 
 
@@ -160,6 +210,36 @@ def _subset_pins(pins: dict[str, str], product: str, columns: list[str]) -> dict
             if len(parts) == 3 and parts[1] in pins:
                 needed.add(parts[1])
     return {k: pins[k] for k in sorted(needed) if k in pins}
+
+
+def _select_pins(
+    pins: dict[str, str],
+    product: str,
+    columns: list[str],
+    *,
+    preserve_all: bool = False,
+) -> dict[str, str]:
+    """Select canonical dataset pins deterministically from the request.
+
+    Ordinary links subset to `product` plus peer products referenced by `columns`.
+    When a replay `run` is active (`preserve_all=True`), preserve all submitted
+    timeline pins deterministically so links and lost-response retries never
+    depend on external replay ledger availability.
+    """
+    if not preserve_all:
+        return _subset_pins(pins, product, columns)
+    out: dict[str, str] = {}
+    for key in sorted(pins):
+        rev = pins[key]
+        if (
+            not isinstance(key, str)
+            or not _PRODUCT_RE.fullmatch(key)
+            or not isinstance(rev, str)
+            or not _REVISION_RE.fullmatch(rev)
+        ):
+            raise ValueError("Invalid dataset pins")
+        out[key] = rev
+    return out
 
 
 def _clean_float(value) -> float | None:

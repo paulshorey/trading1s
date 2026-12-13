@@ -26,13 +26,22 @@ def revisions(root):
 
 
 @lru_cache(maxsize=64)
-def manifest(root, product, revision):
-    if not re.fullmatch(r"[A-Z0-9]{1,8}", product) or not re.fullmatch(r"[a-f0-9]{64}", revision):
-        raise ValueError("Invalid product or revision")
-    data = json.loads((root / product / (revision + ".json")).read_text())
+def _manifest_cached(path, identity, product, revision):
+    del identity
+    data = json.loads(path.read_text())
     if data["format"] != FORMAT or data["product"] != product or fingerprint(data) != revision:
         raise ValueError("Invalid decision dataset")
     return data
+
+
+def manifest(root, product, revision):
+    if not re.fullmatch(r"[A-Z0-9]{1,8}", product) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+        raise ValueError("Invalid product or revision")
+    path = Path(root) / product / (revision + ".json")
+    st = path.stat()
+    return _manifest_cached(
+        path, (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size), product, revision
+    )
 
 
 @lru_cache(maxsize=1024)
@@ -464,8 +473,10 @@ def calendar_code():
     }
 
 
-def route(action, query, root=None, *, method="GET", body=None, annotations_path=None):
-    from . import chart_overlays, second_inspect
+def route(
+    action, query, root=None, *, method="GET", body=None, annotations_path=None, runs_root=None
+):
+    from . import chart_overlays, second_inspect, second_runs
 
     root = STORE if root is None else Path(root)
     ann_path = annotations_path or second_inspect.ANNOTATIONS
@@ -497,6 +508,28 @@ def route(action, query, root=None, *, method="GET", body=None, annotations_path
         )
     if method != "GET":
         raise FileNotFoundError("Unknown decision route")
+    if action == "runs":
+        return second_runs.list_runs(
+            runs_root if runs_root is not None else second_runs.RUNS,
+            query["product"][0],
+            store_root=root,
+        )
+    if action == "trades":
+        start_raw = query.get("start", [""])[0]
+        end_raw = query.get("end", [""])[0]
+        meta_raw = query.get("meta", [""])[0]
+        if meta_raw not in ("", "0", "1"):
+            raise ValueError("Invalid meta flag")
+        return second_runs.load_trades(
+            runs_root if runs_root is not None else second_runs.RUNS,
+            query["run"][0],
+            start=int(start_raw) if start_raw else None,
+            end=int(end_raw) if end_raw else None,
+            limit=min(5000, max(1, int(query.get("limit", ["500"])[0]))),
+            include_trades=meta_raw != "1",
+            include_summary=meta_raw != "0",
+            store_root=root,
+        )
     pins = json.loads(query["pins"][0]) if "pins" in query else revisions(root)
     if action == "catalog":
         return dict(pins=pins, products=sorted(pins))
@@ -563,6 +596,8 @@ def route(action, query, root=None, *, method="GET", body=None, annotations_path
         cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
         step_raw = query.get("step", [None])[0]
         at_raw = query.get("at", [None])[0]
+        pv_raw = query.get("pv", [None])[0]
+        run_raw = query.get("run", [None])[0]
         report = second_inspect.inspect_window(
             root,
             product,
@@ -574,6 +609,8 @@ def route(action, query, root=None, *, method="GET", body=None, annotations_path
             candle=query.get("candle", ["1m"])[0],
             pins=pins,
             where=query.get("where", [None])[0],
+            pivots=pv_raw,
+            run=run_raw,
             include_series=query.get("series", ["0"])[0] in ("1", "true", "yes"),
             max_rows=min(300, max(1, int(query.get("max_rows", ["120"])[0]))),
             origin=query.get("origin", [""])[0],
