@@ -4,10 +4,11 @@ The chart, rule-study exporter, model fitter and single-position replay read the
 
 ## Build and inspect
 
-From a checkout with the native archive, build a verified development product-period. Multiple adjacent sources for the same product can follow the command. The optional `--through YYYY-MM-DD` publishes a prefix and a subsequent invocation resumes from its last delivery checkpoint.
+From a checkout with the native archive, build a verified development product-period. Multiple adjacent sources for the same product can follow the command. The optional `--through YYYY-MM-DD` publishes a prefix and a subsequent invocation resumes from its last delivery checkpoint. Optional `--storage {npz,parquet}` (default `npz`) selects compressed `rows.npz` or Zstd-compressed `rows.parquet` (`float32` normalized features with exact `int64` OHLCV, rolling candles and instrument IDs), and `--checkpoint-mode {all,periodic}` (default `all`) writes `state.npz` either on every clearing date or only on month-end, year-end and final build dates (walking back to the nearest cached checkpoint and replaying forward if an earlier cutoff diverges).
 
 ```sh
 uv run research seconds data/research/gc-history-v4/GC-2021
+uv run research seconds data/research/gc-history-v4/GC-2021 --storage parquet --checkpoint-mode periodic
 pnpm dev
 ```
 
@@ -59,7 +60,7 @@ Replay models one contract entered at the next second's observed open, with one-
 
 ## Physical layout and transition
 
-The decision table uses compressed, column-selectable NPZ partitions by product and clearing date with raw OHLCV, instrument identity, native one-minute and hourly windows, and normalized feature arrays, alongside a checksummed `pivots.npz` sidecar holding confirmed price and RSI pivot events emitted on that clearing date. Day metadata supplies the session clock and ordinal origin. Calendar clocks and peer features are resolved on read. Checksummed checkpoints hold per-delivery history. The product manifest seals source and feature identities. The current pointer is replaced atomically after verification. A fresh build requires the raw archives, dated mappings, source partitions and reference calendar. This store has no PostgreSQL schema prerequisite.
+The decision table uses compressed, column-selectable NPZ (`rows.npz`) or Zstd Parquet (`rows.parquet`) partitions by product and clearing date with exact `int64` raw OHLCV, instrument identity, native one-minute and hourly windows, and normalized feature arrays (`float64` in NPZ, `float32` in Parquet), alongside a checksummed `pivots.npz` sidecar holding confirmed price and RSI pivot events emitted on that clearing date. The shared reader checks `rows_format` (defaulting to `npz` on older partitions), projects only requested columns from `rows.parquet`, and returns exact `int64` bars/IDs and `float64` feature arrays (preserving `float32` precision for Parquet features, with distinct dataset pins preserving provenance) so all downstream consumers stay backward-compatible. Day metadata supplies the session clock, ordinal origin and compact per-delivery `warmup_counts` (`daily_bars` and `volumes`). Calendar clocks and peer features are resolved on read. Checksummed checkpoints (`state.npz`) hold per-delivery history on every day (`--checkpoint-mode all`) or on month/year/final boundaries (`--checkpoint-mode periodic`, with `state_sha: null` on intermediate days). Retaining historical `--through` prefix revisions preserves their original final-day checkpoint partitions alongside newer checkpoint-free partitions. The product manifest seals source and feature identities. The current pointer is replaced atomically after verification. A fresh build requires the raw archives, dated mappings, source partitions and reference calendar. This store has no PostgreSQL schema prerequisite.
 
 | Former inventory family | One-second disposition |
 |---|---|
@@ -80,6 +81,6 @@ On November 23, 24 and 26, both stored candle widths matched an independent seco
 
 ### Planning history for daily inputs
 
-Choose a product and clearing date in the inventory to see the prior sessions available when its selected delivery opened, the earliest date its session count could be met with uninterrupted qualifying history, and the date to start a fresh backfill for that input. The chart cursor shows the same counts. These figures use the incoming delivery’s own checkpoint from the previous clearing date. The pinned calendar counts split and shortened clearing dates once. The actual value also needs its declared denominator, market data and any other dependencies. Pivot readiness depends on a confirmation and has no scheduled date.
+Choose a product and clearing date in the inventory to see the prior sessions available when its selected delivery opened, the earliest date its session count could be met with uninterrupted qualifying history, and the date to start a fresh backfill for that input. The chart cursor shows the same counts. These figures read `warmup_counts` directly from the pinned product manifest's metadata for the previous clearing date in O(1) without touching `state.npz`, falling back to the incoming delivery’s `state.npz` checkpoint on older partitions built before `warmup_counts`. The pinned calendar counts split and shortened clearing dates once. The actual value also needs its declared denominator, market data and any other dependencies. Pivot readiness depends on a confirmation and has no scheduled date.
 
 `GET /api/seconds/warmup?product=ES&day=2021-11-02` returns prior-session dependency counts and conditional dates. Supply the same `pins` as the chart to reproduce the read.
