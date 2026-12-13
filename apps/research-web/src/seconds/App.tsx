@@ -54,10 +54,26 @@ function App({ inventory }: { inventory: boolean }) {
     }
   }
 
-  function clearPendingSaveById(annotationId: string) {
+  function clearPendingSaveById(
+    annotationId: string,
+  ): [string, { id: string; unresolved: boolean }][] {
     const map = pendingSaveIdsRef.current;
+    const removed: [string, { id: string; unresolved: boolean }][] = [];
     for (const [key, entry] of map.entries()) {
-      if (entry.id === annotationId) map.delete(key);
+      if (entry.id === annotationId) {
+        removed.push([key, entry]);
+        map.delete(key);
+      }
+    }
+    return removed;
+  }
+
+  function restorePendingSaves(
+    entries: [string, { id: string; unresolved: boolean }][],
+  ) {
+    const map = pendingSaveIdsRef.current;
+    for (const [key, entry] of entries) {
+      if (!map.has(key)) map.set(key, entry);
     }
   }
 
@@ -189,6 +205,7 @@ function App({ inventory }: { inventory: boolean }) {
         markPendingSaveUnresolved={markPendingSaveUnresolved}
         clearPendingSaveId={clearPendingSaveId}
         clearPendingSaveById={clearPendingSaveById}
+        restorePendingSaves={restorePendingSaves}
       />
     );
   }

@@ -39,7 +39,14 @@ def _make_panel(
     (folder / "labels" / "move_5.npy").write_bytes(payload)
     if complete:
         (folder / "base").mkdir(parents=True)
-        for name in ("end_ns.npy", "date.npy", "state.npy", "volume.npy"):
+        for name in (
+            "end_ns.npy",
+            "date.npy",
+            "state.npy",
+            "volume.npy",
+            "segment.npy",
+            "tick.npy",
+        ):
             (folder / "base" / name).write_bytes(payload)
     manifest = folder / "manifest.json"
     doc: dict = dict(
@@ -280,6 +287,19 @@ def test_prune_data_seconds_preserves_active_symlinks_unknown_dotfiles_and_corru
     assert prune_data.prune_research_data(cur_sym_root, apply=True)["deleted_count"] == 0
     assert dup_cur.exists()
 
+    # 1c. Two-hop symlink: active seconds/GC/linked-part -> outside_dir whose rows.npz links
+    #     into seconds-951a835 -> symlinked dir inside active seconds preserves candidates!
+    two_hop_root = tmp_path / "research_two_hop"
+    dup_two = two_hop_root / "seconds-951a835"
+    _make_seconds_revision(dup_two, "GC", day="2021-11-22", rows_value=10)
+    _make_seconds_revision(two_hop_root / "seconds", "GC", day="2021-11-22", rows_value=10)
+    shared = tmp_path / "shared_part"
+    shared.mkdir()
+    (shared / "rows.npz").symlink_to(dup_two / "GC" / "2021-11-22" / "rows.npz")
+    (two_hop_root / "seconds" / "GC" / "linked-part").symlink_to(shared)
+    assert prune_data.prune_research_data(two_hop_root, apply=True)["deleted_count"] == 0
+    assert dup_two.exists()
+
     # 2. Missing active partition file.
     bad_active_root = tmp_path / "research_missing_part"
     _make_seconds_revision(bad_active_root / "seconds", "GC", day="2021-11-22", rows_value=10)
@@ -440,7 +460,7 @@ def test_prune_data_apply_aborts_when_candidate_changes_or_writer_active(tmp_pat
     assert dup.exists()
     assert (dup / "GC" / "2021-12-01" / "rows.npz").is_file()
 
-    # 2. Active `.writer` flock held by a concurrent publisher.
+    # 2. Active `.writer` flock held by a concurrent publisher -> skipped WITHOUT renaming!
     monkeypatch.setattr(prune_data, "_delete_verified_seconds_candidate", real_delete)
     root2 = tmp_path / "research_locked"
     _make_seconds_revision(root2 / "seconds", "GC", day="2021-11-22", rows_value=10)
@@ -453,3 +473,4 @@ def test_prune_data_apply_aborts_when_candidate_changes_or_writer_active(tmp_pat
     assert res2["deleted_count"] == 0
     assert any("active writer" in w for w in res2["warnings"])
     assert dup2.exists()
+    assert not list(root2.glob(".prune-staging-*"))

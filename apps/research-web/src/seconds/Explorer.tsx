@@ -316,6 +316,7 @@ export function Explorer({
   markPendingSaveUnresolved,
   clearPendingSaveId,
   clearPendingSaveById,
+  restorePendingSaves,
 }: {
   timeline: Timeline;
   product: string;
@@ -336,7 +337,12 @@ export function Explorer({
   getPendingSaveId: (draftKey: string) => string;
   markPendingSaveUnresolved: (draftKey: string) => void;
   clearPendingSaveId: (draftKey: string, force?: boolean) => void;
-  clearPendingSaveById: (annotationId: string) => void;
+  clearPendingSaveById: (
+    annotationId: string,
+  ) => [string, { id: string; unresolved: boolean }][];
+  restorePendingSaves: (
+    entries: [string, { id: string; unresolved: boolean }][],
+  ) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -1101,6 +1107,7 @@ export function Explorer({
           markPendingSaveUnresolved={markPendingSaveUnresolved}
           clearPendingSaveId={clearPendingSaveId}
           clearPendingSaveById={clearPendingSaveById}
+          restorePendingSaves={restorePendingSaves}
           copyCoordinator={copyCoordinator}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {

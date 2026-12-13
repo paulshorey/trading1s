@@ -261,6 +261,7 @@ export function CasebookDrawer({
   markPendingSaveUnresolved,
   clearPendingSaveId,
   clearPendingSaveById,
+  restorePendingSaves,
   copyCoordinator,
   onJump,
   onApplyWhere,
@@ -288,7 +289,12 @@ export function CasebookDrawer({
   getPendingSaveId: (draftKey: string) => string;
   markPendingSaveUnresolved: (draftKey: string) => void;
   clearPendingSaveId: (draftKey: string, force?: boolean) => void;
-  clearPendingSaveById: (annotationId: string) => void;
+  clearPendingSaveById: (
+    annotationId: string,
+  ) => [string, { id: string; unresolved: boolean }][];
+  restorePendingSaves: (
+    entries: [string, { id: string; unresolved: boolean }][],
+  ) => void;
   copyCoordinator: CopyCoordinator;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
@@ -445,7 +451,7 @@ export function CasebookDrawer({
     if (writeBusy) return;
     // Fence any pending save retry for `id` immediately so a lost DELETE followed by a slow
     // or failed list reload can never reuse the deleted/deleting id on a subsequent Save.
-    clearPendingSaveById(id);
+    const fenced = clearPendingSaveById(id);
     const op = beginOperation("delete");
     try {
       await onAnnotationWrite(() =>
@@ -455,6 +461,18 @@ export function CasebookDrawer({
         ),
       );
     } catch (err) {
+      if (
+        err instanceof ApiError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 404 &&
+        err.status !== 408 &&
+        err.status !== 429
+      ) {
+        // Definitive client rejection before deleting: record stays on disk, so restore
+        // the pending id to avoid creating a duplicate on a subsequent Save retry.
+        restorePendingSaves(fenced);
+      }
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {
       finishOperation(op);

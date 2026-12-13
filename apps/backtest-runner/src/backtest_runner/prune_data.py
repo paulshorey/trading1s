@@ -26,7 +26,14 @@ SECONDS_DUP_RE = re.compile(
 PRODUCT_DIR_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 REV_RE = re.compile(r"^[a-f0-9]{64}$")
 ALLOWED_SECONDS_DOTFILES = frozenset({".writer"})
-REQUIRED_PANEL_BASE_FILES = ("end_ns.npy", "date.npy", "state.npy", "volume.npy")
+REQUIRED_PANEL_BASE_FILES = (
+    "end_ns.npy",
+    "date.npy",
+    "state.npy",
+    "volume.npy",
+    "segment.npy",
+    "tick.npy",
+)
 
 
 def _dir_bytes(path: Path) -> int:
@@ -316,9 +323,8 @@ def _scan_advisory_panels(
                     category="advisory_superseded_panel",
                     report_only=True,
                     reason=(
-                        f"Possible retirement candidate: unreferenced {product} {period} "
-                        f"({start}..{end}) panel superseded by {latest_rel} "
-                        f"(report-only; remove manually if unneeded)"
+                        f"Same-scope older {product} {period} ({start}..{end}) panel beside "
+                        f"newer {latest_rel} (report-only; verify before removing manually)"
                     ),
                     bytes=_dir_bytes(old_dir),
                     kept=latest_rel,
@@ -372,6 +378,8 @@ def _active_seconds_symlink_targets(active_resolved: Path) -> tuple[set[Path], b
             except OSError:
                 has_unresolvable = True
             if name in dirnames:
+                # Do not guess what lies beneath a symlinked directory inside active seconds/.
+                has_unresolvable = True
                 dirnames.remove(name)
     return targets, has_unresolvable
 
@@ -620,46 +628,84 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
 def _delete_verified_seconds_candidate(
     path: Path, root_resolved: Path, active_seconds: Path
 ) -> tuple[bool, str | None]:
-    """Quarantine, acquire non-blocking `.writer` locks, re-verify, and delete a candidate.
+    """Acquire non-blocking `.writer` locks, quarantine, re-verify, and delete a candidate.
 
-    If a concurrent `research seconds --output <candidate>` writer is active or published new
-    data between discovery and deletion, restore the directory intact and skip deletion.
+    Acquiring locks before renaming ensures an active `research seconds --output <candidate>`
+    writer is skipped without moving its directory. If contents change before quarantine, the
+    directory is restored (or its staging path is explicitly reported if `path` was recreated).
     """
     if not _is_safe_child(path, root_resolved):
         raise RuntimeError(f"Refusing to delete unsafe path: {path}")
     original_resolved = path.resolve()
     staged = root_resolved / f".prune-staging-{path.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    try:
-        os.rename(path, staged)
-    except OSError as exc:
-        return False, f"Skipped {path.name}: could not stage for deletion ({exc})"
+    renamed = False
 
-    def _restore() -> None:
-        if staged.exists() and not path.exists():
-            os.rename(staged, path)
+    def _restore() -> str | None:
+        nonlocal renamed
+        if not renamed or not staged.exists():
+            return None
+        if path.exists():
+            return (
+                f"Could not restore {path.name} because the path was recreated; "
+                f"original archive remains intact at {staged}"
+            )
+        os.rename(staged, path)
+        renamed = False
+        return None
 
-    try:
-        with ExitStack() as stack:
+    with ExitStack() as stack:
+        locked_inodes: set[tuple[int, int]] = set()
+
+        def _lock_writer_files(base_dir: Path) -> str | None:
             lock_paths: list[Path] = []
-            top_lock = staged / ".writer"
+            top_lock = base_dir / ".writer"
             if top_lock.is_file() and not top_lock.is_symlink():
                 lock_paths.append(top_lock)
-            for child in sorted(staged.iterdir(), key=lambda p: p.name):
+            for child in sorted(base_dir.iterdir(), key=lambda p: p.name):
                 if child.is_dir() and not child.is_symlink():
                     prod_lock = child / ".writer"
                     if prod_lock.is_file() and not prod_lock.is_symlink():
                         lock_paths.append(prod_lock)
             for lock_path in lock_paths:
+                try:
+                    st = lock_path.stat()
+                except OSError:
+                    continue
+                inode = (st.st_dev, st.st_ino)
+                if inode in locked_inodes:
+                    continue
                 fh = stack.enter_context(lock_path.open("a+"))
                 try:
                     fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
-                    _restore()
-                    return False, f"Skipped {path.name}: active writer holds {lock_path.name}"
+                    return f"Skipped {path.name}: active writer holds {lock_path.name}"
+                locked_inodes.add(inode)
+            return None
+
+        # 1. Lock existing `.writer` files BEFORE moving the directory.
+        busy_msg = _lock_writer_files(path)
+        if busy_msg:
+            return False, busy_msg
+
+        # 2. Quarantine atomically while holding the pre-existing locks.
+        try:
+            os.rename(path, staged)
+            renamed = True
+        except OSError as exc:
+            return False, f"Skipped {path.name}: could not stage for deletion ({exc})"
+
+        try:
+            # 3. Lock any product `.writer` created between step 1 and step 2.
+            busy_after = _lock_writer_files(staged)
+            if busy_after:
+                restore_err = _restore()
+                return False, f"{busy_after}; {restore_err}" if restore_err else busy_after
 
             if not _is_safe_child(active_seconds, root_resolved):
-                _restore()
-                return False, f"Skipped {path.name}: active seconds/ store unavailable"
+                restore_err = _restore()
+                msg = f"Skipped {path.name}: active seconds/ store unavailable"
+                return False, f"{msg}; {restore_err}" if restore_err else msg
+
             active_resolved = active_seconds.resolve()
             active_links, has_unresolvable = _active_seconds_symlink_targets(active_resolved)
             verified = _verify_seconds_candidate_dir(
@@ -671,13 +717,16 @@ def _delete_verified_seconds_candidate(
                 original_resolved=original_resolved,
             )
             if not verified:
-                _restore()
-                return False, f"Skipped {path.name}: contents changed before deletion"
+                restore_err = _restore()
+                msg = f"Skipped {path.name}: contents changed before deletion"
+                return False, f"{msg}; {restore_err}" if restore_err else msg
+
             shutil.rmtree(staged)
+            renamed = False
             return True, None
-    except Exception:
-        _restore()
-        raise
+        except Exception:
+            _restore()
+            raise
 
 
 def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dict:
