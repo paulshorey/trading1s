@@ -2206,6 +2206,313 @@ try {
     await page.waitForFunction(
       () => !new URLSearchParams(location.hash.slice(1)).has("run"),
     );
+
+    // Same-pin A/B catalog reconciliation: hold `/runs` pending while `/trades?meta=1` and
+    // `meta=0` immediately resolve with compatible same-pin version A, fail `/runs` once, then
+    // return same-pin version B on `/runs` while trades still serve A. Controls & equity must
+    // stay hidden throughout pending, failed, and disagreeing states, and reopen ONLY after
+    // manual Retry replay succeeds with all three responses agreeing on B.
+    const samePinA = "same-pin-version-a";
+    const samePinB = "same-pin-version-b";
+    let runsMode = "hold_then_fail";
+    let tradesMode = "same_a";
+    let releaseHeldRuns;
+    let sawHeldRuns;
+    const heldRunsSeen = new Promise((resolve) => {
+      sawHeldRuns = resolve;
+    });
+    let samePinRunsCount = 0;
+    let samePinMetaCount = 0;
+    const serveSamePinRuns = async (route) => {
+      samePinRunsCount += 1;
+      if (runsMode === "hold_then_fail") {
+        sawHeldRuns();
+        await new Promise((resolve) => {
+          releaseHeldRuns = resolve;
+        });
+        await route.fulfill({
+          status: 500,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "Catalog temporarily unavailable" }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          product: "GC",
+          runs: [
+            {
+              id: replayRunId,
+              version: samePinB,
+              product: "GC",
+              condition: "rsi_low_class_15 = 1",
+              start: "2021-11-22",
+              end: "2021-11-22",
+              horizon_seconds: 10,
+              side: 1,
+              trades: 3,
+              total_trades: 3,
+              net_ticks: 4.5,
+              gross_ticks: 6.0,
+              win_rate: 2 / 3,
+              exit_reasons: { target: 2, stop: 1, time: 0 },
+              stop_vol: 1.0,
+              target_vol: 2.0,
+              pins: { GC: revB },
+            },
+          ],
+        }),
+      });
+    };
+    const serveSamePinTrades = async (route) => {
+      const url = new URL(route.request().url());
+      const isMeta = url.searchParams.get("meta") === "1";
+      if (isMeta) samePinMetaCount += 1;
+      const ver = tradesMode === "same_a" ? samePinA : samePinB;
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          run_id: replayRunId,
+          version: ver,
+          product: "GC",
+          condition: "rsi_low_class_15 = 1",
+          run_start: "2021-11-22",
+          run_end: "2021-11-22",
+          start: isMeta ? null : day1Start,
+          end: isMeta ? null : day1Start + 60,
+          side: 1,
+          horizon_seconds: 10,
+          pins: { GC: revB },
+          total_trades: 3,
+          truncated: false,
+          trades: isMeta ? [] : replacedTradeList,
+          equity_t: isMeta
+            ? [day1Start + 20, day1Start + 40, day1Start + 55]
+            : [],
+          equity_net_ticks: isMeta ? [3.5, 1.0, 4.5] : [],
+          trade_entry_t: isMeta
+            ? [day1Start + 10, day1Start + 30, day1Start + 45]
+            : [],
+          trade_exit_t: isMeta
+            ? [day1Start + 20, day1Start + 40, day1Start + 55]
+            : [],
+          trade_symbols: isMeta ? ["GCZ1", "GCZ1", "GCZ1"] : [],
+        }),
+      });
+    };
+    expectCompareError = true;
+    await page.route("**/api/seconds/runs*", serveSamePinRuns);
+    await page.route("**/api/seconds/trades*", serveSamePinTrades);
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    // Select run: currently cached `/runs` has replacedV3 !== samePinA -> triggers 1 sync,
+    // which holds the new `/runs` pending while new `meta=1` & `meta=0` resolve with samePinA!
+    await page.getByLabel("Replay run").selectOption(replayRunId);
+    await heldRunsSeen;
+    await page.waitForTimeout(150);
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push(
+        "Trade step buttons reopened while `/runs` reconciliation was still pending",
+      );
+    }
+    const pendingRunsEquity = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (pendingRunsEquity) {
+      failures.push(
+        "Replay Equity reopened while `/runs` reconciliation was still pending",
+      );
+    }
+    // Fail `/runs` with HTTP 500: controls & equity must stay hidden and Retry replay must show.
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    releaseHeldRuns?.();
+    await page.getByText(/Catalog temporarily unavailable/).waitFor();
+    await retryBtn.waitFor();
+    await page.waitForTimeout(150);
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push("Trade step buttons reopened after `/runs` failed");
+    }
+    const failedRunsEquity = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (failedRunsEquity) {
+      failures.push("Replay Equity reopened after `/runs` failed");
+    }
+    // Now serve same-pin B on `/runs` while trades still serve same-pin A -> must reconcile
+    // once (bounded), stall with Retry replay, and keep controls/equity hidden.
+    expectCompareError = false;
+    runsMode = "same_b";
+    samePinRunsCount = 0;
+    samePinMetaCount = 0;
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await retryBtn.click();
+    await page
+      .getByText("Replay catalog and ledger versions disagree")
+      .waitFor();
+    await retryBtn.waitFor();
+    await page.waitForTimeout(200);
+    if (samePinRunsCount > 2 || samePinMetaCount > 2) {
+      failures.push(
+        `same-pin A/B reconciliation looped endlessly (runs=${samePinRunsCount}, meta=${samePinMetaCount})`,
+      );
+    }
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push(
+        "Trade step buttons reopened while same-pin catalog/ledger versions disagreed",
+      );
+    }
+    // Finally let trades also serve same-pin B and click Retry replay -> all 3 agree, reopens!
+    tradesMode = "same_b";
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    const agreedWindowResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes("meta=0") &&
+        r.status() === 200,
+    );
+    await retryBtn.click();
+    await agreedWindowResp;
+    await nextTradeBtn.waitFor();
+    await page.waitForTimeout(150);
+    const agreedEquityDrawn = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (!agreedEquityDrawn) {
+      failures.push(
+        "Replay Equity did not reopen once `/runs`, `meta=1`, and `meta=0` agreed on same-pin B",
+      );
+    }
+    await page.unroute("**/api/seconds/runs*", serveSamePinRuns);
+    await page.unroute("**/api/seconds/trades*", serveSamePinTrades);
+
+    // Snapshot & Pattern Casebook links must preserve BOTH `pv=15` and `run=<id>` and reopen cleanly.
+    await page.getByLabel("Replay run").selectOption("");
+    await page.waitForFunction(
+      () => !new URLSearchParams(location.hash.slice(1)).has("run"),
+    );
+    await page.getByLabel("Pivot overlay").selectOption("15");
+    await page.getByLabel("Replay run").selectOption(replayRunId);
+    await nextTradeBtn.waitFor();
+    await page.waitForFunction((rid) => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return h.get("pv") === "15" && h.get("run") === rid;
+    }, replayRunId);
+
+    // 1) Snapshot drawer URL must carry `pv=15` and `run=<replayRunId>`.
+    await page.getByRole("button", { name: "Snapshot" }).click();
+    const snapBuildBtn = page.getByRole("button", {
+      name: "Build & Copy Markdown",
+    });
+    await snapBuildBtn.waitFor();
+    await snapBuildBtn.click();
+    const snapPreview = page.getByLabel("Snapshot Markdown preview");
+    await snapPreview.waitFor();
+    const snapMd = await snapPreview.inputValue();
+    const snapUrlMatch = snapMd.match(/\*\*Explorer URL:\*\*\s*(\S+)/);
+    if (!snapUrlMatch) {
+      failures.push("Snapshot Markdown missing Explorer URL");
+    } else {
+      const snapHash = new URLSearchParams(snapUrlMatch[1].split("#")[1] || "");
+      if (snapHash.get("pv") !== "15" || snapHash.get("run") !== replayRunId) {
+        failures.push(`Snapshot URL lost overlays: ${snapUrlMatch[1]}`);
+      }
+    }
+    await page
+      .locator(".ai-drawer")
+      .getByRole("button", { name: "Close" })
+      .click();
+
+    // 2) Tags / Pattern Casebook save must persist `pv=15` and `run=<replayRunId>` and restore them on jump.
+    await page.getByRole("button", { name: /^Tags \(/ }).click();
+    await page.getByLabel("Pattern tag").fill("overlay_roundtrip");
+    await page.getByLabel("Pattern note").fill("Both overlays active");
+    const saveOverlayAnnResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/annotations") &&
+        r.request().method() === "POST" &&
+        r.status() === 200,
+    );
+    await page
+      .getByRole("button", { name: /Tag (pinned second|view end)/ })
+      .click();
+    const savedOverlayAnn = await saveOverlayAnnResp.then((r) => r.json());
+    const annHash = new URLSearchParams(
+      (savedOverlayAnn.explorer_url || "").split("#")[1] || "",
+    );
+    if (annHash.get("pv") !== "15" || annHash.get("run") !== replayRunId) {
+      failures.push(
+        `Saved annotation explorer_url lost overlays: ${savedOverlayAnn.explorer_url}`,
+      );
+    }
+    await page
+      .locator(".ai-drawer")
+      .getByRole("button", { name: "Close" })
+      .click();
+
+    // Turn both overlays off, then reopen via the saved Tag jump and verify both restore.
+    await page.getByLabel("Pivot overlay").selectOption("0");
+    await page.getByLabel("Replay run").selectOption("");
+    await page.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return !h.has("pv") && !h.has("run");
+    });
+    await page.getByRole("button", { name: /^Tags \(/ }).click();
+    await page
+      .locator(".ai-ann-jump", { hasText: "Both overlays active" })
+      .click();
+    await page.waitForFunction((rid) => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return h.get("pv") === "15" && h.get("run") === rid;
+    }, replayRunId);
+    await nextTradeBtn.waitFor();
+    const restoredPv = await page.getByLabel("Pivot overlay").inputValue();
+    const restoredRun = await page.getByLabel("Replay run").inputValue();
+    if (restoredPv !== "15" || restoredRun !== replayRunId) {
+      failures.push(
+        `Tag jump did not restore overlay controls (pv=${restoredPv}, run=${restoredRun})`,
+      );
+    }
+    await page
+      .locator(".ai-drawer")
+      .getByRole("button", { name: "Close" })
+      .click();
+
+    // 3) Reopen directly from the generated Snapshot URL and verify both overlays restore.
+    if (snapUrlMatch) {
+      await page.goto("about:blank");
+      await page.goto(snapUrlMatch[1], { waitUntil: "domcontentloaded" });
+      await nextTradeBtn.waitFor();
+      const snapPv = await page.getByLabel("Pivot overlay").inputValue();
+      const snapRun = await page.getByLabel("Replay run").inputValue();
+      if (snapPv !== "15" || snapRun !== replayRunId) {
+        failures.push(
+          `Snapshot URL navigation did not restore overlays (pv=${snapPv}, run=${snapRun})`,
+        );
+      }
+    }
+
+    await page.getByLabel("Pivot overlay").selectOption("0");
+    await page.getByLabel("Replay run").selectOption("");
+    await page.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return !h.has("pv") && !h.has("run");
+    });
   }
 
   // Verify savedAId is still intact in the casebook.

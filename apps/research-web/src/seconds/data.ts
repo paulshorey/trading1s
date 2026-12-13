@@ -103,6 +103,8 @@ export type Annotation = {
   step: number | null;
   columns: string[];
   where: string | null;
+  pivots?: PivotFrame | null;
+  run?: string | null;
   pins: Pins;
   explorer_url: string;
 };
@@ -247,6 +249,8 @@ export function buildInspectQuery({
   selected,
   pinned,
   where,
+  pivots,
+  run,
   pins,
   note,
   includeSeries,
@@ -259,6 +263,8 @@ export function buildInspectQuery({
   selected: string[];
   pinned: number | null;
   where: string;
+  pivots?: PivotFrame;
+  run?: string;
   pins: Pins;
   note?: string;
   includeSeries?: boolean;
@@ -275,6 +281,8 @@ export function buildInspectQuery({
   });
   if (pinned !== null) q.set("at", String(pinned));
   if (where) q.set("where", where);
+  if (pivots) q.set("pv", String(pivots));
+  if (run) q.set("run", run);
   if (note && note.trim()) q.set("note", note.trim());
   if (includeSeries) q.set("series", "1");
   return q;

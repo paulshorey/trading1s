@@ -111,6 +111,8 @@ def test_parse_and_build_explorer_url_roundtrip():
         step=5,
         at=1637589645,
         where="rsi_15 < 40",
+        pivots=15,
+        run="replay-2021-11",
         pins=pins,
         origin="http://localhost:4400",
     )
@@ -123,6 +125,8 @@ def test_parse_and_build_explorer_url_roundtrip():
     assert parsed["step"] == 5
     assert parsed["at"] == 1637589645
     assert parsed["where"] == "rsi_15 < 40"
+    assert parsed["pivots"] == 15
+    assert parsed["run"] == "replay-2021-11"
     assert parsed["pins"] == pins
     assert second_inspect.parse_utc("2021-11-22 14:00:00 UTC") == 1637589600
     assert second_inspect.parse_utc("2021-11-22T14:00:00Z") == 1637589600
@@ -133,11 +137,23 @@ def test_parse_and_build_explorer_url_roundtrip():
     )
     assert "c=" in empty_url
     assert second_inspect.parse_explorer_url(empty_url)["columns"] == []
+    assert second_inspect.parse_explorer_url(empty_url)["pivots"] is None
+    assert second_inspect.parse_explorer_url(empty_url)["run"] is None
     absent_url = second_inspect.build_explorer_url(
         product="GC", start=1637589600, end=1637589660, columns=None
     )
     assert "c=" not in absent_url
     assert second_inspect.parse_explorer_url(absent_url)["columns"] is None
+    with pytest.raises(ValueError, match="Pivot overlay frame"):
+        second_inspect.build_explorer_url(product="GC", start=1637589600, end=1637589660, pivots=99)
+    with pytest.raises(ValueError, match="Pivot overlay frame"):
+        second_inspect.build_explorer_url(
+            product="GC", start=1637589600, end=1637589660, pivots=True
+        )
+    with pytest.raises(ValueError, match="Invalid replay run id"):
+        second_inspect.build_explorer_url(
+            product="GC", start=1637589600, end=1637589660, run="../escape"
+        )
 
 
 def test_inspect_window_and_markdown_snapshot(tmp_path):
@@ -1885,3 +1901,189 @@ def test_find_point_and_inspect_agree_on_temporal_crossover_at_window_start(tmp_
     assert insp["point"]["where_match"] is True
     assert insp["condition"]["matched_seconds"] >= 1
     assert insp["condition"]["stretches"][0]["start"] == cross_t
+
+
+def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
+    """Snapshot (`inspect`) and Casebook links must preserve `pv`, `run`, and run pins."""
+    from backtest_runner.json_server import Conflict
+
+    root, pins_gc, day1_start, _ = _build_fixture(tmp_path)
+    # Publish a peer ES dataset required by the replay run (even though columns omit peer_ES_*).
+    n = 60
+    ends_ns = np.arange(day1_start + 1, day1_start + n + 1, dtype=np.int64) * SECOND
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, :4] = int(4700.0 * PX)
+    raw[:, 4] = 5
+    es_dir = root / "ES" / "days"
+    es_dir.mkdir(parents=True)
+    es_path = es_dir / "es_day1.npz"
+    np.savez_compressed(
+        es_path,
+        ends=ends_ns,
+        raw=raw,
+        eligible=np.ones(n, dtype=bool),
+        mom_60=np.ones(n, dtype=np.float32),
+    )
+    es_seal = dict(
+        format="seconds.v1",
+        product="ES",
+        edition=second_data.calendar_edition(),
+        calendar_code={},
+        code={},
+        input_version=1,
+        days={
+            "2021-11-22": dict(
+                id="es_day1",
+                status="active",
+                reason=None,
+                symbol="ESZ1",
+                delivery="2021-12",
+                previous=None,
+                pending=None,
+                tick=int(0.25 * PX),
+                segments=[[day1_start * SECOND, (day1_start + n) * SECOND]],
+                rows_sha=digest(es_path),
+            )
+        },
+        features={"mom_60": dict(unit="atr", description="ES 60m mom", readiness="Valid")},
+    )
+    es_pin = fingerprint(es_seal)
+    (root / "ES" / (es_pin + ".json")).write_text(json.dumps(es_seal))
+    (root / "ES" / "current").write_text(es_pin)
+    all_pins = {"GC": pins_gc["GC"], "ES": es_pin}
+
+    runs_root = tmp_path / "runs"
+    run_id = "peer-replay-1"
+    run_dir = runs_root / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            dict(
+                format="second-rule.v1",
+                mode="replay",
+                spec=dict(
+                    product="GC",
+                    pins=all_pins,
+                    condition="rsi_low_class_15 = 1; peer_ES_mom_60 > 0",
+                    inputs=["rsi_15"],
+                    start="2021-11-22",
+                    end="2021-11-22",
+                    horizon_seconds=10,
+                    side=1,
+                    round_trip_ticks=0.5,
+                ),
+                trades=0,
+                gross_ticks=0.0,
+                net_ticks=0.0,
+                win_rate=None,
+                cost_ticks=0.5,
+            )
+        )
+    )
+    (run_dir / "trades.jsonl").write_text("")
+
+    # Snapshot route with pv=15 and run=peer-replay-1 keeps both overlays AND the peer ES pin.
+    insp = second_data.route(
+        "inspect",
+        {
+            "product": ["GC"],
+            "start": [str(day1_start)],
+            "end": [str(day1_start + n)],
+            "step": ["5"],
+            "candle": ["1m"],
+            "columns": ["rsi_15"],
+            "at": [str(day1_start + 30)],
+            "pv": ["15"],
+            "run": [run_id],
+            "pins": [json.dumps(all_pins)],
+            "origin": ["http://localhost:4400"],
+        },
+        root=root,
+        runs_root=runs_root,
+    )
+    assert insp["meta"]["pivots"] == 15
+    assert insp["meta"]["run"] == run_id
+    assert insp["meta"]["pins"] == all_pins
+    parsed_snap = second_inspect.parse_explorer_url(insp["meta"]["explorer_url"])
+    assert parsed_snap["pivots"] == 15
+    assert parsed_snap["run"] == run_id
+    assert parsed_snap["pins"] == all_pins
+    assert "pv=15" in insp["meta"]["inspect_command"]
+    assert f"run={run_id}" in insp["meta"]["inspect_command"]
+
+    # Casebook POST preserves pv, run, and peer ES pin required by the replay run.
+    ann_path = tmp_path / "annotations.jsonl"
+    body = dict(
+        id="abcdef012345",
+        product="GC",
+        tag="overlay_check",
+        polarity="positive",
+        note="With pivots and replay",
+        start=day1_start,
+        end=day1_start + n,
+        at=day1_start + 30,
+        candle="1m",
+        step=5,
+        columns=["rsi_15"],
+        pivots=15,
+        run=run_id,
+        pins=all_pins,
+    )
+    saved = second_data.route(
+        "annotations",
+        {},
+        root=root,
+        method="POST",
+        body=body,
+        annotations_path=ann_path,
+        runs_root=runs_root,
+    )
+    assert saved["pivots"] == 15
+    assert saved["run"] == run_id
+    assert saved["pins"] == all_pins
+    parsed_ann = second_inspect.parse_explorer_url(saved["explorer_url"])
+    assert parsed_ann["pivots"] == 15
+    assert parsed_ann["run"] == run_id
+    assert parsed_ann["pins"] == all_pins
+
+    # Idempotent retry with identical overlays succeeds; different overlay on same id conflicts.
+    again = second_data.route(
+        "annotations",
+        {},
+        root=root,
+        method="POST",
+        body=body,
+        annotations_path=ann_path,
+        runs_root=runs_root,
+    )
+    assert again["id"] == saved["id"]
+    with pytest.raises(Conflict):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "pivots": 60},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+    with pytest.raises(ValueError, match="Pivot overlay frame"):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "id": "abcdef012346", "pivots": 5},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+    with pytest.raises(ValueError, match="Invalid replay run id"):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "id": "abcdef012347", "run": "../bad"},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )

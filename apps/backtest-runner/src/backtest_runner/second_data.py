@@ -439,7 +439,9 @@ def route(
                 )
             )
         if method == "POST":
-            return second_inspect.save_annotation(body, path=ann_path, root=root)
+            return second_inspect.save_annotation(
+                body, path=ann_path, root=root, runs_root=runs_root
+            )
         if method == "DELETE":
             return second_inspect.delete_annotation(query["id"][0], path=ann_path)
         raise FileNotFoundError("Unknown decision route")
@@ -545,6 +547,8 @@ def route(
         cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
         step_raw = query.get("step", [None])[0]
         at_raw = query.get("at", [None])[0]
+        pv_raw = query.get("pv", [None])[0]
+        run_raw = query.get("run", [None])[0]
         report = second_inspect.inspect_window(
             root,
             product,
@@ -556,6 +560,9 @@ def route(
             candle=query.get("candle", ["1m"])[0],
             pins=pins,
             where=query.get("where", [None])[0],
+            pivots=pv_raw,
+            run=run_raw,
+            runs_root=runs_root,
             include_series=query.get("series", ["0"])[0] in ("1", "true", "yes"),
             max_rows=min(300, max(1, int(query.get("max_rows", ["120"])[0]))),
             origin=query.get("origin", [""])[0],

@@ -7,6 +7,7 @@ import {
   type ComparisonResponse,
   type InspectResponse,
   type Pins,
+  type PivotFrame,
   type Polarity,
 } from "@/seconds/data";
 
@@ -49,6 +50,8 @@ export function SnapshotDrawer({
   selected,
   pinned,
   where,
+  pivots,
+  run,
   pins,
   initialSnapshot,
   copyCoordinator,
@@ -62,6 +65,8 @@ export function SnapshotDrawer({
   selected: string[];
   pinned: number | null;
   where: string;
+  pivots: PivotFrame;
+  run: string;
   pins: Pins;
   initialSnapshot?: InspectResponse;
   copyCoordinator: CopyCoordinator;
@@ -130,6 +135,8 @@ export function SnapshotDrawer({
         selected,
         pinned,
         where,
+        pivots,
+        run,
         pins,
         note,
         includeSeries,
@@ -247,6 +254,8 @@ export function CasebookDrawer({
   pinned,
   lastVisibleT,
   where,
+  pivots,
+  run,
   pins,
   annotations,
   annotationsError,
@@ -276,6 +285,8 @@ export function CasebookDrawer({
   pinned: number | null;
   lastVisibleT: number | null;
   where: string;
+  pivots: PivotFrame;
+  run: string;
   pins: Pins;
   annotations: Annotation[];
   annotationsError?: string;
@@ -410,6 +421,8 @@ export function CasebookDrawer({
       step,
       columns: selected,
       where: where || null,
+      ...(pivots ? { pivots } : {}),
+      ...(run ? { run } : {}),
       pins: sortedPins,
     };
     const draftKey = JSON.stringify(draft);

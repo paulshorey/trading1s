@@ -716,38 +716,46 @@ export function Explorer({
     }
   }, [replayVersionPair]);
 
+  const runsLoaded = Boolean(runsResult?.data && !runsResult.error);
   const selectedRunSummary = replayRun
     ? (runs.find((r) => r.id === replayRun) ?? null)
     : null;
-  const catalogVersionPair =
-    replayMeta?.version &&
-    selectedRunSummary?.version &&
-    selectedRunSummary.version !== replayMeta.version
-      ? `${selectedRunSummary.version}:${replayMeta.version}`
+  const catalogMatches = Boolean(
+    runsLoaded &&
+      selectedRunSummary?.version &&
+      replayMeta?.version &&
+      selectedRunSummary.version === replayMeta.version,
+  );
+  const catalogSyncKey =
+    runsLoaded && replayMeta?.version
+      ? selectedRunSummary?.version
+        ? selectedRunSummary.version !== replayMeta.version
+          ? `${selectedRunSummary.version}:${replayMeta.version}`
+          : null
+        : replayMeta.product === product
+          ? `missing:${replayMeta.version}`
+          : null
       : null;
   useEffect(() => {
-    if (
-      catalogVersionPair &&
-      lastRunsSyncedVersionRef.current !== catalogVersionPair
-    ) {
-      lastRunsSyncedVersionRef.current = catalogVersionPair;
+    if (catalogSyncKey && lastRunsSyncedVersionRef.current !== catalogSyncKey) {
+      lastRunsSyncedVersionRef.current = catalogSyncKey;
       setReplayNonce((n) => n + 1);
       setRunsNonce((n) => n + 1);
     }
-  }, [catalogVersionPair]);
+  }, [catalogSyncKey]);
 
   const replayActive =
     replayMetaCompatible &&
     !replayMetaError &&
     !replayWindowError &&
+    !runsResult?.error &&
     replayWindowMatches &&
-    !catalogVersionPair;
+    catalogMatches;
 
   const replaySyncStalled = Boolean(
     (replayVersionPair &&
       lastReplacedVersionRef.current === replayVersionPair) ||
-      (catalogVersionPair &&
-        lastRunsSyncedVersionRef.current === catalogVersionPair),
+      (catalogSyncKey && lastRunsSyncedVersionRef.current === catalogSyncKey),
   );
 
   useEffect(() => {
@@ -947,6 +955,8 @@ export function Explorer({
         selected,
         pinned,
         where,
+        pivots: pivotFrame,
+        run: replayRun,
         pins: timeline.pins,
       });
       const data = await api<InspectResponse>("seconds/inspect?" + q, {
@@ -1110,15 +1120,17 @@ export function Explorer({
   const replayHint = replayError
     ? replayError
     : replayRun
-      ? replayMismatch && replayMeta
-        ? replayMeta.product !== product
-          ? `Replay targets ${replayMeta.product}, not ${product}`
-          : "Replay uses different dataset pins"
-        : replaySyncStalled
+      ? replaySyncStalled
+        ? selectedRunSummary
           ? "Replay catalog and ledger versions disagree"
-          : replayVersionChanged || Boolean(catalogVersionPair)
-            ? "Replay run changed on disk; refreshing…"
-            : replayWindow?.truncated
+          : "Replay run missing from catalog"
+        : replayVersionChanged || Boolean(catalogSyncKey)
+          ? "Replay run changed on disk; refreshing…"
+          : replayMismatch && replayMeta
+            ? replayMeta.product !== product
+              ? `Replay targets ${replayMeta.product}, not ${product}`
+              : "Replay uses different dataset pins"
+            : replayActive && replayWindow?.truncated
               ? `Showing 500 of ${replayWindow.total_trades} trades (zoom in)`
               : replayActive && replayMeta?.trade_entry_t.length === 0
                 ? "0 closed trades in run"
@@ -1405,15 +1417,18 @@ export function Explorer({
               </button>
             </span>
           )}
-          {replayRun && replayMismatch && (
-            <button
-              type="button"
-              className="overlay-action"
-              onClick={openReplayOnRunPins}
-            >
-              Open on run pins
-            </button>
-          )}
+          {replayRun &&
+            replayMismatch &&
+            !catalogSyncKey &&
+            !replaySyncStalled && (
+              <button
+                type="button"
+                className="overlay-action"
+                onClick={openReplayOnRunPins}
+              >
+                Open on run pins
+              </button>
+            )}
           {(replayError || replaySyncStalled) && (
             <button
               type="button"
@@ -1548,6 +1563,8 @@ export function Explorer({
           selected={selected}
           pinned={pinned}
           where={where}
+          pivots={pivotFrame}
+          run={replayRun}
           pins={timeline.pins}
           initialSnapshot={drawer.initial}
           copyCoordinator={copyCoordinator}
@@ -1568,6 +1585,8 @@ export function Explorer({
           pinned={pinned}
           lastVisibleT={lastVisibleT}
           where={where}
+          pivots={pivotFrame}
+          run={replayRun}
           pins={timeline.pins}
           annotations={annotations}
           annotationsError={annResult?.error}
