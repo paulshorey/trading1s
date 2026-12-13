@@ -39,7 +39,7 @@ def _make_panel(
     (folder / "labels" / "move_5.npy").write_bytes(payload)
     if complete:
         (folder / "base").mkdir(parents=True)
-        for name in ("end_ns.npy", "date.npy", "state.npy"):
+        for name in ("end_ns.npy", "date.npy", "state.npy", "volume.npy"):
             (folder / "base" / name).write_bytes(payload)
     manifest = folder / "manifest.json"
     doc: dict = dict(
@@ -269,6 +269,17 @@ def test_prune_data_seconds_preserves_active_symlinks_unknown_dotfiles_and_corru
     assert prune_data.prune_research_data(sym_root, apply=True)["deleted_count"] == 0
     assert dup_sym.exists()
 
+    # 1b. Active seconds/GC/current is a symlink pointing INTO the backup even though
+    #     manifest and partitions are real copies -> MUST preserve!
+    cur_sym_root = tmp_path / "research_active_current_symlink"
+    dup_cur = cur_sym_root / "seconds-951a835"
+    _make_seconds_revision(dup_cur, "GC", day="2021-11-22", rows_value=10)
+    _make_seconds_revision(cur_sym_root / "seconds", "GC", day="2021-11-22", rows_value=10)
+    (cur_sym_root / "seconds" / "GC" / "current").unlink()
+    (cur_sym_root / "seconds" / "GC" / "current").symlink_to(dup_cur / "GC" / "current")
+    assert prune_data.prune_research_data(cur_sym_root, apply=True)["deleted_count"] == 0
+    assert dup_cur.exists()
+
     # 2. Missing active partition file.
     bad_active_root = tmp_path / "research_missing_part"
     _make_seconds_revision(bad_active_root / "seconds", "GC", day="2021-11-22", rows_value=10)
@@ -402,3 +413,43 @@ def test_prune_data_cli_dry_run_and_apply(tmp_path, monkeypatch, capsys):
     assert applied["dry_run"] is False
     assert applied["deleted_count"] == 1
     assert not dup.exists() and (root / "seconds").exists()
+
+
+def test_prune_data_apply_aborts_when_candidate_changes_or_writer_active(tmp_path, monkeypatch):
+    """A revision published after discovery or an active `.writer` lock preserves the candidate."""
+    import fcntl
+
+    # 1. New unverified revision arrives between discovery and deletion.
+    root = tmp_path / "research_race"
+    _make_seconds_revision(root / "seconds", "GC", day="2021-11-22", rows_value=10)
+    dup = root / "seconds-951a835"
+    _make_seconds_revision(dup, "GC", day="2021-11-22", rows_value=10)
+
+    real_delete = prune_data._delete_verified_seconds_candidate
+
+    def inject_revision_before_delete(path, root_resolved, active_seconds):
+        _make_seconds_revision(path, "GC", day="2021-12-01", rows_value=99)
+        return real_delete(path, root_resolved, active_seconds)
+
+    monkeypatch.setattr(
+        prune_data, "_delete_verified_seconds_candidate", inject_revision_before_delete
+    )
+    res = prune_data.prune_research_data(root, apply=True)
+    assert res["deleted_count"] == 0
+    assert any("changed before deletion" in w for w in res["warnings"])
+    assert dup.exists()
+    assert (dup / "GC" / "2021-12-01" / "rows.npz").is_file()
+
+    # 2. Active `.writer` flock held by a concurrent publisher.
+    monkeypatch.setattr(prune_data, "_delete_verified_seconds_candidate", real_delete)
+    root2 = tmp_path / "research_locked"
+    _make_seconds_revision(root2 / "seconds", "GC", day="2021-11-22", rows_value=10)
+    dup2 = root2 / "seconds-951a835"
+    _make_seconds_revision(dup2, "GC", day="2021-11-22", rows_value=10)
+    writer_lock = dup2 / "GC" / ".writer"
+    with writer_lock.open("a+") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        res2 = prune_data.prune_research_data(root2, apply=True)
+    assert res2["deleted_count"] == 0
+    assert any("active writer" in w for w in res2["warnings"])
+    assert dup2.exists()

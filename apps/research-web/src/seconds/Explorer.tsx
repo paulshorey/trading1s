@@ -313,6 +313,7 @@ export function Explorer({
   onReloadAnnotations,
   onAnnotationWrite,
   getPendingSaveId,
+  markPendingSaveUnresolved,
   clearPendingSaveId,
   clearPendingSaveById,
 }: {
@@ -333,7 +334,8 @@ export function Explorer({
   onReloadAnnotations: () => void;
   onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
   getPendingSaveId: (draftKey: string) => string;
-  clearPendingSaveId: (draftKey: string) => void;
+  markPendingSaveUnresolved: (draftKey: string) => void;
+  clearPendingSaveId: (draftKey: string, force?: boolean) => void;
   clearPendingSaveById: (annotationId: string) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
@@ -1096,6 +1098,7 @@ export function Explorer({
           onReloadAnnotations={onReloadAnnotations}
           onAnnotationWrite={onAnnotationWrite}
           getPendingSaveId={getPendingSaveId}
+          markPendingSaveUnresolved={markPendingSaveUnresolved}
           clearPendingSaveId={clearPendingSaveId}
           clearPendingSaveById={clearPendingSaveById}
           copyCoordinator={copyCoordinator}

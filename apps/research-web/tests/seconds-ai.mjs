@@ -28,7 +28,7 @@ try {
   page.on("console", (message) => {
     if (
       expectCompareError &&
-      /status of (400|500)|net::ERR_FAILED/.test(message.text())
+      /status of (400|404|500)|net::ERR_FAILED/.test(message.text())
     )
       return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
@@ -594,6 +594,7 @@ try {
   //          immediately commit DELETE for Draft C, abort response -> list reconciles ->
   //          saving Draft C again must generate a fresh ID (proving lost DELETE cleared it).
   let lostPostOnce = true;
+  let rejectRetryAWith404Once = true;
   let lostPostCOnce = true;
   let lostDeleteCOnce = true;
   let failListAfterDeleteC = false;
@@ -618,6 +619,15 @@ try {
           lostPostOnce = false;
           await route.fetch(); // committed on server
           await route.abort("failed"); // lost response
+          return;
+        }
+        if (rejectRetryAWith404Once) {
+          rejectRetryAWith404Once = false;
+          await route.fulfill({
+            status: 404,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "Dataset temporarily unavailable" }),
+          });
           return;
         }
       } else if (body?.note === "Lost post then lost delete") {
@@ -668,9 +678,18 @@ try {
   await page.getByRole("button", { name: /Tags \(5\)/ }).waitFor();
   expectCompareError = false;
 
-  // Retry Draft A after intervening attempts: must send same ID and stay at 5 (no duplicate).
+  // Retry Draft A after intervening attempts:
+  // First retry fails with transient 404 -> must KEEP A's unresolved ID!
+  expectCompareError = true;
   await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
   await jumpedDrawer.getByLabel("Pattern note").fill("Lost response note");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await jumpedDrawer.getByText(/Dataset temporarily unavailable/i).waitFor();
+  expectCompareError = false;
+
+  // Next retry of Draft A succeeds: must still send same ID and stay at 5 (no duplicate).
   await jumpedDrawer
     .getByRole("button", { name: /Tag pinned second|Tag view end/ })
     .click();
@@ -678,12 +697,13 @@ try {
     .getByText(/Saved positive example under #rsi_hl/)
     .waitFor();
   if (
-    seenLostPostIds.length !== 2 ||
+    seenLostPostIds.length !== 3 ||
     !seenLostPostIds[0] ||
-    seenLostPostIds[0] !== seenLostPostIds[1]
+    seenLostPostIds[0] !== seenLostPostIds[1] ||
+    seenLostPostIds[0] !== seenLostPostIds[2]
   ) {
     failures.push(
-      `retried save after lost response + intervening drafts did not reuse stable id: ${JSON.stringify(seenLostPostIds)}`,
+      `retried save after lost response + 404 retry did not reuse stable id: ${JSON.stringify(seenLostPostIds)}`,
     );
   }
   await page.getByRole("button", { name: /Tags \(5\)/ }).waitFor();

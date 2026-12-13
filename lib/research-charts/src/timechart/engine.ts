@@ -97,20 +97,17 @@ function planVlines(
   }
   if (!visible.length) return { paint: [], labels: [] };
 
-  // Stroke lower-priority lines first so higher-priority lines paint on top.
-  const paint = [...visible].sort(
-    (a, b) => a.priority - b.priority || a.order - b.order,
-  );
-  if (!labels) return { paint, labels: [] };
-
-  // Reserve label space highest-priority first, preserving input order within each priority.
-  // Accepted intervals cannot overlap, so no final re-sort is needed.
-  const byLabel = [...visible].sort(
+  // Use one precedence order (highest priority first, earlier input order wins ties) for both
+  // label reservation and stroke painting (reversed so the winner paints last / on top).
+  const byPrecedence = [...visible].sort(
     (a, b) => b.priority - a.priority || a.order - b.order,
   );
+  const paint = [...byPrecedence].reverse();
+  if (!labels) return { paint, labels: [] };
+
   const placed: PlacedVLineLabel[] = [];
   const intervals: [number, number][] = [];
-  for (const item of byLabel) {
+  for (const item of byPrecedence) {
     if (!item.line.label) continue;
     const width = measureLabel(item.line.label) + 8;
     const right = item.x + width + 4;

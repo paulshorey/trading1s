@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import shutil
+import uuid
 from collections import defaultdict
+from contextlib import ExitStack
 from pathlib import Path
 
 from .databento_common import ROOT
@@ -23,7 +26,7 @@ SECONDS_DUP_RE = re.compile(
 PRODUCT_DIR_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 REV_RE = re.compile(r"^[a-f0-9]{64}$")
 ALLOWED_SECONDS_DOTFILES = frozenset({".writer"})
-REQUIRED_PANEL_BASE_FILES = ("end_ns.npy", "date.npy", "state.npy")
+REQUIRED_PANEL_BASE_FILES = ("end_ns.npy", "date.npy", "state.npy", "volume.npy")
 
 
 def _dir_bytes(path: Path) -> int:
@@ -313,8 +316,9 @@ def _scan_advisory_panels(
                     category="advisory_superseded_panel",
                     report_only=True,
                     reason=(
-                        f"Unreferenced {product} {period} ({start}..{end}) panel superseded by "
-                        f"complete panel {latest_rel} (report-only; remove manually if unneeded)"
+                        f"Possible retirement candidate: unreferenced {product} {period} "
+                        f"({start}..{end}) panel superseded by {latest_rel} "
+                        f"(report-only; remove manually if unneeded)"
                     ),
                     bytes=_dir_bytes(old_dir),
                     kept=latest_rel,
@@ -345,6 +349,44 @@ def _load_verified_seconds_manifest(
     return data
 
 
+def _active_seconds_symlink_targets(active_resolved: Path) -> tuple[set[Path], bool]:
+    """Collect resolved targets of every symlink inside `active_seconds`.
+
+    Returns `(targets, has_unresolvable)`. If any symlink inside `active_seconds` points
+    into a deletion candidate (or cannot be resolved safely), callers preserve the candidate.
+    """
+    targets: set[Path] = set()
+    has_unresolvable = False
+    for dirpath, dirnames, filenames in os.walk(active_resolved, followlinks=False):
+        base = Path(dirpath)
+        for name in list(dirnames) + list(filenames):
+            entry = base / name
+            if not entry.is_symlink():
+                continue
+            try:
+                raw_target = os.readlink(entry)
+                target_path = Path(raw_target)
+                if not target_path.is_absolute():
+                    target_path = entry.parent / target_path
+                targets.add(target_path.resolve(strict=False))
+            except OSError:
+                has_unresolvable = True
+            if name in dirnames:
+                dirnames.remove(name)
+    return targets, has_unresolvable
+
+
+def _active_depends_on_candidate(
+    candidate_resolved: Path, active_symlink_targets: set[Path], has_unresolvable: bool
+) -> bool:
+    if has_unresolvable:
+        return True
+    for target in active_symlink_targets:
+        if target == candidate_resolved or target.is_relative_to(candidate_resolved):
+            return True
+    return False
+
+
 def _seconds_product_verified_in_active(
     dup_prod: Path,
     dup_root_resolved: Path,
@@ -360,6 +402,9 @@ def _seconds_product_verified_in_active(
         return False
     active_prod_resolved = active_prod.resolve()
     if active_prod_resolved.is_relative_to(dup_root_resolved):
+        return False
+    active_current = active_prod / "current"
+    if active_current.is_symlink():
         return False
 
     rev_files: dict[str, Path] = {}
@@ -504,11 +549,45 @@ def _seconds_product_verified_in_active(
     return True
 
 
+def _verify_seconds_candidate_dir(
+    entry: Path,
+    active_seconds: Path,
+    active_resolved: Path,
+    active_symlink_targets: set[Path],
+    has_unresolvable_links: bool,
+    *,
+    original_resolved: Path | None = None,
+) -> list[str] | None:
+    """Return sorted product names if `entry` is a verified duplicate of `active_seconds`."""
+    entry_resolved = entry.resolve()
+    if _active_depends_on_candidate(entry_resolved, active_symlink_targets, has_unresolvable_links):
+        return None
+    if original_resolved is not None and _active_depends_on_candidate(
+        original_resolved, active_symlink_targets, has_unresolvable_links
+    ):
+        return None
+    dup_products: list[str] = []
+    for child in sorted(entry.iterdir(), key=lambda p: p.name):
+        if child.name.startswith("."):
+            if _is_allowed_dotfile(child):
+                continue
+            return None
+        if child.is_symlink() or not child.is_dir() or not PRODUCT_DIR_RE.fullmatch(child.name):
+            return None
+        if not _seconds_product_verified_in_active(
+            child, entry_resolved, active_seconds / child.name, active_resolved, child.name
+        ):
+            return None
+        dup_products.append(child.name)
+    return dup_products or None
+
+
 def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | None]:
     active_seconds = root_resolved / "seconds"
     if not _is_safe_child(active_seconds, root_resolved):
         return [], None
     active_resolved = active_seconds.resolve()
+    active_symlink_targets, has_unresolvable = _active_seconds_symlink_targets(active_resolved)
 
     candidates: list[dict] = []
     for entry in sorted(root_resolved.iterdir(), key=lambda p: p.name):
@@ -516,25 +595,10 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
             continue
         if not SECONDS_DUP_RE.fullmatch(entry.name):
             continue
-        entry_resolved = entry.resolve()
-        dup_products: list[str] = []
-        unexpected = False
-        for child in sorted(entry.iterdir(), key=lambda p: p.name):
-            if child.name.startswith("."):
-                if _is_allowed_dotfile(child):
-                    continue
-                unexpected = True
-                break
-            if child.is_symlink() or not child.is_dir() or not PRODUCT_DIR_RE.fullmatch(child.name):
-                unexpected = True
-                break
-            if not _seconds_product_verified_in_active(
-                child, entry_resolved, active_seconds / child.name, active_resolved, child.name
-            ):
-                unexpected = True
-                break
-            dup_products.append(child.name)
-        if unexpected or not dup_products:
+        dup_products = _verify_seconds_candidate_dir(
+            entry, active_seconds, active_resolved, active_symlink_targets, has_unresolvable
+        )
+        if not dup_products:
             continue
         rel = str(entry.relative_to(root_resolved))
         candidates.append(
@@ -551,6 +615,69 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
             )
         )
     return candidates, "seconds"
+
+
+def _delete_verified_seconds_candidate(
+    path: Path, root_resolved: Path, active_seconds: Path
+) -> tuple[bool, str | None]:
+    """Quarantine, acquire non-blocking `.writer` locks, re-verify, and delete a candidate.
+
+    If a concurrent `research seconds --output <candidate>` writer is active or published new
+    data between discovery and deletion, restore the directory intact and skip deletion.
+    """
+    if not _is_safe_child(path, root_resolved):
+        raise RuntimeError(f"Refusing to delete unsafe path: {path}")
+    original_resolved = path.resolve()
+    staged = root_resolved / f".prune-staging-{path.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    try:
+        os.rename(path, staged)
+    except OSError as exc:
+        return False, f"Skipped {path.name}: could not stage for deletion ({exc})"
+
+    def _restore() -> None:
+        if staged.exists() and not path.exists():
+            os.rename(staged, path)
+
+    try:
+        with ExitStack() as stack:
+            lock_paths: list[Path] = []
+            top_lock = staged / ".writer"
+            if top_lock.is_file() and not top_lock.is_symlink():
+                lock_paths.append(top_lock)
+            for child in sorted(staged.iterdir(), key=lambda p: p.name):
+                if child.is_dir() and not child.is_symlink():
+                    prod_lock = child / ".writer"
+                    if prod_lock.is_file() and not prod_lock.is_symlink():
+                        lock_paths.append(prod_lock)
+            for lock_path in lock_paths:
+                fh = stack.enter_context(lock_path.open("a+"))
+                try:
+                    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    _restore()
+                    return False, f"Skipped {path.name}: active writer holds {lock_path.name}"
+
+            if not _is_safe_child(active_seconds, root_resolved):
+                _restore()
+                return False, f"Skipped {path.name}: active seconds/ store unavailable"
+            active_resolved = active_seconds.resolve()
+            active_links, has_unresolvable = _active_seconds_symlink_targets(active_resolved)
+            verified = _verify_seconds_candidate_dir(
+                staged,
+                active_seconds,
+                active_resolved,
+                active_links,
+                has_unresolvable,
+                original_resolved=original_resolved,
+            )
+            if not verified:
+                _restore()
+                return False, f"Skipped {path.name}: contents changed before deletion"
+            shutil.rmtree(staged)
+            return True, None
+    except Exception:
+        _restore()
+        raise
 
 
 def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dict:
@@ -583,14 +710,17 @@ def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dic
 
     deleted: list[str] = []
     reclaimed_bytes = 0
+    apply_warnings: list[str] = list(warnings)
     if apply:
+        active_seconds = root_resolved / "seconds"
         for item in candidates:
             path = Path(item["path"])
-            if not _is_safe_child(path, root_resolved):
-                raise RuntimeError(f"Refusing to delete unsafe path: {path}")
-            shutil.rmtree(path)
-            deleted.append(item["relative_path"])
-            reclaimed_bytes += item["bytes"]
+            ok, warn = _delete_verified_seconds_candidate(path, root_resolved, active_seconds)
+            if ok:
+                deleted.append(item["relative_path"])
+                reclaimed_bytes += item["bytes"]
+            elif warn:
+                apply_warnings.append(warn)
 
     return dict(
         root=str(root_resolved),
@@ -598,7 +728,7 @@ def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dic
         candidates=candidates,
         advisory_panels=advisory_panels,
         kept=dict(panels=kept_panels, protected_panels=protected_panels, seconds=kept_seconds),
-        warnings=warnings,
+        warnings=apply_warnings,
         candidate_count=len(candidates),
         advisory_panel_count=len(advisory_panels),
         reclaimable_bytes=reclaimable_bytes,

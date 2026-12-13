@@ -1,5 +1,5 @@
 """The first decision model, Part A: the forecast and the horizon map
-(docs/project/yardstick-spec.md).
+(docs/project/archive/yardstick-spec.md).
 
     uv run research yardstick GC SI
 

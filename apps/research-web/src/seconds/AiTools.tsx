@@ -258,6 +258,7 @@ export function CasebookDrawer({
   onReloadAnnotations,
   onAnnotationWrite,
   getPendingSaveId,
+  markPendingSaveUnresolved,
   clearPendingSaveId,
   clearPendingSaveById,
   copyCoordinator,
@@ -285,7 +286,8 @@ export function CasebookDrawer({
   onReloadAnnotations: () => void;
   onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
   getPendingSaveId: (draftKey: string) => string;
-  clearPendingSaveId: (draftKey: string) => void;
+  markPendingSaveUnresolved: (draftKey: string) => void;
+  clearPendingSaveId: (draftKey: string, force?: boolean) => void;
   clearPendingSaveById: (annotationId: string) => void;
   copyCoordinator: CopyCoordinator;
   onJump: (ann: Annotation) => void;
@@ -417,16 +419,21 @@ export function CasebookDrawer({
       setFilterTag(cleanTag);
       setStatus(`Saved ${polarity} example under #${cleanTag}.`);
     } catch (err) {
-      if (
+      if (err instanceof ApiError && err.status === 409) {
+        // Server confirmed this id already belongs to different content.
+        clearPendingSaveId(draftKey, true);
+      } else if (
         err instanceof ApiError &&
         err.status >= 400 &&
         err.status < 500 &&
         err.status !== 408 &&
         err.status !== 429
       ) {
-        // Definitive client-side rejection (400 validation, 409 conflict, etc.): no record
-        // was committed under this id, so drop it instead of keeping stale ids pending.
-        clearPendingSaveId(draftKey);
+        // Drop a first-attempt validation failure, but keep an already-unresolved id
+        // (from an earlier lost-response attempt) across transient 4xx retry rejections.
+        clearPendingSaveId(draftKey, false);
+      } else {
+        markPendingSaveUnresolved(draftKey);
       }
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {

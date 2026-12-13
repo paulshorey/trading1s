@@ -278,7 +278,7 @@ def main() -> None:
     archive_ev.add_argument("--out", type=Path, help="Studies directory")
     prune_cmd = sub.add_parser(
         "prune-data",
-        help="Report or delete superseded panel and duplicate seconds directories (dry run)",
+        help="Report advisory superseded panels and prune verified duplicate seconds archives",
     )
     prune_cmd.add_argument(
         "--root",
@@ -289,7 +289,7 @@ def main() -> None:
     prune_cmd.add_argument(
         "--apply",
         action="store_true",
-        help="Actually delete identified superseded directories (default: dry run)",
+        help="Delete verified duplicate seconds-* archives only; panels stay report-only",
     )
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)
