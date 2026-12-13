@@ -28,12 +28,19 @@ def _make_panel(
     stop: float = 1.0,
     target: float = 2.0,
     peers: dict[str, str] | None = None,
+    complete: bool = True,
     payload: bytes = b"x" * 128,
 ) -> tuple[Path, str]:
     panel_id = (suffix + "0" * 64)[:64]
     folder = panel_root / f"{product}-{period}-{suffix}"
     (folder / "features").mkdir(parents=True)
     (folder / "features" / "rsi_15.npy").write_bytes(payload)
+    (folder / "labels").mkdir(parents=True)
+    (folder / "labels" / "move_5.npy").write_bytes(payload)
+    if complete:
+        (folder / "base").mkdir(parents=True)
+        for name in ("end_ns.npy", "date.npy", "state.npy"):
+            (folder / "base" / name).write_bytes(payload)
     manifest = folder / "manifest.json"
     doc: dict = dict(
         product=product,
@@ -44,6 +51,8 @@ def _make_panel(
         stop=stop,
         target=target,
         panel_id=panel_id,
+        features=[dict(name="rsi_15")],
+        labels=[dict(name="move_5")],
     )
     if peers is not None:
         doc["peers"] = peers
@@ -90,19 +99,28 @@ def _make_seconds_revision(
     return prod_dir, rev
 
 
-def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_files(tmp_path):
+def test_prune_data_deletes_only_verified_seconds_and_keeps_panels_report_only(tmp_path):
     root = tmp_path / "research"
     panel_root = root / "panel"
 
     # Three GC full-range development panels:
-    # - gc_old is unreferenced and superseded -> candidate
+    # - gc_old is unreferenced and superseded -> reported in advisory_panels (NOT auto-deleted)
     # - gc_mid is referenced by a published study -> protected
-    # - gc_new is latest -> kept
+    # - gc_new is latest complete -> kept
+    # - gc_incomplete is newer by mtime but missing base/ -> must NOT displace gc_new!
     gc_old, _ = _make_panel(panel_root, "GC", "development", "1111aaaa1111", mtime_ns=1_000_000_000)
     gc_mid, gc_mid_id = _make_panel(
         panel_root, "GC", "development", "2222bbbb2222", mtime_ns=2_000_000_000
     )
     gc_new, _ = _make_panel(panel_root, "GC", "development", "3333cccc3333", mtime_ns=3_000_000_000)
+    gc_incomplete, _ = _make_panel(
+        panel_root,
+        "GC",
+        "development",
+        "aaaa9999aaaa",
+        mtime_ns=9_000_000_000,
+        complete=False,
+    )
 
     # A newer bounded-date GC development panel must NEVER displace the full-range panel.
     gc_bounded, _ = _make_panel(
@@ -110,7 +128,7 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
         "GC",
         "development",
         "6666ffff6666",
-        mtime_ns=9_000_000_000,
+        mtime_ns=9_500_000_000,
         start="2021-11-01",
         end="2021-11-30",
     )
@@ -123,7 +141,6 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
         panel_root, "ZN", "development", "8888bbbb8888", mtime_ns=1_500_000_000
     )
     zn_new, _ = _make_panel(panel_root, "ZN", "development", "9999cccc9999", mtime_ns=2_500_000_000)
-    # Record zn_peer_old as a peer of gc_mid.
     gc_mid_manifest = json.loads((gc_mid / "manifest.json").read_text())
     gc_mid_manifest["peers"] = {"ZN": zn_peer_id}
     (gc_mid / "manifest.json").write_text(json.dumps(gc_mid_manifest))
@@ -139,7 +156,6 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
         panel_root, "GC", "confirmation", "4444dddd4444", mtime_ns=1_500_000_000
     )
 
-    # Published study references gc_mid; looks.jsonl references es_look.
     study_dir = root / "studies" / "screen-abc123456789"
     study_dir.mkdir(parents=True)
     (study_dir / "summary.json").write_text(
@@ -161,7 +177,7 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
     _make_seconds_revision(dup_date, "GC", day="2021-11-22", rows_value=10)
     _make_seconds_revision(dup_date, "ES", day="2021-11-22", rows_value=20)
 
-    # Seconds duplicate with a DIFFERENT revision (different day/payload) -> must NOT be pruned!
+    # Seconds duplicate with a DIFFERENT revision -> must NOT be pruned!
     dup_distinct_rev = root / "seconds-deadbeef"
     _make_seconds_revision(dup_distinct_rev, "GC", day="2021-12-01", rows_value=99)
 
@@ -180,13 +196,21 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
     assert dry["warnings"] == []
     assert dry["deleted_count"] == 0
     assert dry["reclaimed_bytes"] == 0
+    # Only verified seconds duplicates are auto-deletable candidates.
     rels = {c["relative_path"] for c in dry["candidates"]}
-    assert rels == {
+    assert rels == {"seconds-951a835", "seconds-2026-12-08"}
+    # Unreferenced panels are reported advisory-only, and incomplete gc_incomplete did NOT
+    # displace complete gc_new.
+    assert dry["kept"]["panels"]["GC-development:2010-06-07..2022-12-31"] == (
+        "panel/GC-development-3333cccc3333"
+    )
+    advisory_rels = {c["relative_path"] for c in dry["advisory_panels"]}
+    assert advisory_rels == {
         "panel/GC-development-1111aaaa1111",
+        "panel/GC-development-aaaa9999aaaa",
         "panel/ZN-development-8888bbbb8888",
-        "seconds-951a835",
-        "seconds-2026-12-08",
     }
+    assert all(item["report_only"] is True for item in dry["advisory_panels"])
     assert set(dry["kept"]["protected_panels"]) == {
         "panel/ES-development-5555eeee5555",
         "panel/GC-development-2222bbbb2222",
@@ -198,21 +222,22 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
 
     applied = prune_data.prune_research_data(root, apply=True)
     assert applied["dry_run"] is False
-    assert applied["deleted_count"] == 4
+    assert applied["deleted_count"] == 2
     assert applied["reclaimed_bytes"] == dry["reclaimable_bytes"]
     assert set(applied["deleted"]) == rels
 
-    assert not gc_old.exists()
-    assert not zn_unreferenced.exists()
     assert not dup_hash.exists()
     assert not dup_date.exists()
 
-    # Everything kept, referenced, bounded, distinct, and protected remains intact.
+    # ALL panels (including advisory panels) and protected artifacts remain intact on disk!
+    assert gc_old.exists()
     assert gc_mid.exists()
     assert gc_new.exists()
+    assert gc_incomplete.exists()
     assert gc_bounded.exists()
     assert gc_conf.exists()
     assert zn_peer_old.exists()
+    assert zn_unreferenced.exists()
     assert zn_new.exists()
     assert es_look.exists()
     assert es_new.exists()
@@ -223,19 +248,28 @@ def test_prune_data_dry_run_and_apply_preserves_latest_referenced_and_protected_
     assert looks.is_file()
     assert (evidence / "summary.json").is_file()
 
-    # Re-running is idempotent with zero remaining candidates.
+    # Re-running is idempotent with zero remaining auto-deletable candidates.
     second_pass = prune_data.prune_research_data(root)
     assert second_pass["candidate_count"] == 0
     assert second_pass["reclaimable_bytes"] == 0
 
 
-def test_prune_data_seconds_preserves_unverified_or_corrupt_copies(tmp_path):
-    """Any missing revision, modified active partition, or extra file preserves seconds-*."""
-    root = tmp_path / "research"
-    active = root / "seconds"
-    _make_seconds_revision(active, "GC", day="2021-11-22", rows_value=10)
+def test_prune_data_seconds_preserves_active_symlinks_unknown_dotfiles_and_corrupt_copies(tmp_path):
+    """Symlinked active partitions, unknown hidden files, or corrupt copies preserve seconds-*."""
+    # 1. Active seconds/GC/<partition> is a directory symlink pointing INTO the backup!
+    #    Deleting the backup would break the active store -> MUST preserve.
+    sym_root = tmp_path / "research_active_symlink"
+    dup_sym = sym_root / "seconds-951a835"
+    _, rev = _make_seconds_revision(dup_sym, "GC", day="2021-11-22", rows_value=10)
+    act_gc = sym_root / "seconds" / "GC"
+    act_gc.mkdir(parents=True)
+    (act_gc / f"{rev}.json").write_text((dup_sym / "GC" / f"{rev}.json").read_text())
+    (act_gc / "current").write_text(rev)
+    (act_gc / "2021-11-22").symlink_to(dup_sym / "GC" / "2021-11-22")
+    assert prune_data.prune_research_data(sym_root, apply=True)["deleted_count"] == 0
+    assert dup_sym.exists()
 
-    # 1. Missing active partition file (corrupted/incomplete active copy).
+    # 2. Missing active partition file.
     bad_active_root = tmp_path / "research_missing_part"
     _make_seconds_revision(bad_active_root / "seconds", "GC", day="2021-11-22", rows_value=10)
     (bad_active_root / "seconds" / "GC" / "2021-11-22" / "rows.npz").unlink()
@@ -244,7 +278,7 @@ def test_prune_data_seconds_preserves_unverified_or_corrupt_copies(tmp_path):
     assert prune_data.prune_research_data(bad_active_root, apply=True)["deleted_count"] == 0
     assert dup_missing.exists()
 
-    # 2. Active partition bytes differ from manifest sha.
+    # 3. Active partition bytes differ from manifest sha.
     bad_sha_root = tmp_path / "research_bad_sha"
     _make_seconds_revision(bad_sha_root / "seconds", "GC", day="2021-11-22", rows_value=10)
     (bad_sha_root / "seconds" / "GC" / "2021-11-22" / "rows.npz").write_bytes(b"corrupted")
@@ -253,18 +287,26 @@ def test_prune_data_seconds_preserves_unverified_or_corrupt_copies(tmp_path):
     assert prune_data.prune_research_data(bad_sha_root, apply=True)["deleted_count"] == 0
     assert dup_bad_sha.exists()
 
-    # 3. Extra unreferenced file inside candidate product dir.
+    root = tmp_path / "research"
+    _make_seconds_revision(root / "seconds", "GC", day="2021-11-22", rows_value=10)
+
+    # 4. Extra unreferenced file inside candidate product dir.
     dup_extra = root / "seconds-aaaa1111"
     _make_seconds_revision(dup_extra, "GC", day="2021-11-22", rows_value=10)
     (dup_extra / "GC" / "notes.txt").write_text("keep me")
 
-    # 4. Extra unreferenced partition dir inside candidate product dir.
+    # 5. Unknown hidden file (not in ALLOWED_SECONDS_DOTFILES) inside candidate dir.
+    dup_hidden = root / "seconds-dddd4444"
+    _make_seconds_revision(dup_hidden, "GC", day="2021-11-22", rows_value=10)
+    (dup_hidden / "GC" / ".custom-pin").write_text("keep me")
+
+    # 6. Extra unreferenced partition dir inside candidate product dir.
     dup_unreferenced_part = root / "seconds-bbbb2222"
     _make_seconds_revision(dup_unreferenced_part, "GC", day="2021-11-22", rows_value=10)
     (dup_unreferenced_part / "GC" / "2021-12-01").mkdir()
     (dup_unreferenced_part / "GC" / "2021-12-01" / "rows.npz").write_bytes(b"extra")
 
-    # 5. Candidate with only a `current` file and no verified manifest.
+    # 7. Candidate with only a `current` file and no verified manifest.
     dup_bare = root / "seconds-cccc3333"
     (dup_bare / "GC").mkdir(parents=True)
     (dup_bare / "GC" / "current").write_text("a" * 64)
@@ -273,12 +315,13 @@ def test_prune_data_seconds_preserves_unverified_or_corrupt_copies(tmp_path):
     assert report["candidate_count"] == 0
     assert report["deleted_count"] == 0
     assert dup_extra.exists()
+    assert dup_hidden.exists()
     assert dup_unreferenced_part.exists()
     assert dup_bare.exists()
 
 
 def test_prune_data_fails_closed_on_corrupt_study_or_looks_metadata(tmp_path):
-    """Unreadable/malformed study JSON or looks.jsonl preserves all panels."""
+    """Unreadable/malformed study JSON or looks.jsonl reports warnings and zero advisory panels."""
     root = tmp_path / "research"
     panel_root = root / "panel"
     p_old, _ = _make_panel(panel_root, "GC", "development", "1111aaaa1111", mtime_ns=1_000_000_000)
@@ -289,14 +332,15 @@ def test_prune_data_fails_closed_on_corrupt_study_or_looks_metadata(tmp_path):
     (bad_study / "summary.json").write_text("{not valid json")
 
     res = prune_data.prune_research_data(root, apply=True)
+    assert res["advisory_panel_count"] == 0
     assert res["deleted_count"] == 0
     assert res["warnings"]
     assert p_old.exists() and p_new.exists()
 
-    # Fix study JSON, corrupt looks.jsonl -> still fails closed.
     (bad_study / "summary.json").write_text("{}")
     (root / "looks.jsonl").write_text("{broken\n")
     res2 = prune_data.prune_research_data(root, apply=True)
+    assert res2["advisory_panel_count"] == 0
     assert res2["deleted_count"] == 0
     assert res2["warnings"]
     assert p_old.exists() and p_new.exists()
@@ -341,20 +385,20 @@ def test_prune_data_refuses_databento_and_ignores_symlinks(tmp_path):
 
 def test_prune_data_cli_dry_run_and_apply(tmp_path, monkeypatch, capsys):
     root = tmp_path / "research"
-    panel_root = root / "panel"
-    old_p, _ = _make_panel(panel_root, "GC", "development", "1111aaaa1111", mtime_ns=1_000_000_000)
-    new_p, _ = _make_panel(panel_root, "GC", "development", "2222bbbb2222", mtime_ns=2_000_000_000)
+    _make_seconds_revision(root / "seconds", "GC", day="2021-11-22", rows_value=10)
+    dup = root / "seconds-951a835"
+    _make_seconds_revision(dup, "GC", day="2021-11-22", rows_value=10)
 
     monkeypatch.setattr(sys, "argv", ["research", "prune-data", "--root", str(root)])
     bar_cli.main()
     dry = json.loads(capsys.readouterr().out)
     assert dry["dry_run"] is True
     assert dry["candidate_count"] == 1
-    assert old_p.exists() and new_p.exists()
+    assert dup.exists()
 
     monkeypatch.setattr(sys, "argv", ["research", "prune-data", "--root", str(root), "--apply"])
     bar_cli.main()
     applied = json.loads(capsys.readouterr().out)
     assert applied["dry_run"] is False
     assert applied["deleted_count"] == 1
-    assert not old_p.exists() and new_p.exists()
+    assert not dup.exists() and (root / "seconds").exists()

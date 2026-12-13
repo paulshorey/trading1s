@@ -315,8 +315,6 @@ export function Explorer({
   getPendingSaveId,
   clearPendingSaveId,
   clearPendingSaveById,
-  markPendingDelete,
-  onReconcileAnnotations,
 }: {
   timeline: Timeline;
   product: string;
@@ -337,16 +335,6 @@ export function Explorer({
   getPendingSaveId: (draftKey: string) => string;
   clearPendingSaveId: (draftKey: string) => void;
   clearPendingSaveById: (annotationId: string) => void;
-  markPendingDelete: (
-    annotationId: string,
-    product: string,
-    afterVersion: number,
-  ) => void;
-  onReconcileAnnotations: (
-    product: string,
-    version: number,
-    loadedIds: Set<string>,
-  ) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -508,14 +496,6 @@ export function Explorer({
     () => annResult?.data?.annotations ?? [],
     [annResult],
   );
-  useEffect(() => {
-    if (!annResult?.data) return;
-    onReconcileAnnotations(
-      product,
-      annVersion,
-      new Set(annResult.data.annotations.map((a) => a.id)),
-    );
-  }, [annResult, product, annVersion, onReconcileAnnotations]);
 
   const findResult = useData<FindResponse>(
     where
@@ -1118,7 +1098,6 @@ export function Explorer({
           getPendingSaveId={getPendingSaveId}
           clearPendingSaveId={clearPendingSaveId}
           clearPendingSaveById={clearPendingSaveById}
-          markPendingDelete={markPendingDelete}
           copyCoordinator={copyCoordinator}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {

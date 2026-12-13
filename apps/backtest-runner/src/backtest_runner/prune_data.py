@@ -1,4 +1,4 @@
-"""Safe, dry-run-by-default pruner for superseded research artifacts."""
+"""Safe, dry-run-by-default pruner for verified duplicate research artifacts."""
 
 from __future__ import annotations
 
@@ -22,6 +22,8 @@ SECONDS_DUP_RE = re.compile(
 )
 PRODUCT_DIR_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 REV_RE = re.compile(r"^[a-f0-9]{64}$")
+ALLOWED_SECONDS_DOTFILES = frozenset({".writer"})
+REQUIRED_PANEL_BASE_FILES = ("end_ns.npy", "date.npy", "state.npy")
 
 
 def _dir_bytes(path: Path) -> int:
@@ -44,6 +46,27 @@ def _is_safe_child(candidate: Path, root_resolved: Path) -> bool:
         return False
     resolved = candidate.resolve()
     return resolved != root_resolved and resolved.is_relative_to(root_resolved)
+
+
+def _is_safe_file_inside(path: Path, ancestor_resolved: Path) -> bool:
+    """Return True if `path` and every directory under `ancestor_resolved` are non-symlinks."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    cur = path.parent
+    while True:
+        if cur.is_symlink():
+            return False
+        if cur == ancestor_resolved:
+            break
+        if cur.parent == cur:
+            return False
+        cur = cur.parent
+    resolved = path.resolve()
+    return resolved.is_relative_to(ancestor_resolved)
+
+
+def _is_allowed_dotfile(path: Path) -> bool:
+    return path.name in ALLOWED_SECONDS_DOTFILES and not path.is_symlink() and path.is_file()
 
 
 def _extract_panel_ids(payload: object, found: set[str]) -> None:
@@ -87,19 +110,18 @@ def _referenced_panel_ids(root_resolved: Path) -> tuple[set[str], list[str]]:
     """Collect every `panel_id` referenced by stored studies or logged looks.
 
     Fail closed: if any study JSON or `looks.jsonl` entry cannot be read or parsed,
-    return a warning so callers preserve all panels rather than risking deletion of
-    a referenced panel.
+    return a warning so callers preserve all panels rather than reporting them as
+    unreferenced.
     """
     referenced: set[str] = set()
     warnings: list[str] = []
 
     studies_root = root_resolved / "studies"
     if studies_root.is_symlink():
-        warnings.append("studies/ is a symlink; skipping panel pruning")
+        warnings.append("studies/ is a symlink; skipping panel scan")
     elif studies_root.is_dir():
         for dirpath, dirnames, filenames in os.walk(studies_root, followlinks=False):
             base = Path(dirpath)
-            # Never descend into symlinked subdirectories, and flag them so we fail closed.
             for dname in list(dirnames):
                 if (base / dname).is_symlink():
                     warnings.append(f"Symlinked directory under studies/: {base / dname}")
@@ -120,10 +142,10 @@ def _referenced_panel_ids(root_resolved: Path) -> tuple[set[str], list[str]]:
 
     looks_path = root_resolved / "looks.jsonl"
     if looks_path.is_symlink():
-        warnings.append("looks.jsonl is a symlink; skipping panel pruning")
+        warnings.append("looks.jsonl is a symlink; skipping panel scan")
     elif looks_path.exists():
         if not looks_path.is_file():
-            warnings.append("looks.jsonl is not a regular file; skipping panel pruning")
+            warnings.append("looks.jsonl is not a regular file; skipping panel scan")
         else:
             try:
                 lines = looks_path.read_text().splitlines()
@@ -167,9 +189,42 @@ def _panel_group_key(manifest: dict, product: str, period: str, suffix: str) -> 
     return (product, period, start, end, horizons_key, stop, target)
 
 
-def _scan_superseded_panels(
+def _is_complete_panel(folder: Path, manifest: dict) -> bool:
+    """Verify a panel directory has its required base, feature, and label arrays on disk."""
+    folder_resolved = folder.resolve()
+    base_dir = folder / "base"
+    if not _is_safe_child(base_dir, folder_resolved):
+        return False
+    for name in REQUIRED_PANEL_BASE_FILES:
+        if not _is_safe_file_inside(base_dir / name, folder_resolved):
+            return False
+
+    features = manifest.get("features")
+    labels = manifest.get("labels")
+    if not isinstance(features, list) or not isinstance(labels, list):
+        return False
+    for item in features:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            return False
+        rel = item.get("path", f"features/{item['name']}.npy")
+        if not isinstance(rel, str) or not _is_safe_file_inside(folder / rel, folder_resolved):
+            return False
+    for item in labels:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str):
+            return False
+        if not _is_safe_file_inside(folder / "labels" / f"{item['name']}.npy", folder_resolved):
+            return False
+    return True
+
+
+def _scan_advisory_panels(
     root_resolved: Path,
 ) -> tuple[list[dict], dict[str, str], list[str], list[str]]:
+    """Report unreferenced superseded panels as advisory-only (never auto-deleted by `--apply`).
+
+    Panel retirement is kept report-only so concurrent study publication or manual pins
+    outside `studies/`/`looks.jsonl` can never be broken by automated deletion.
+    """
     panel_root = root_resolved / "panel"
     if panel_root.is_symlink() or not panel_root.is_dir():
         return [], {}, [], []
@@ -178,7 +233,7 @@ def _scan_superseded_panels(
     if warnings:
         return [], {}, [], warnings
 
-    groups: dict[tuple, list[tuple[int, str, Path, str, dict]]] = defaultdict(list)
+    groups: dict[tuple, list[tuple[int, str, Path, str, dict, bool]]] = defaultdict(list)
     by_id: dict[str, dict] = {}
     for entry in sorted(panel_root.iterdir(), key=lambda p: p.name):
         if not _is_safe_child(entry, root_resolved):
@@ -199,21 +254,27 @@ def _scan_superseded_panels(
             continue
         panel_id = manifest["panel_id"]
         mtime_ns = manifest_path.stat().st_mtime_ns
-        groups[key].append((mtime_ns, entry.name, entry, panel_id, manifest))
+        complete = _is_complete_panel(entry, manifest)
+        groups[key].append((mtime_ns, entry.name, entry, panel_id, manifest, complete))
         by_id[panel_id] = manifest
 
-    # Identify the latest panel in each exact-scope group, plus any study/look-referenced panel,
-    # then expand transitively through kept panels' `peers` references.
+    # Only a complete panel may stand as the usable replacement for its exact scope.
     protected_ids: set[str] = set(referenced)
     kept: dict[str, str] = {}
+    replacement_by_group: dict[tuple, tuple[Path, str]] = {}
     for key, items in sorted(groups.items(), key=lambda pair: str(pair[0])):
-        items.sort(key=lambda row: (row[0], row[1]))
-        latest_dir = items[-1][2]
-        latest_id = items[-1][3]
+        complete_items = [row for row in items if row[5]]
+        if not complete_items:
+            for row in items:
+                protected_ids.add(row[3])
+            continue
+        complete_items.sort(key=lambda row: (row[0], row[1]))
+        latest_dir = complete_items[-1][2]
+        latest_id = complete_items[-1][3]
         protected_ids.add(latest_id)
+        replacement_by_group[key] = (latest_dir, latest_id)
         product, period, start, end, *_ = key
-        kept_key = f"{product}-{period}:{start}..{end}"
-        kept[kept_key] = str(latest_dir.relative_to(root_resolved))
+        kept[f"{product}-{period}:{start}..{end}"] = str(latest_dir.relative_to(root_resolved))
 
     frontier = list(protected_ids)
     while frontier:
@@ -228,36 +289,44 @@ def _scan_superseded_panels(
                     protected_ids.add(peer_id)
                     frontier.append(peer_id)
 
-    candidates: list[dict] = []
+    advisory: list[dict] = []
     protected_rels: list[str] = []
     for key, items in sorted(groups.items(), key=lambda pair: str(pair[0])):
-        items.sort(key=lambda row: (row[0], row[1]))
-        latest_dir = items[-1][2]
+        rep = replacement_by_group.get(key)
+        if rep is None:
+            continue
+        latest_dir, latest_id = rep
         latest_rel = str(latest_dir.relative_to(root_resolved))
         product, period, start, end, *_ = key
-        for _, _, old_dir, old_id, _ in items[:-1]:
+        items.sort(key=lambda row: (row[0], row[1]))
+        for _, _, old_dir, old_id, _, _ in items:
+            if old_id == latest_id:
+                continue
             rel = str(old_dir.relative_to(root_resolved))
             if old_id in protected_ids:
                 protected_rels.append(rel)
                 continue
-            candidates.append(
+            advisory.append(
                 dict(
                     path=str(old_dir),
                     relative_path=rel,
-                    category="superseded_panel",
+                    category="advisory_superseded_panel",
+                    report_only=True,
                     reason=(
-                        f"Unreferenced {product} {period} ({start}..{end}) panel "
-                        f"superseded by {latest_rel}"
+                        f"Unreferenced {product} {period} ({start}..{end}) panel superseded by "
+                        f"complete panel {latest_rel} (report-only; remove manually if unneeded)"
                     ),
                     bytes=_dir_bytes(old_dir),
                     kept=latest_rel,
                 )
             )
-    return candidates, kept, sorted(protected_rels), []
+    return advisory, kept, sorted(protected_rels), []
 
 
-def _load_verified_seconds_manifest(path: Path, product: str, rev: str) -> dict | None:
-    if path.is_symlink() or not path.is_file():
+def _load_verified_seconds_manifest(
+    path: Path, product: str, rev: str, ancestor_resolved: Path
+) -> dict | None:
+    if not _is_safe_file_inside(path, ancestor_resolved):
         return None
     try:
         data = json.loads(path.read_text())
@@ -276,10 +345,21 @@ def _load_verified_seconds_manifest(path: Path, product: str, rev: str) -> dict 
     return data
 
 
-def _seconds_product_verified_in_active(dup_prod: Path, active_prod: Path, product: str) -> bool:
+def _seconds_product_verified_in_active(
+    dup_prod: Path,
+    dup_root_resolved: Path,
+    active_prod: Path,
+    active_root_resolved: Path,
+    product: str,
+) -> bool:
     """Return True only if every revision manifest and referenced partition in `dup_prod`
-    exists identically (SHA-256 verified) in `active_prod`, with no unverified files left behind."""
-    if active_prod.is_symlink() or not active_prod.is_dir():
+    exists identically (SHA-256 verified) as real non-symlink files inside `active_prod`,
+    resolving strictly inside `active_root_resolved` (never into `dup_root_resolved`),
+    with no unverified or unexpected files left behind."""
+    if not _is_safe_child(active_prod, active_root_resolved):
+        return False
+    active_prod_resolved = active_prod.resolve()
+    if active_prod_resolved.is_relative_to(dup_root_resolved):
         return False
 
     rev_files: dict[str, Path] = {}
@@ -288,7 +368,9 @@ def _seconds_product_verified_in_active(dup_prod: Path, active_prod: Path, produ
 
     for child in dup_prod.iterdir():
         if child.name.startswith("."):
-            continue
+            if _is_allowed_dotfile(child):
+                continue
+            return False
         if child.is_symlink():
             return False
         if child.is_file():
@@ -314,15 +396,19 @@ def _seconds_product_verified_in_active(dup_prod: Path, active_prod: Path, produ
         if not REV_RE.fullmatch(current_rev) or current_rev not in rev_files:
             return False
 
-    # Track every partition file that has been SHA-256 verified in active_prod.
     verified_part_files: dict[str, set[str]] = defaultdict(set)
     digest_cache: dict[Path, str] = {}
 
-    def _file_digest(fpath: Path) -> str | None:
+    def _safe_digest(
+        fpath: Path, expected_ancestor: Path, forbid_ancestor: Path | None
+    ) -> str | None:
         cached = digest_cache.get(fpath)
         if cached is not None:
             return cached
-        if fpath.is_symlink() or not fpath.is_file():
+        if not _is_safe_file_inside(fpath, expected_ancestor):
+            return None
+        resolved = fpath.resolve()
+        if forbid_ancestor is not None and resolved.is_relative_to(forbid_ancestor):
             return None
         try:
             val = digest(fpath)
@@ -332,10 +418,17 @@ def _seconds_product_verified_in_active(dup_prod: Path, active_prod: Path, produ
         return val
 
     for rev, dup_manifest_path in sorted(rev_files.items()):
-        dup_spec = _load_verified_seconds_manifest(dup_manifest_path, product, rev)
+        dup_spec = _load_verified_seconds_manifest(
+            dup_manifest_path, product, rev, dup_root_resolved
+        )
         if dup_spec is None:
             return False
-        active_spec = _load_verified_seconds_manifest(active_prod / f"{rev}.json", product, rev)
+        active_manifest = active_prod / f"{rev}.json"
+        if active_manifest.resolve().is_relative_to(dup_root_resolved):
+            return False
+        active_spec = _load_verified_seconds_manifest(
+            active_manifest, product, rev, active_prod_resolved
+        )
         if active_spec is None:
             return False
 
@@ -345,40 +438,64 @@ def _seconds_product_verified_in_active(dup_prod: Path, active_prod: Path, produ
             part_id = meta.get("id")
             needs_rows = bool(meta.get("rows_sha")) or bool(meta.get("symbol"))
             needs_state = bool(meta.get("state_sha"))
+            if needs_rows or needs_state:
+                if not isinstance(part_id, str) or not part_id:
+                    return False
+                active_part = active_prod / part_id
+                if not _is_safe_child(active_part, active_prod_resolved):
+                    return False
+                if active_part.resolve().is_relative_to(dup_root_resolved):
+                    return False
             if needs_rows:
                 rows_sha = meta.get("rows_sha")
-                if not isinstance(part_id, str) or not part_id or not isinstance(rows_sha, str):
+                if not isinstance(rows_sha, str):
                     return False
-                if _file_digest(active_prod / part_id / "rows.npz") != rows_sha:
+                if (
+                    _safe_digest(
+                        active_prod / part_id / "rows.npz",
+                        active_prod_resolved,
+                        dup_root_resolved,
+                    )
+                    != rows_sha
+                ):
                     return False
                 verified_part_files[part_id].add("rows.npz")
             if needs_state:
                 state_sha = meta.get("state_sha")
-                if not isinstance(part_id, str) or not part_id or not isinstance(state_sha, str):
+                if not isinstance(state_sha, str):
                     return False
-                if _file_digest(active_prod / part_id / "state.npz") != state_sha:
+                if (
+                    _safe_digest(
+                        active_prod / part_id / "state.npz",
+                        active_prod_resolved,
+                        dup_root_resolved,
+                    )
+                    != state_sha
+                ):
                     return False
                 verified_part_files[part_id].add("state.npz")
 
-    # Confirm no unreferenced partition directory or extra file exists inside dup_prod,
-    # and verify that every partition file (including day.json) matches active_prod.
+    # Confirm no unreferenced partition directory, hidden file, or extra file exists inside
+    # dup_prod, and verify every partition file (including day.json) matches active_prod.
     for part_id, dup_part in part_dirs.items():
         if part_id not in verified_part_files:
+            return False
+        active_part = active_prod / part_id
+        if not _is_safe_child(active_part, active_prod_resolved):
             return False
         verified_names = verified_part_files[part_id]
         for entry in dup_part.iterdir():
             if entry.name.startswith("."):
-                continue
+                if _is_allowed_dotfile(entry):
+                    continue
+                return False
             if entry.is_symlink() or not entry.is_file():
                 return False
-            if entry.name in verified_names:
-                dup_sha = _file_digest(entry)
-                act_sha = _file_digest(active_prod / part_id / entry.name)
-                if dup_sha is None or dup_sha != act_sha:
-                    return False
-            elif entry.name == "day.json":
-                dup_sha = _file_digest(entry)
-                act_sha = _file_digest(active_prod / part_id / "day.json")
+            if entry.name in verified_names or entry.name == "day.json":
+                dup_sha = _safe_digest(entry, dup_root_resolved, None)
+                act_sha = _safe_digest(
+                    active_part / entry.name, active_prod_resolved, dup_root_resolved
+                )
                 if dup_sha is None or dup_sha != act_sha:
                     return False
             else:
@@ -389,8 +506,9 @@ def _seconds_product_verified_in_active(dup_prod: Path, active_prod: Path, produ
 
 def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | None]:
     active_seconds = root_resolved / "seconds"
-    if active_seconds.is_symlink() or not active_seconds.is_dir():
+    if not _is_safe_child(active_seconds, root_resolved):
         return [], None
+    active_resolved = active_seconds.resolve()
 
     candidates: list[dict] = []
     for entry in sorted(root_resolved.iterdir(), key=lambda p: p.name):
@@ -398,16 +516,20 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
             continue
         if not SECONDS_DUP_RE.fullmatch(entry.name):
             continue
+        entry_resolved = entry.resolve()
         dup_products: list[str] = []
         unexpected = False
         for child in sorted(entry.iterdir(), key=lambda p: p.name):
             if child.name.startswith("."):
-                continue
+                if _is_allowed_dotfile(child):
+                    continue
+                unexpected = True
+                break
             if child.is_symlink() or not child.is_dir() or not PRODUCT_DIR_RE.fullmatch(child.name):
                 unexpected = True
                 break
             if not _seconds_product_verified_in_active(
-                child, active_seconds / child.name, child.name
+                child, entry_resolved, active_seconds / child.name, active_resolved, child.name
             ):
                 unexpected = True
                 break
@@ -432,12 +554,14 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
 
 
 def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dict:
-    """Scan a research data directory for safe-to-prune superseded artifacts.
+    """Scan a research data directory for safe-to-prune verified duplicate artifacts.
 
-    Defaults to dry-run (`apply=False`). Never touches raw `data/databento`, active
-    `seconds/`, latest panels per exact `(product, period, start, end)` scope, panels
-    referenced by `studies/`, `looks.jsonl`, or kept panels' `peers`, `annotations.jsonl`,
-    `looks.jsonl`, `confirmation-reads.jsonl`, or `studies/evidence/`.
+    Defaults to dry-run (`apply=False`). `--apply` deletes ONLY content-verified duplicate
+    `seconds-*` archives whose every revision manifest and checksummed partition exists as
+    real non-symlink files inside active `seconds/`. Unreferenced superseded panels are
+    reported under `advisory_panels` (report-only) and never deleted automatically.
+    Never touches raw `data/databento`, active `seconds/`, `second-sources/`,
+    `annotations.jsonl`, `looks.jsonl`, `confirmation-reads.jsonl`, or `studies/`.
     """
     target = RESEARCH_ROOT if root is None else Path(root)
     if not target.exists():
@@ -453,11 +577,8 @@ def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dic
     ):
         raise ValueError("Refusing to run prune-data on a databento directory")
 
-    panel_candidates, kept_panels, protected_panels, warnings = _scan_superseded_panels(
-        root_resolved
-    )
-    seconds_candidates, kept_seconds = _scan_superseded_seconds(root_resolved)
-    candidates = [*panel_candidates, *seconds_candidates]
+    advisory_panels, kept_panels, protected_panels, warnings = _scan_advisory_panels(root_resolved)
+    candidates, kept_seconds = _scan_superseded_seconds(root_resolved)
     reclaimable_bytes = sum(item["bytes"] for item in candidates)
 
     deleted: list[str] = []
@@ -475,9 +596,11 @@ def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dic
         root=str(root_resolved),
         dry_run=not apply,
         candidates=candidates,
+        advisory_panels=advisory_panels,
         kept=dict(panels=kept_panels, protected_panels=protected_panels, seconds=kept_seconds),
         warnings=warnings,
         candidate_count=len(candidates),
+        advisory_panel_count=len(advisory_panels),
         reclaimable_bytes=reclaimable_bytes,
         deleted_count=len(deleted),
         reclaimed_bytes=reclaimed_bytes,

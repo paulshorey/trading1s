@@ -72,16 +72,16 @@ function decimals(step: number) {
  * A multi-pane canvas chart on a trading-time axis. It owns the viewport while the pointer
  * moves and reports each change, so panning never waits on the application.
  */
-export type PlannedVLine = {
+type PlannedVLine = {
   line: VLine;
   x: number;
   order: number;
   priority: number;
 };
 
-export type PlacedVLineLabel = PlannedVLine & { width: number };
+type PlacedVLineLabel = PlannedVLine & { width: number };
 
-export function planVlines(
+function planVlines(
   items: VLine[],
   toX: (t: number) => number,
   rectWidth: number,

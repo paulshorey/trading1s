@@ -1687,3 +1687,18 @@ def test_delete_method_scoped_to_bar_handler_only():
     finally:
         srv.shutdown()
         srv.server_close()
+
+    # BarHandler itself must reject DELETE on every path except `/api/seconds/annotations`.
+    bar_srv = ThreadingHTTPServer(("127.0.0.1", 0), api_server.BarHandler)
+    threading.Thread(target=bar_srv.serve_forever, daemon=True).start()
+    try:
+        for forbidden_path in ("/api/panel/catalog", "/api/seconds/catalog", "/api/catalog"):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bar_srv.server_port}{forbidden_path}", method="DELETE"
+            )
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(req, timeout=5)
+            assert err.value.code == 404
+    finally:
+        bar_srv.shutdown()
+        bar_srv.server_close()

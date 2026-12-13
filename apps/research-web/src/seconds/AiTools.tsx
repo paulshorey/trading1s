@@ -260,7 +260,6 @@ export function CasebookDrawer({
   getPendingSaveId,
   clearPendingSaveId,
   clearPendingSaveById,
-  markPendingDelete,
   copyCoordinator,
   onJump,
   onApplyWhere,
@@ -288,11 +287,6 @@ export function CasebookDrawer({
   getPendingSaveId: (draftKey: string) => string;
   clearPendingSaveId: (draftKey: string) => void;
   clearPendingSaveById: (annotationId: string) => void;
-  markPendingDelete: (
-    annotationId: string,
-    product: string,
-    afterVersion: number,
-  ) => void;
   copyCoordinator: CopyCoordinator;
   onJump: (ann: Annotation) => void;
   onApplyWhere: (condition: string) => void;
@@ -442,7 +436,9 @@ export function CasebookDrawer({
 
   async function remove(id: string) {
     if (writeBusy) return;
-    const versionBefore = annVersion;
+    // Fence any pending save retry for `id` immediately so a lost DELETE followed by a slow
+    // or failed list reload can never reuse the deleted/deleting id on a subsequent Save.
+    clearPendingSaveById(id);
     const op = beginOperation("delete");
     try {
       await onAnnotationWrite(() =>
@@ -451,15 +447,7 @@ export function CasebookDrawer({
           "DELETE",
         ),
       );
-      clearPendingSaveById(id);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) {
-        clearPendingSaveById(id);
-      } else {
-        // Outcome is unknown (e.g. committed DELETE with lost response): reconcile when the
-        // post-write annotation list reload completes.
-        markPendingDelete(id, product, versionBefore);
-      }
       if (op === activeOpRef.current) setStatus(String(err));
     } finally {
       finishOperation(op);

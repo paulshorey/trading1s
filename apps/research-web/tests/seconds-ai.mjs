@@ -596,10 +596,20 @@ try {
   let lostPostOnce = true;
   let lostPostCOnce = true;
   let lostDeleteCOnce = true;
+  let failListAfterDeleteC = false;
   const seenLostPostIds = [];
   const seenDraftCIds = [];
   await page.route("**/api/seconds/annotations*", async (route) => {
     const req = route.request();
+    if (req.method() === "GET" && failListAfterDeleteC) {
+      failListAfterDeleteC = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Simulated list reload failure" }),
+      });
+      return;
+    }
     if (req.method() === "POST") {
       const body = req.postDataJSON();
       if (body?.note === "Lost response note") {
@@ -623,6 +633,7 @@ try {
       const url = new URL(req.url());
       if (seenDraftCIds[0] && url.searchParams.get("id") === seenDraftCIds[0]) {
         lostDeleteCOnce = false;
+        failListAfterDeleteC = true;
         await route.fetch(); // committed delete on server
         await route.abort("failed"); // lost response
         return;
@@ -696,7 +707,9 @@ try {
     await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
   }
 
-  // (ii) Lost POST for Draft C (never acknowledged via retry) -> lost DELETE -> reconciliation.
+  // (ii) Lost POST for Draft C (never acknowledged via retry) -> lost DELETE -> failed list
+  //      reload -> immediate Save attempt must STILL mint a fresh ID (old ID fenced before
+  //      reload succeeds) -> Retry reloads cleanly.
   expectCompareError = true;
   await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
   await jumpedDrawer
@@ -709,10 +722,11 @@ try {
   await jumpedDrawer
     .getByRole("button", { name: `Delete annotation ${seenDraftCIds[0]}` })
     .click();
-  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+  // List reload intentionally failed with 500!
+  await page.getByRole("button", { name: /Tags \(!\)/ }).waitFor();
   expectCompareError = false;
 
-  // Saving Draft C again after lost DELETE reconciled must mint a NEW id (not reuse deleted id).
+  // Save Draft C BEFORE clicking Retry: old ID must already be fenced and NOT reused.
   await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
   await jumpedDrawer
     .getByLabel("Pattern note")
@@ -728,7 +742,7 @@ try {
     seenDraftCIds[0] === seenDraftCIds[1]
   ) {
     failures.push(
-      `re-saving after lost POST + lost DELETE reused deleted id: ${JSON.stringify(seenDraftCIds)}`,
+      `re-saving after lost POST + lost DELETE + failed reload reused deleted id: ${JSON.stringify(seenDraftCIds)}`,
     );
   }
   await jumpedDrawer

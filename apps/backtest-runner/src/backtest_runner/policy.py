@@ -1,4 +1,6 @@
-"""The first decision model, Part B: the policy in the engine (docs/project/yardstick-spec.md).
+"""The first decision model, Part B: the policy in the engine.
+
+See docs/project/archive/yardstick-spec.md.
 
     uv run research policy RUN_ID GC SI
 

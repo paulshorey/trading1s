@@ -81,7 +81,7 @@ def panel_route(name, params, method="GET"):
         return kind(params[key][0]) if key in params else None
 
     charts = panel_charts()
-    if (method == "POST") != (name == "outcomes"):
+    if method not in ("GET", "POST") or (method == "POST") != (name == "outcomes"):
         raise FileNotFoundError("Unknown panel route")
     if name == "catalog":
         return charts.catalog()
@@ -159,6 +159,8 @@ class BarHandler(JsonHandler):
     def route(self):
         url = urlparse(self.path)
         path = url.path
+        if self.command == "DELETE" and path != "/api/seconds/annotations":
+            raise FileNotFoundError("Unknown OHLCV route")
         if self.command == "GET" and path == "/api/catalog":
             return jobs()
         if self.command == "GET" and path == "/api/health":
