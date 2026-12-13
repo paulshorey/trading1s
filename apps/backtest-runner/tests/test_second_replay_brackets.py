@@ -253,8 +253,13 @@ def test_bracket_replay_session_end_and_roll_recovery(tmp_path):
     ]
     assert len(trades) == 1
     assert trades[0]["exit_reason"] == "roll_recovery"
+    assert trades[0]["crossed_unknown"] is True
     assert trades[0]["gross_ticks"] == pytest.approx(3.0)
     assert report["exit_reasons"]["roll_recovery"] == 1
+    assert report["verified_trades"] == 0
+    assert report["net_ticks"] == pytest.approx(0.0)
+    assert report["coverage_interrupted_trades"] == 1
+    assert report["coverage_interrupted_gross_ticks"] == pytest.approx(3.0)
 
 
 def test_second_screen_and_what_followed_log_looks_and_enforce_development(tmp_path):
@@ -590,6 +595,79 @@ def test_bracket_replay_tracks_coverage_interruptions_and_delayed_roll_recovery(
     assert report["exit_reasons"]["after_unknown"] == 1
     assert report["exit_reasons"]["roll_recovery"] == 1
 
+    # Clean-coverage delayed roll recovery: clean Day 1 -> clean Day 2 (no recovery) ->
+    # clean Day 3 (recovery). Because `first_other_opens` does not prove prior held-delivery
+    # coverage, the trade must still be classified as coverage-interrupted and excluded from
+    # verified P&L.
+    clean_root = tmp_path / "clean_delayed_roll"
+    raw_c1 = np.zeros((n, 6), dtype=np.int64)
+    raw_c1[3, :4] = 1_000
+    raw_c1[3, 4] = 1
+    gate_c1 = np.zeros(n, dtype=np.float64)
+    gate_c1[2] = 1.0
+    pin_c = _make_dataset(
+        clean_root,
+        "GC",
+        [
+            dict(
+                day="2021-11-23",
+                raw=raw_c1,
+                cols=dict(gate=gate_c1, vol_ticks=vol),
+                symbol="GCZ1",
+                delivery="2021-12",
+            ),
+            dict(
+                day="2021-11-24",
+                raw=raw2,
+                cols=dict(gate=gate2, vol_ticks=vol),
+                symbol="GCG2",
+                delivery="2022-02",
+                first_other_opens={},
+            ),
+            dict(
+                day="2021-11-26",
+                raw=raw3,
+                cols=dict(gate=gate3, vol_ticks=vol),
+                symbol="GCG2",
+                delivery="2022-02",
+                first_other_opens={"2021-12": [1, 1_003]},
+            ),
+        ],
+        ("gate", "vol_ticks"),
+    )
+    cfg_c = clean_root / "clean_roll.json"
+    cfg_c.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin_c},
+                condition="gate = 1",
+                inputs=["gate"],
+                start="2021-11-23",
+                end="2021-11-26",
+                horizon_seconds=6,
+                round_trip_ticks=0.5,
+                stop_vol=1.0,
+                target_vol=2.0,
+            )
+        )
+    )
+    run_c = second_study.run(clean_root, cfg_c, clean_root / "runs", replay=True)
+    rep_c = json.loads(run_c.read_text())
+    trades_c = [
+        json.loads(line) for line in (run_c.parent / "trades.jsonl").read_text().splitlines()
+    ]
+    assert len(trades_c) == 1
+    assert trades_c[0]["exit_reason"] == "roll_recovery"
+    assert trades_c[0]["crossed_unknown"] is True
+    assert rep_c["verified_trades"] == 0
+    assert rep_c["trades"] == 0
+    assert rep_c["gross_ticks"] == pytest.approx(0.0)
+    assert rep_c["net_ticks"] == pytest.approx(0.0)
+    assert rep_c["coverage_interrupted_trades"] == 1
+    assert rep_c["coverage_interrupted_gross_ticks"] == pytest.approx(3.0)
+    assert rep_c["coverage_interrupted_net_ticks"] == pytest.approx(2.5)
+
 
 def test_bracket_replay_open_first_mirrored_and_tick_grid_quantization(tmp_path):
     n = 12
@@ -644,6 +722,48 @@ def test_bracket_replay_open_first_mirrored_and_tick_grid_quantization(tmp_path)
         assert trades[0]["ambiguous"] is False
         assert trades[0]["exit_price"] == expected_fill
         assert trades[0]["gross_ticks"] == pytest.approx(3.0)
+        # Open-triggered exit on bar 2 (spanning [2*SECOND, 3*SECOND]) is timestamped at bar start.
+        assert trades[0]["exit_ns"] == 2 * SECOND
+
+    # Intrabar touch (open strictly inside barriers) retains bar-end observation timestamp.
+    raw_intra = np.zeros((n, 6), dtype=np.int64)
+    raw_intra[:, :4] = 1_000
+    raw_intra[:, 4] = 1
+    gate_intra = np.zeros(n, dtype=np.float64)
+    gate_intra[0] = 1.0
+    raw_intra[2, 1] = 1_002
+    sub_i = tmp_path / "intrabar_ts"
+    pin_i = _make_dataset(
+        sub_i,
+        "GC",
+        [dict(day="2021-11-23", raw=raw_intra, cols=dict(gate=gate_intra, vol_ticks=vol))],
+        ("gate", "vol_ticks"),
+    )
+    cfg_i = sub_i / "spec.json"
+    cfg_i.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin_i},
+                condition="gate = 1",
+                inputs=["gate"],
+                start="2021-11-23",
+                end="2021-11-23",
+                horizon_seconds=4,
+                side=1,
+                round_trip_ticks=0.0,
+                stop_vol=1.0,
+                target_vol=1.15,
+            )
+        )
+    )
+    run_i = second_study.run(sub_i, cfg_i, sub_i / "runs", replay=True)
+    trades_i = [
+        json.loads(line) for line in (run_i.parent / "trades.jsonl").read_text().splitlines()
+    ]
+    assert len(trades_i) == 1
+    assert trades_i[0]["exit_reason"] == "target"
+    assert trades_i[0]["exit_ns"] == 3 * SECOND
 
 
 def test_screen_rejects_missing_product_coverage_and_what_followed_uses_common_unit(tmp_path):
@@ -781,8 +901,10 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
 
     pin_gc = _make_dataset(store, "GC", gc_days, ("vol_ticks", "peer_ZN_mom_60"))
     pin_zn_v1 = _make_dataset(store, "ZN", zn_days_v1, ("mom_60",))
+    # ES v1 lacks `peer_ZN_mom_60` so `what_followed(["GC", "ES"], ...)` skips ES.
+    pin_es_v1 = _make_dataset(store, "ES", gc_days, ("vol_ticks",))
 
-    # 1. Run GC-only screen & what-followed on peer_ZN_mom_60 against ZN v1.
+    # 1. Run GC-only screen and GC+ES what-followed on peer_ZN_mom_60 against ZN v1 & ES v1.
     screen1 = second_screen.screen_features(
         store,
         ["GC"],
@@ -798,17 +920,18 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
 
     card1 = second_screen.what_followed(
         store,
-        ["GC"],
+        ["GC", "ES"],
         "peer_ZN_mom_60 > 0.5",
         horizons=(5,),
         sample_seconds=1,
         resamples=50,
         looks=looks_path,
     )
-    assert card1["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
+    assert card1["skipped"] == {"ES": ["peer_ZN_mom_60"]}
+    assert card1["pins"] == {"ES": pin_es_v1, "GC": pin_gc, "ZN": pin_zn_v1}
     assert card1["horizons"]["5"]["match"]["mean"] > 0
 
-    # 2. Advance ZN's `current` pointer to v2 (opposite sign) using separate day folders.
+    # 2. Advance ZN's `current` to v2 (opposite sign) and ES's `current` to v2 (adds peer feature).
     prod_zn = store / "ZN"
     days_v2 = {}
     ordinal = 1
@@ -839,8 +962,12 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     (prod_zn / "current").write_text(pin_zn_v2)
     assert pin_zn_v2 != pin_zn_v1
 
+    pin_es_v2 = _make_dataset(store, "ES", gc_days, ("vol_ticks", "peer_ZN_mom_60"))
+    assert pin_es_v2 != pin_es_v1
+
     # 3. Retry both commands via CLI with saved `--pins` and verify exact digest reproduction.
-    saved_pins_json = json.dumps(screen1["pins"])
+    saved_screen_pins = json.dumps(screen1["pins"])
+    saved_card_pins = json.dumps(card1["pins"])
     monkeypatch.setattr(
         sys,
         "argv",
@@ -859,7 +986,7 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
             "--resamples",
             "50",
             "--pins",
-            saved_pins_json,
+            saved_screen_pins,
             "--store",
             str(store),
             "--looks",
@@ -877,6 +1004,7 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
             "research",
             "second-what-followed",
             "GC",
+            "ES",
             "--where",
             "peer_ZN_mom_60 > 0.5",
             "--horizons",
@@ -886,7 +1014,7 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
             "--resamples",
             "50",
             "--pins",
-            saved_pins_json,
+            saved_card_pins,
             "--store",
             str(store),
             "--looks",
@@ -895,6 +1023,7 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     )
     main()
     card2 = json.loads(capsys.readouterr().out)
+    assert card2["skipped"] == {"ES": ["peer_ZN_mom_60"]}
     assert card2["horizons"]["5"]["match"]["mean"] == pytest.approx(
         card1["horizons"]["5"]["match"]["mean"]
     )
@@ -902,6 +1031,61 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     logged = [json.loads(line) for line in looks_path.read_text().splitlines()]
     assert len(logged) == 4
     assert logged[0]["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
-    assert logged[1]["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
+    assert logged[1]["pins"] == {"ES": pin_es_v1, "GC": pin_gc, "ZN": pin_zn_v1}
     assert logged[2]["digest"] == logged[0]["digest"]
     assert logged[3]["digest"] == logged[1]["digest"]
+
+
+def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date(tmp_path):
+    store = tmp_path / "seconds_zero_se"
+    looks_path = tmp_path / "looks.jsonl"
+    n = 40
+    # Identical perfect monotonic relationship on every clearing date -> ic=1.0, se=0.0.
+    alpha = np.arange(n, dtype=np.float64)
+    # close[i + 2] - close[i] increases strictly with i.
+    close = 1_000 + np.cumsum(np.arange(n, dtype=np.int64))
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, :4] = close[:, None]
+    raw[:, 4] = 1
+    day_specs = [
+        dict(day=d, raw=raw, cols=dict(alpha=alpha, vol_ticks=np.full(n, 2.0)))
+        for d in ("2021-10-01", "2021-10-04", "2021-10-05")
+    ]
+    _make_dataset(store, "GC", day_specs, ("alpha", "vol_ticks"))
+
+    rep_multi = second_screen.screen_features(
+        store,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=50,
+        looks=looks_path,
+    )
+    row_multi = rep_multi["rows"][0]
+    assert row_multi["dates"] == 3
+    assert row_multi["ic"] == pytest.approx(1.0)
+    assert row_multi["se"] == pytest.approx(0.0)
+    assert row_multi["t_stat"] is None
+    assert row_multi["passed"] is True
+
+    # Single date cannot estimate SE -> se is None -> must NOT pass.
+    rep_one = second_screen.screen_features(
+        store,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        start="2021-10-01",
+        end="2021-10-01",
+        min_rows=10,
+        resamples=50,
+        looks=looks_path,
+    )
+    row_one = rep_one["rows"][0]
+    assert row_one["dates"] == 1
+    assert row_one["ic"] == pytest.approx(1.0)
+    assert row_one["se"] is None
+    assert row_one["t_stat"] is None
+    assert row_one["passed"] is False

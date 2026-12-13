@@ -383,16 +383,24 @@ def run(
     is_bracket = target == "bracket"
 
     # Load each clearing date once so expanding walk-forward folds reuse cached examples.
-    # Build one estimator-independent readiness mask from the current condition, target
-    # prerequisites, and declared lagged inputs so ridge and GBDT evaluate identical rows.
+    # Build one estimator-independent readiness mask from the current condition, current
+    # strategy prerequisites (including vol_ticks when the strategy declares brackets),
+    # target prerequisites, and declared lagged inputs so study, ridge, and GBDT align.
+    current_prereqs = set(conditions.names(strategy.clauses))
+    if strategy.has_brackets or is_bracket:
+        current_prereqs.add("vol_ticks")
+    if 0 in checked_lags:
+        current_prereqs.update(names)
+    current_prereqs = sorted(current_prereqs)
+
     loaded = {}
     for day in all_days:
         rows = strategy.data.day(day, fetch_required)
         match, defined = conditions.evaluate(strategy.clauses, rows.values.__getitem__)
-        base_ready = rows.eligible & defined
+        base_ready = rows.ready(current_prereqs) & defined
         if is_bracket:
             vol_cur = np.asarray(rows.values["vol_ticks"], dtype=np.float64)
-            base_ready = base_ready & np.isfinite(vol_cur) & (vol_cur > 0.0)
+            base_ready = base_ready & (vol_cur > 0.0)
         ordinal = strategy.days[day]["first"] + np.arange(len(base_ready))
         signal = base_ready & match & (ordinal % strategy.stride == 0)
         tick = strategy.days[day]["tick"]

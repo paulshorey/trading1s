@@ -207,6 +207,34 @@ def test_forward_bracket_open_first_and_tick_grid_quantization():
     assert rsn_f[0] == second_model.EXIT_TARGET
     assert not amb_f[0]
 
+    # Direct trigger-phase verification: open breach vs intrabar touch vs no trigger.
+    assert second_model.evaluate_bracket_bar(1, 105, 105, 97, 98, 104) == (
+        second_model.EXIT_TARGET,
+        105.0,
+        False,
+        "open",
+    )
+    assert second_model.evaluate_bracket_bar(1, 100, 105, 97, 98, 104) == (
+        second_model.EXIT_STOP,
+        98.0,
+        True,
+        "intrabar",
+    )
+    assert second_model.evaluate_bracket_bar(1, 100, 103, 99, 98, 104) == (
+        second_model.EXIT_NONE,
+        0.0,
+        False,
+        None,
+    )
+
+    # Pure-NumPy average ranks / Spearman handles ties accurately without SciPy.
+    rm_ties = second_model.regression_metrics(
+        np.array([1.0, 2.0, 2.0, 4.0]),
+        np.array([10.0, 20.0, 20.0, 40.0]),
+        2.0,
+    )
+    assert rm_ties["spearman"] == pytest.approx(1.0)
+
 
 def test_gbdt_regressor_and_classifier_learn_nonlinear_patterns_with_nans():
     rng = np.random.default_rng(42)

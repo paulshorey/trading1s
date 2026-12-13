@@ -71,17 +71,18 @@ def _check_intrabar_bracket(position, bar, end_ns, *, side, cost):
     active_stop = position["active_stop_price"]
     target_px = position["target_price"]
 
-    reason_code, fill_px, ambiguous = second_model.evaluate_bracket_bar(
+    reason_code, fill_px, ambiguous, phase = second_model.evaluate_bracket_bar(
         side, bar_open, bar_high, bar_low, active_stop, target_px
     )
     if reason_code != second_model.EXIT_NONE:
         reason = "stop" if reason_code == second_model.EXIT_STOP else "target"
         exact_fill = round(fill_px) if isinstance(position["tick"], int) else float(fill_px)
+        exit_ns = int(end_ns - SECOND) if phase == "open" else int(end_ns)
         return _close_bracket_trade(
             position,
             side=side,
             cost=cost,
-            exit_ns=int(end_ns),
+            exit_ns=exit_ns,
             exit_price=exact_fill,
             exit_reason=reason,
             ambiguous=ambiguous,
@@ -213,12 +214,15 @@ def run(root, spec_path, output, *, replay):
             else:
                 at = np.flatnonzero(printed)
             if position and position["delivery"] != meta["delivery"]:
+                # `first_other_opens` proves a recovery print for the held delivery, not
+                # uninterrupted coverage before it; conservatively mark bracket roll-overs
+                # as coverage-interrupted so unverified P&L never enters verified totals.
+                if use_brackets:
+                    position["crossed_unknown"] = True
                 recovered = meta["first_other_opens"].get(position["delivery"])
                 if recovered:
                     i, price = recovered
                     if use_brackets:
-                        if (rows.raw[:i, 5] != 0).any():
-                            position["crossed_unknown"] = True
                         ledger.append(
                             _close_bracket_trade(
                                 position,
@@ -237,8 +241,6 @@ def run(root, spec_path, output, *, replay):
                         )
                     position = None
                     at = at[at > i]
-                elif use_brackets and (rows.raw[:, 5] != 0).any():
-                    position["crossed_unknown"] = True
             for i in at:
                 if use_brackets and rows.raw[i, 5] != 0:
                     if position and position["delivery"] == meta["delivery"]:

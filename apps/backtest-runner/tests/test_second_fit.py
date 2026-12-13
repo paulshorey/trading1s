@@ -502,3 +502,104 @@ def test_second_fit_lag_readiness_matches_between_ridge_and_gbdt(tmp_path):
     assert ridge_rep["train_examples"] == gbdt_rep["train_examples"] == 30
     assert ridge_rep["test_examples"] == gbdt_rep["test_examples"] == 30
     assert ridge_rep["features"] == gbdt_rep["features"] == ["signal_x@lag2s"]
+
+
+def test_second_fit_tick_target_aligns_study_ridge_and_gbdt_when_spec_has_brackets(tmp_path):
+    from datetime import date, timedelta
+
+    from backtest_runner import second_fit, second_study
+
+    # Spec declares stop_vol/target_vol so Strategy.required includes vol_ticks.
+    # Missing vol_ticks on specific rows must be excluded consistently across second-study,
+    # legacy ridge, and GBDT even when fitting `--target ticks`.
+    product = tmp_path / "GC"
+    days = {}
+    day_list = []
+    cur = date(2021, 11, 1)
+    while len(day_list) < 4:
+        if cur.weekday() < 5:
+            day_list.append(cur.isoformat())
+        cur += timedelta(days=1)
+
+    ordinal = 1
+    n = 20
+    for idx, day in enumerate(day_list):
+        day_dir = product / day
+        day_dir.mkdir(parents=True)
+        vol_ticks = np.full(n, 2.0, dtype=np.float64)
+        vol_ticks[[4, 9]] = np.nan  # Two rows missing current vol_ticks
+        raw = np.zeros((n, 6), dtype=np.int64)
+        close = 1_000 + np.arange(n, dtype=np.int64)
+        raw[:, :4] = close[:, None]
+        raw[:, 4] = 1
+        file = day_dir / "rows.npz"
+        np.savez(
+            file,
+            raw=raw,
+            signal_x=np.linspace(-1.0, 1.0, n),
+            gate=np.ones(n),
+            vol_ticks=vol_ticks,
+        )
+        start_ns = idx * 86_400 * SECOND
+        days[day] = dict(
+            id=day,
+            rows_sha=digest(file),
+            segments=[[start_ns, start_ns + n * SECOND]],
+            first=ordinal,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            first_other_opens={},
+            tick=1,
+        )
+        ordinal += n
+
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition="fixture",
+        days=days,
+        features={k: {} for k in ("signal_x", "gate", "vol_ticks")},
+    )
+    pin = fingerprint(seal)
+    (product / (pin + ".json")).write_text(json.dumps(seal))
+    spec = dict(
+        start=day_list[0],
+        end=day_list[-1],
+        product="GC",
+        pins={"GC": pin},
+        inputs=["signal_x"],
+        condition="gate >= 0",
+        horizon_seconds=2,
+        stop_vol=1.0,
+        target_vol=2.0,
+    )
+    cfg = tmp_path / "bracket_tick_strategy.json"
+    cfg.write_text(json.dumps(spec))
+
+    study_path = second_study.run(tmp_path, cfg, tmp_path / "study", replay=False)
+    study_train = sum(len(np.load(study_path.parent / f"{d}.npz")["end_ns"]) for d in day_list[:2])
+    study_test = sum(len(np.load(study_path.parent / f"{d}.npz")["end_ns"]) for d in day_list[2:])
+    # 18 labelable rows per day minus 2 missing vol_ticks = 16 per day -> 32 train, 32 test.
+    assert study_train == 32 and study_test == 32
+
+    ridge_path = second_fit.run(
+        tmp_path,
+        cfg,
+        tmp_path / "fit_ridge",
+        test_start=date.fromisoformat(day_list[2]),
+        model_type="ridge",
+        target="ticks",
+    )
+    gbdt_path = second_fit.run(
+        tmp_path,
+        cfg,
+        tmp_path / "fit_gbdt",
+        test_start=date.fromisoformat(day_list[2]),
+        model_type="gbdt",
+        target="ticks",
+    )
+    ridge_rep = json.loads(ridge_path.read_text())
+    gbdt_rep = json.loads(gbdt_path.read_text())
+    assert ridge_rep["train_examples"] == gbdt_rep["train_examples"] == study_train
+    assert ridge_rep["test_examples"] == gbdt_rep["test_examples"] == study_test

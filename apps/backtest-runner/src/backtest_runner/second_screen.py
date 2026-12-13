@@ -275,7 +275,7 @@ def what_followed(
 
     if not parts:
         raise ValueError("No chosen product has every input the condition names")
-    used_pins = _dependency_pins(list(parts), cond_names, resolved_pins)
+    used_pins = _dependency_pins(product_list, cond_names, resolved_pins)
 
     day_all = np.concatenate([p["day"] for p in parts.values()])
     year_all = np.concatenate([p["year"] for p in parts.values()])
@@ -594,7 +594,7 @@ def screen_features(
             needed = n_requested - 1 if n_requested >= 5 else n_requested
             missing_products = [prod for prod in product_list if each[prod] is None]
             insufficient_coverage = len(prod_ics) < needed
-            if ic is not None and se is not None and se > 0.0 and not insufficient_coverage:
+            if ic is not None and se is not None and not insufficient_coverage:
                 sign = 1 if ic > 0 else -1
                 same_sign = sum((1 if v > 0 else -1) == sign for v in prod_ics if v != 0)
                 passed = bool(abs(ic) >= max(4.0 * se, 0.01) and same_sign >= needed)

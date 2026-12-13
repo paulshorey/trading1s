@@ -1,11 +1,11 @@
 """Models, causal lagged feature builders, and bracket labels on one-second decisions."""
 
+import itertools
 import math
 from dataclasses import dataclass
 
 import numpy as np
 from numba import njit
-from scipy.stats import rankdata
 
 ALPHA = 1.0
 
@@ -155,22 +155,22 @@ def _evaluate_bracket_bar_njit(
 
     Checks the opening print before applying the conservative stop-first tie-break
     to intrabar high/low extremes, matching `strategy_core.bar_simulator.bracket`.
-    Returns `(exit_reason, fill_price, ambiguous)`.
+    Returns `(exit_reason, fill_price, ambiguous, at_open)`.
     """
     if has_stop and side * (bar_open - stop_px) <= 0.0:
-        return np.int8(-1), bar_open, False
+        return np.int8(-1), bar_open, False, True
     if has_target and side * (bar_open - target_px) >= 0.0:
-        return np.int8(1), bar_open, False
+        return np.int8(1), bar_open, False, True
 
     adverse = bar_low if side > 0 else bar_high
     favorable = bar_high if side > 0 else bar_low
     stop_hit = has_stop and side * (adverse - stop_px) <= 0.0
     target_hit = has_target and side * (favorable - target_px) >= 0.0
     if stop_hit:
-        return np.int8(-1), stop_px, target_hit
+        return np.int8(-1), stop_px, target_hit, False
     if target_hit:
-        return np.int8(1), target_px, False
-    return np.int8(-2), 0.0, False
+        return np.int8(1), target_px, False, False
+    return np.int8(-2), 0.0, False, False
 
 
 def quantize_ticks(distance):
@@ -202,10 +202,11 @@ def breakeven_distance_ticks(vol_ticks, horizon, breakeven_vol):
 def evaluate_bracket_bar(side, bar_open, bar_high, bar_low, stop_px, target_px):
     """Shared open-first, conservative-intrabar bracket bar trigger rule.
 
-    Returns `(exit_reason, fill_price, ambiguous)` where `exit_reason` is one of
-    `EXIT_STOP`, `EXIT_TARGET`, or `EXIT_NONE`.
+    Returns `(exit_reason, fill_price, ambiguous, phase)` where `exit_reason` is one of
+    `EXIT_STOP`, `EXIT_TARGET`, or `EXIT_NONE`, and `phase` is `"open"`, `"intrabar"`,
+    or `None`.
     """
-    reason, fill_px, ambig = _evaluate_bracket_bar_njit(
+    reason, fill_px, ambig, at_open = _evaluate_bracket_bar_njit(
         int(side),
         float(bar_open),
         float(bar_high),
@@ -215,7 +216,8 @@ def evaluate_bracket_bar(side, bar_open, bar_high, bar_low, stop_px, target_px):
         target_px is not None,
         0.0 if target_px is None else float(target_px),
     )
-    return np.int8(reason), float(fill_px), bool(ambig)
+    phase = None if reason == np.int8(-2) else ("open" if at_open else "intrabar")
+    return np.int8(reason), float(fill_px), bool(ambig), phase
 
 
 @njit(cache=True)
@@ -265,7 +267,7 @@ def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_
         for j in range(i + 1, i + horizon + 1):
             if raw[j, 4] <= 0:
                 continue
-            reason, fill_px, ambig = _evaluate_bracket_bar_njit(
+            reason, fill_px, ambig, _ = _evaluate_bracket_bar_njit(
                 way,
                 float(raw[j, 0]),
                 float(raw[j, 1]),
@@ -463,11 +465,29 @@ def predict_gbdt_proba(model, x):
     return np.clip(proba, 0.0, 1.0)
 
 
+def _average_ranks(values):
+    """Compute 1-based average ranks in pure NumPy (matching `scipy.stats.rankdata`)."""
+    arr = np.asarray(values, dtype=np.float64)
+    n = len(arr)
+    order = np.argsort(arr, kind="mergesort")
+    sorted_vals = arr[order]
+    ranks = np.empty(n, dtype=np.float64)
+    change = np.empty(n + 1, dtype=bool)
+    change[0] = True
+    change[n] = True
+    if n > 1:
+        change[1:n] = sorted_vals[1:] != sorted_vals[:-1]
+    edges = np.flatnonzero(change)
+    for start, stop in itertools.pairwise(edges):
+        ranks[order[start:stop]] = 0.5 * (start + stop + 1)
+    return ranks
+
+
 def _spearman(x, y):
     if len(x) < 2:
         return None
-    rx = rankdata(x)
-    ry = rankdata(y)
+    rx = _average_ranks(x)
+    ry = _average_ranks(y)
     rx = rx - rx.mean()
     ry = ry - ry.mean()
     denom = float(np.sqrt((rx @ rx) * (ry @ ry)))
