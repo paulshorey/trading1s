@@ -7,6 +7,7 @@ import {
   type ComparisonResponse,
   type InspectResponse,
   type Pins,
+  type PivotFrame,
   type Polarity,
 } from "@/seconds/data";
 
@@ -40,6 +41,14 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+export type LiveBounds = {
+  start: number;
+  end: number;
+  step: number;
+  pinned: number | null;
+  lastVisibleT: number | null;
+};
+
 export function SnapshotDrawer({
   product,
   start,
@@ -49,7 +58,10 @@ export function SnapshotDrawer({
   selected,
   pinned,
   where,
+  pivots,
+  run,
   pins,
+  getLiveBounds,
   initialSnapshot,
   copyCoordinator,
   onClose,
@@ -62,7 +74,10 @@ export function SnapshotDrawer({
   selected: string[];
   pinned: number | null;
   where: string;
+  pivots: PivotFrame;
+  run: string;
   pins: Pins;
+  getLiveBounds?: () => LiveBounds;
   initialSnapshot?: InspectResponse;
   copyCoordinator: CopyCoordinator;
   onClose: () => void;
@@ -121,15 +136,18 @@ export function SnapshotDrawer({
     setBusy(true);
     setStatus("");
     try {
+      const live = getLiveBounds?.();
       const q = buildInspectQuery({
         product,
-        start,
-        end,
-        step,
+        start: live ? live.start : start,
+        end: live ? live.end : end,
+        step: live ? live.step : step,
         candle,
         selected,
-        pinned,
+        pinned: live ? live.pinned : pinned,
         where,
+        pivots,
+        run,
         pins,
         note,
         includeSeries,
@@ -247,7 +265,10 @@ export function CasebookDrawer({
   pinned,
   lastVisibleT,
   where,
+  pivots,
+  run,
   pins,
+  getLiveBounds,
   annotations,
   annotationsError,
   annotationsLoading,
@@ -276,7 +297,10 @@ export function CasebookDrawer({
   pinned: number | null;
   lastVisibleT: number | null;
   where: string;
+  pivots: PivotFrame;
+  run: string;
   pins: Pins;
+  getLiveBounds?: () => LiveBounds;
   annotations: Annotation[];
   annotationsError?: string;
   annotationsLoading: boolean;
@@ -391,7 +415,17 @@ export function CasebookDrawer({
       setStatus("Enter a tag name (e.g. rsi_hl_bull_div).");
       return;
     }
-    const targetAt = pinned ?? lastVisibleT;
+    const live = getLiveBounds?.();
+    const saveStart = live ? live.start : start;
+    const saveEnd = live ? live.end : end;
+    const saveStep = live ? live.step : step;
+    const savePinned = live ? live.pinned : pinned;
+    const inWindowPin =
+      savePinned !== null && savePinned > saveStart && savePinned <= saveEnd
+        ? savePinned
+        : null;
+    const fallbackEnd = saveEnd > saveStart ? saveEnd : null;
+    const targetAt = inWindowPin ?? fallbackEnd;
     if (targetAt === null) {
       setStatus("Pin a decision second or zoom to an active session first.");
       return;
@@ -403,13 +437,15 @@ export function CasebookDrawer({
       tag: cleanTag,
       polarity,
       note: cleanNote,
-      start,
-      end,
+      start: saveStart,
+      end: saveEnd,
       at: targetAt,
       candle,
-      step,
+      step: saveStep,
       columns: selected,
       where: where || null,
+      ...(pivots ? { pivots } : {}),
+      ...(run ? { run } : {}),
       pins: sortedPins,
     };
     const draftKey = JSON.stringify(draft);
@@ -570,7 +606,9 @@ export function CasebookDrawer({
           <option value="note">Note</option>
         </select>
         <button type="button" disabled={busy} onClick={() => void save()}>
-          {pinned !== null ? "Tag pinned second" : "Tag view end"}
+          {pinned !== null && pinned > start && pinned <= end
+            ? "Tag pinned second"
+            : "Tag view end"}
         </button>
       </div>
       <input

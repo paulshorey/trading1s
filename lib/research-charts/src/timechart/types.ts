@@ -18,6 +18,8 @@ export type Marker = {
   size?: number;
   hollow?: boolean;
   text?: string;
+  /** Earliest UTC second when this marker is causally known; hidden whenever the painted right edge is earlier. */
+  knownAt?: number;
   data?: unknown;
 };
 export type Band = { t0: number; t1: number; color: string; data?: unknown };
@@ -35,6 +37,8 @@ export type Segment = {
   color: string;
   width?: number;
   dash?: number[];
+  /** Earliest UTC second when this segment is causally known; hidden whenever the painted right edge is earlier. */
+  knownAt?: number;
 };
 export type VLine = {
   t: number;

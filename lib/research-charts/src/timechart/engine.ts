@@ -210,7 +210,10 @@ export class TimeChartEngine {
 
   setView(view: View, animate = false) {
     cancelAnimationFrame(this.animation);
-    const target = this.clamp(view);
+    this.animation = 0;
+    clearTimeout(this.settle);
+    this.settle = 0;
+    const target = this.clamp(view, true);
     if (!animate) {
       this.view = target;
       this.invalidate(true);
@@ -227,31 +230,54 @@ export class TimeChartEngine {
       };
       this.invalidate(true);
       if (k < 1) this.animation = requestAnimationFrame(tick);
-      else this.options.onView?.(this.getView(), true);
+      else {
+        this.animation = 0;
+        this.options.onView?.(this.getView(), true);
+      }
     };
     this.animation = requestAnimationFrame(tick);
   }
 
-  private clamp(view: View): View {
+  private rightEdgeT(): number {
+    return this.axis.causalEnd(this.view.u1);
+  }
+
+  private clamp(view: View, preserveRight = false): View {
     const total = Math.max(1, this.axis.total);
     const least = Math.min(total, this.options.minSpan ?? 30);
-    let span = Math.max(least, Math.min(view.u1 - view.u0, total * 1.2));
+    const rawSpan = view.u1 - view.u0;
+    let span = Math.max(least, Math.min(rawSpan, total * 1.2));
     if (!Number.isFinite(span)) span = total;
     const slack = span * 0.5;
-    const u0 = Math.max(-slack, Math.min(view.u0, total + slack - span));
+    const minRight = Math.min(1, total);
+    const targetRight = preserveRight ? Math.max(minRight, view.u1) : view.u1;
+    const desiredU0 =
+      preserveRight &&
+      Number.isFinite(rawSpan) &&
+      (rawSpan < span || view.u1 < minRight)
+        ? targetRight - span
+        : view.u0;
+    const existingLeft =
+      this.drag?.kind === "pan" ? this.drag.view.u0 : this.view.u0;
+    let minU0 = preserveRight ? -slack : Math.min(-slack, existingLeft);
+    if (preserveRight && targetRight < slack) {
+      minU0 = Math.min(minU0, targetRight - span);
+    }
+    const u0 = Math.max(minU0, Math.min(desiredU0, total + slack - span));
     return { u0, u1: u0 + span };
   }
 
-  private userView(view: View) {
+  private userView(view: View, preserveRight = false) {
     cancelAnimationFrame(this.animation);
-    this.view = this.clamp(view);
+    this.animation = 0;
+    this.view = this.clamp(view, preserveRight);
     this.invalidate(true);
     this.options.onView?.(this.getView(), false);
     clearTimeout(this.settle);
-    this.settle = window.setTimeout(
-      () => this.options.onView?.(this.getView(), true),
-      140,
-    );
+    this.settle = window.setTimeout(() => {
+      this.settle = 0;
+      this.options.onView?.(this.getView(), true);
+    }, 140);
   }
 
   resize() {
@@ -264,7 +290,8 @@ export class TimeChartEngine {
       canvas.height = Math.round(this.height * ratio);
     }
     this.invalidate(true);
-    if (this.axis.spans.length) this.options.onView?.(this.getView(), true);
+    if (this.axis.spans.length && !this.animation && !this.settle)
+      this.options.onView?.(this.getView(), true);
   }
 
   private invalidate(base: boolean) {
@@ -367,7 +394,14 @@ export class TimeChartEngine {
       } else if (layer.type === "markers" && layer.scale) {
         const t0 = this.axis.toT(this.view.u0);
         const t1 = this.axis.toT(this.view.u1);
-        for (const m of layer.items) if (m.t >= t0 && m.t <= t1) add(m.y);
+        const edgeT = this.rightEdgeT();
+        for (const m of layer.items)
+          if (
+            m.t >= t0 &&
+            m.t <= t1 &&
+            (m.knownAt === undefined || m.knownAt <= edgeT)
+          )
+            add(m.y);
       }
     }
     if (min > max) return [0, 1];
@@ -720,8 +754,10 @@ export class TimeChartEngine {
           }
         }
         break;
-      case "segments":
+      case "segments": {
+        const edgeT = this.rightEdgeT();
         for (const s of layer.items) {
+          if (s.knownAt !== undefined && s.knownAt > edgeT) continue;
           const x0 = this.xt(s.t0);
           const x1 = this.xt(s.t1);
           if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > rect.width) continue;
@@ -735,13 +771,17 @@ export class TimeChartEngine {
           ctx.setLineDash([]);
         }
         break;
-      case "markers":
+      }
+      case "markers": {
+        const edgeT = this.rightEdgeT();
         for (const m of layer.items) {
+          if (m.knownAt !== undefined && m.knownAt > edgeT) continue;
           const x = this.xt(m.t);
           if (x < -12 || x > rect.width + 12) continue;
           this.marker(ctx, m, x, this.y(laid, m.y));
         }
         break;
+      }
       case "hlines":
         for (const line of layer.items) {
           const y = Math.round(this.y(laid, line.y)) + 0.5;
@@ -1007,8 +1047,10 @@ export class TimeChartEngine {
             (laid.max - laid.min);
       for (const layer of laid.pane.layers) {
         if (layer.type === "markers") {
+          const edgeT = this.rightEdgeT();
           for (const m of layer.items) {
             if (m.data === undefined) continue;
+            if (m.knownAt !== undefined && m.knownAt > edgeT) continue;
             const x = this.xt(m.t);
             if (Math.abs(x - p.x) > HIT + (m.size ?? 5)) continue;
             const y = this.y(laid, m.y);
@@ -1074,15 +1116,23 @@ export class TimeChartEngine {
   }
 
   private zoom(factor: number, x: number, from = this.view) {
-    const anchor = from.u0 + (x / this.plotWidth()) * (from.u1 - from.u0);
+    const plotW = this.plotWidth();
+    const clampedX = Math.max(0, Math.min(plotW, x));
+    const anchor = from.u0 + (clampedX / plotW) * (from.u1 - from.u0);
     // Scale by the span the clamp allows, so the time under the pointer stays put at a limit.
     const span = from.u1 - from.u0;
     const allowed = this.clamp({ u0: 0, u1: span * factor });
     const k = (allowed.u1 - allowed.u0) / span;
-    this.userView({
+    const next = {
       u0: anchor - (anchor - from.u0) * k,
       u1: anchor + (from.u1 - anchor) * k,
-    });
+    };
+    if (
+      Math.abs(next.u0 - this.view.u0) < 1e-9 &&
+      Math.abs(next.u1 - this.view.u1) < 1e-9
+    )
+      return;
+    this.userView(next, factor <= 1 && next.u1 <= from.u1 + 1e-9);
   }
 
   private onDown = (event: PointerEvent) => {
@@ -1191,8 +1241,15 @@ export class TimeChartEngine {
     const p = this.local(event);
     if (drag.kind === "resize") this.options.onWeights?.({ ...this.weights });
     else if (drag.kind === "select" && drag.moved) {
-      const a = this.uAt(Math.min(drag.x, p.x));
-      const b = this.uAt(Math.max(drag.x, p.x));
+      const plotW = this.plotWidth();
+      const x0 = Math.max(0, Math.min(plotW, Math.min(drag.x, p.x)));
+      const x1 = Math.max(0, Math.min(plotW, Math.max(drag.x, p.x)));
+      if (x1 - x0 <= 0) return this.invalidate(false);
+      const a = this.uAt(x0);
+      const b = this.uAt(x1);
+      if (b < Math.min(1, Math.max(1, this.axis.total))) {
+        return this.invalidate(false);
+      }
       this.options.onNavigate?.();
       this.setView({ u0: a, u1: b }, true);
     } else if (!drag.moved && event.type === "pointerup") {

@@ -512,6 +512,8 @@ def main() -> None:
                 candle=args.candle or parsed.get("candle") or "1m",
                 pins=parsed.get("pins"),
                 where=args.where if args.where is not None else parsed.get("where"),
+                pivots=parsed.get("pivots"),
+                run=parsed.get("run"),
                 include_series=args.series,
                 max_rows=args.max_rows,
             )

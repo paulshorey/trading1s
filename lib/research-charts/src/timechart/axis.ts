@@ -66,6 +66,25 @@ export class TradingAxis {
     );
   }
 
+  /**
+   * Last completed scheduled second at or before axis coordinate `u`.
+   * Handles fractional coordinates and compressed session closures consistently
+   * across chart rendering and persisted Explorer/Snapshot/Tag bounds.
+   */
+  causalEnd(u: number): number {
+    if (!this.spans.length) return 0;
+    const clamped = Math.max(0, Math.min(this.total, u));
+    const i = this.indexAt(clamped);
+    const offset = clamped - this.offsets[i];
+    if (offset < 1 && i > 0) {
+      let j = i - 1;
+      while (j > 0 && this.spans[j].end <= this.spans[j].start) j -= 1;
+      return this.spans[j].end;
+    }
+    const span = this.spans[i];
+    return span.start + Math.floor(Math.min(offset, span.end - span.start));
+  }
+
   ticks(
     u0: number,
     u1: number,

@@ -3,7 +3,13 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
-from backtest_runner import second_annotations, second_data, second_find, second_inspect
+from backtest_runner import (
+    second_annotations,
+    second_data,
+    second_find,
+    second_inspect,
+    second_runs,
+)
 from backtest_runner.feature_archive import fingerprint
 from backtest_runner.second_archive import FORMAT
 from backtest_runner.session_pilot import digest
@@ -105,6 +111,8 @@ def test_parse_and_build_explorer_url_roundtrip():
         step=5,
         at=1637589645,
         where="rsi_15 < 40",
+        pivots=15,
+        run="replay-2021-11",
         pins=pins,
         origin="http://localhost:4400",
     )
@@ -117,6 +125,8 @@ def test_parse_and_build_explorer_url_roundtrip():
     assert parsed["step"] == 5
     assert parsed["at"] == 1637589645
     assert parsed["where"] == "rsi_15 < 40"
+    assert parsed["pivots"] == 15
+    assert parsed["run"] == "replay-2021-11"
     assert parsed["pins"] == pins
     assert second_inspect.parse_utc("2021-11-22 14:00:00 UTC") == 1637589600
     assert second_inspect.parse_utc("2021-11-22T14:00:00Z") == 1637589600
@@ -127,11 +137,23 @@ def test_parse_and_build_explorer_url_roundtrip():
     )
     assert "c=" in empty_url
     assert second_inspect.parse_explorer_url(empty_url)["columns"] == []
+    assert second_inspect.parse_explorer_url(empty_url)["pivots"] is None
+    assert second_inspect.parse_explorer_url(empty_url)["run"] is None
     absent_url = second_inspect.build_explorer_url(
         product="GC", start=1637589600, end=1637589660, columns=None
     )
     assert "c=" not in absent_url
     assert second_inspect.parse_explorer_url(absent_url)["columns"] is None
+    with pytest.raises(ValueError, match="Pivot overlay frame"):
+        second_inspect.build_explorer_url(product="GC", start=1637589600, end=1637589660, pivots=99)
+    with pytest.raises(ValueError, match="Pivot overlay frame"):
+        second_inspect.build_explorer_url(
+            product="GC", start=1637589600, end=1637589660, pivots=True
+        )
+    with pytest.raises(ValueError, match="Invalid replay run id"):
+        second_inspect.build_explorer_url(
+            product="GC", start=1637589600, end=1637589660, run="../escape"
+        )
 
 
 def test_inspect_window_and_markdown_snapshot(tmp_path):
@@ -1291,6 +1313,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
     from pathlib import Path
 
     from backtest_runner import bar_cli
+    from strategy_core.native_pivots import RECORD
 
     web = Path(__file__).resolve().parents[2] / "research-web"
     script = web / "tests" / "seconds-ai.mjs"
@@ -1300,7 +1323,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
 
     root, pins_a, day1_start, day2_start = _build_fixture(tmp_path)
     rev_a = pins_a["GC"]
-    # Publish a second revision B with genuinely shifted rsi_15 (+10) in separate partition folders.
+    # Publish a second revision B with genuinely shifted rsi_15 (+10) and pivots.npz sidecars.
     manifest_a = json.loads((root / "GC" / (rev_a + ".json")).read_text())
     manifest_b = json.loads(json.dumps(manifest_a))
     for day in ("2021-11-22", "2021-11-23"):
@@ -1313,11 +1336,176 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
             arrays = {k: saved[k] for k in saved.files}
         arrays["rsi_15"] = arrays["rsi_15"] + 10.0
         np.savez(dst, **arrays)
+        pivots_dst = dst_dir / "pivots.npz"
+        if day == "2021-11-22":
+            p_hi_1 = np.array(
+                [
+                    (
+                        (day1_start + 8) * SECOND,
+                        (day1_start + 4) * SECOND,
+                        (day1_start + 8) * SECOND,
+                        1800.8,
+                        0.2,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            p_lo_1 = np.array(
+                [
+                    (
+                        (day1_start + 4) * SECOND,
+                        (day1_start + 2) * SECOND,
+                        (day1_start + 4) * SECOND,
+                        1799.8,
+                        0.2,
+                        -1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            p_hi = np.array(
+                [
+                    (
+                        (day1_start + 25) * SECOND,
+                        (day1_start + 15) * SECOND,
+                        (day1_start + 25) * SECOND,
+                        1801.0,
+                        0.2,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            p_lo = np.array(
+                [
+                    (
+                        (day1_start + 45) * SECOND,
+                        (day1_start + 35) * SECOND,
+                        (day1_start + 45) * SECOND,
+                        1825.0,
+                        0.2,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            r_hi = np.array(
+                [
+                    (
+                        (day1_start + 38) * SECOND,
+                        (day1_start + 30) * SECOND,
+                        (day1_start + 38) * SECOND,
+                        56.0,
+                        4.0,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+            r_lo = np.array(
+                [
+                    (
+                        (day1_start + 22) * SECOND,
+                        (day1_start + 15) * SECOND,
+                        (day1_start + 22) * SECOND,
+                        38.0,
+                        4.0,
+                        -1,
+                    )
+                ],
+                dtype=RECORD,
+            )
+        else:
+            p_hi_1 = p_lo_1 = p_hi = p_lo = r_hi = r_lo = np.empty(0, dtype=RECORD)
+        np.savez_compressed(
+            pivots_dst,
+            price_high_1=p_hi_1,
+            price_low_1=p_lo_1,
+            price_high_15=p_hi,
+            price_low_15=p_lo,
+            rsi_high_15=r_hi,
+            rsi_low_15=r_lo,
+        )
         manifest_b["days"][day]["id"] = dst_id
         manifest_b["days"][day]["rows_sha"] = digest(dst)
+        manifest_b["days"][day]["pivots_sha"] = digest(pivots_dst)
     rev_b = fingerprint(manifest_b)
     (root / "GC" / (rev_b + ".json")).write_text(json.dumps(manifest_b))
     (root / "GC" / "current").write_text(rev_b)
+
+    runs_root = tmp_path / "second-runs"
+    run_id = "replay-fixture-1"
+    run_dir = runs_root / run_id
+    run_dir.mkdir(parents=True)
+    tick = int(0.1 * PX)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            dict(
+                format="second-rule.v1",
+                mode="replay",
+                spec=dict(
+                    product="GC",
+                    pins={"GC": rev_b},
+                    condition="rsi_low_class_15 = 1",
+                    inputs=["rsi_15"],
+                    start="2021-11-22",
+                    end="2021-11-22",
+                    horizon_seconds=10,
+                    side=1,
+                    round_trip_ticks=0.5,
+                    stop_vol=1.0,
+                    target_vol=2.0,
+                ),
+                trades=2,
+                total_trades=2,
+                gross_ticks=2.0,
+                net_ticks=1.0,
+                win_rate=0.5,
+                exit_reasons=dict(target=1, stop=1, time=0),
+                cost_ticks=0.5,
+            )
+        )
+    )
+    fixture_trades = [
+        dict(
+            symbol="GCZ1",
+            delivery="2021-12",
+            tick=tick,
+            day="2021-11-22",
+            decision_ns=(day1_start + 10) * SECOND,
+            entry_ns=(day1_start + 10) * SECOND,
+            exit_ns=(day1_start + 20) * SECOND,
+            price=int(1800.5 * PX),
+            exit_price=int(1800.9 * PX),
+            stop_price=int(1800.3 * PX),
+            target_price=int(1800.9 * PX),
+            exit_reason="target",
+            ambiguous=False,
+            crossed_unknown=False,
+            gross_ticks=4.0,
+            net_ticks=3.5,
+        ),
+        dict(
+            symbol="GCZ1",
+            delivery="2021-12",
+            tick=tick,
+            day="2021-11-22",
+            decision_ns=(day1_start + 30) * SECOND,
+            entry_ns=(day1_start + 30) * SECOND,
+            exit_ns=(day1_start + 40) * SECOND,
+            price=int(1801.5 * PX),
+            exit_price=int(1801.3 * PX),
+            stop_price=int(1801.3 * PX),
+            target_price=int(1801.9 * PX),
+            exit_reason="stop",
+            ambiguous=False,
+            crossed_unknown=False,
+            gross_ticks=-2.0,
+            net_ticks=-2.5,
+        ),
+    ]
+    (run_dir / "trades.jsonl").write_text("".join(json.dumps(t) + "\n" for t in fixture_trades))
 
     ann_path = tmp_path / "annotations.jsonl"
     # Pre-seed two positives (one saved under revision A with no condition!) and one negative.
@@ -1372,6 +1560,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
     monkeypatch.setattr(second_annotations, "ANNOTATIONS", ann_path)
     monkeypatch.setattr(second_inspect, "STORE", root)
     monkeypatch.setattr(second_inspect, "ANNOTATIONS", ann_path)
+    monkeypatch.setattr(second_runs, "RUNS", runs_root)
 
     api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
     threading.Thread(target=api.serve_forever, daemon=True).start()
@@ -1406,6 +1595,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
                 saved_a["id"],
                 neg["id"],
                 str(day1_start),
+                run_id,
             ],
             cwd=web,
             capture_output=True,
@@ -1739,3 +1929,363 @@ def test_find_point_and_inspect_agree_on_temporal_crossover_at_window_start(tmp_
     assert insp["point"]["where_match"] is True
     assert insp["condition"]["matched_seconds"] >= 1
     assert insp["condition"]["stretches"][0]["start"] == cross_t
+
+
+def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
+    """Snapshot (`inspect`) and Casebook links must preserve `pv`, `run`, and run pins."""
+    from backtest_runner.json_server import Conflict
+
+    root, pins_gc, day1_start, _ = _build_fixture(tmp_path)
+    # Publish a peer ES dataset required by the replay run (even though columns omit peer_ES_*).
+    n = 60
+    ends_ns = np.arange(day1_start + 1, day1_start + n + 1, dtype=np.int64) * SECOND
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, :4] = int(4700.0 * PX)
+    raw[:, 4] = 5
+    es_dir = root / "ES" / "days"
+    es_dir.mkdir(parents=True)
+    es_path = es_dir / "es_day1.npz"
+    np.savez_compressed(
+        es_path,
+        ends=ends_ns,
+        raw=raw,
+        eligible=np.ones(n, dtype=bool),
+        mom_60=np.ones(n, dtype=np.float32),
+    )
+    es_seal = dict(
+        format="seconds.v1",
+        product="ES",
+        edition=second_data.calendar_edition(),
+        calendar_code={},
+        code={},
+        input_version=1,
+        days={
+            "2021-11-22": dict(
+                id="es_day1",
+                status="active",
+                reason=None,
+                symbol="ESZ1",
+                delivery="2021-12",
+                previous=None,
+                pending=None,
+                tick=int(0.25 * PX),
+                segments=[[day1_start * SECOND, (day1_start + n) * SECOND]],
+                rows_sha=digest(es_path),
+            )
+        },
+        features={"mom_60": dict(unit="atr", description="ES 60m mom", readiness="Valid")},
+    )
+    es_pin = fingerprint(es_seal)
+    (root / "ES" / (es_pin + ".json")).write_text(json.dumps(es_seal))
+    (root / "ES" / "current").write_text(es_pin)
+    all_pins = {"GC": pins_gc["GC"], "ES": es_pin}
+
+    runs_root = tmp_path / "runs"
+    run_id = "peer-replay-1"
+    run_dir = runs_root / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(
+        json.dumps(
+            dict(
+                format="second-rule.v1",
+                mode="replay",
+                spec=dict(
+                    product="GC",
+                    pins=all_pins,
+                    condition="rsi_low_class_15 = 1; peer_ES_mom_60 > 0",
+                    inputs=["rsi_15"],
+                    start="2021-11-22",
+                    end="2021-11-22",
+                    horizon_seconds=10,
+                    side=1,
+                    round_trip_ticks=0.5,
+                ),
+                trades=0,
+                gross_ticks=0.0,
+                net_ticks=0.0,
+                win_rate=None,
+                cost_ticks=0.5,
+            )
+        )
+    )
+    (run_dir / "trades.jsonl").write_text("")
+
+    # Snapshot route with pv=15 and run=peer-replay-1 keeps both overlays AND the peer ES pin.
+    inspect_query = {
+        "product": ["GC"],
+        "start": [str(day1_start)],
+        "end": [str(day1_start + n)],
+        "step": ["5"],
+        "candle": ["1m"],
+        "columns": ["rsi_15"],
+        "at": [str(day1_start + 30)],
+        "pv": ["15"],
+        "run": [run_id],
+        "pins": [json.dumps(all_pins)],
+        "origin": ["http://localhost:4400"],
+    }
+    insp = second_data.route("inspect", inspect_query, root=root, runs_root=runs_root)
+    assert insp["meta"]["pivots"] == 15
+    assert insp["meta"]["run"] == run_id
+    assert insp["meta"]["pins"] == all_pins
+    parsed_snap = second_inspect.parse_explorer_url(insp["meta"]["explorer_url"])
+    assert parsed_snap["pivots"] == 15
+    assert parsed_snap["run"] == run_id
+    assert parsed_snap["pins"] == all_pins
+    assert "pv=15" in insp["meta"]["inspect_command"]
+    assert f"run={run_id}" in insp["meta"]["inspect_command"]
+
+    # Casebook POST preserves pv, run, and peer ES pin deterministically from submitted pins.
+    ann_path = tmp_path / "annotations.jsonl"
+    body = dict(
+        id="abcdef012345",
+        product="GC",
+        tag="overlay_check",
+        polarity="positive",
+        note="With pivots and replay",
+        start=day1_start,
+        end=day1_start + n,
+        at=day1_start + 30,
+        candle="1m",
+        step=5,
+        columns=["rsi_15"],
+        pivots=15,
+        run=run_id,
+        pins=all_pins,
+    )
+    saved = second_data.route(
+        "annotations",
+        {},
+        root=root,
+        method="POST",
+        body=body,
+        annotations_path=ann_path,
+        runs_root=runs_root,
+    )
+    assert saved["pivots"] == 15
+    assert saved["run"] == run_id
+    assert saved["pins"] == all_pins
+    parsed_ann = second_inspect.parse_explorer_url(saved["explorer_url"])
+    assert parsed_ann["pivots"] == 15
+    assert parsed_ann["run"] == run_id
+    assert parsed_ann["pins"] == all_pins
+
+    # Corrupt the replay ledger on disk: retrying the identical annotation id must remain
+    # idempotent (returning the original record, no 409 Conflict and no duplicate), Snapshot
+    # must still preserve all submitted pins, and a first save while unavailable must commit
+    # deterministically with the same pins.
+    saved_run_json = (run_dir / "run.json").read_text()
+    (run_dir / "run.json").write_text("{corrupt")
+    (run_dir / "trades.jsonl").write_text("{corrupt\n")
+
+    retry_during_outage = second_data.route(
+        "annotations",
+        {},
+        root=root,
+        method="POST",
+        body=body,
+        annotations_path=ann_path,
+        runs_root=runs_root,
+    )
+    assert retry_during_outage == saved
+    assert len(second_inspect.list_annotations(ann_path)) == 1
+
+    insp_during_outage = second_data.route("inspect", inspect_query, root=root, runs_root=runs_root)
+    assert insp_during_outage["meta"]["pins"] == all_pins
+    assert insp_during_outage["meta"]["explorer_url"] == insp["meta"]["explorer_url"]
+
+    outage_body = {**body, "id": "abcdef012349", "note": "First save while ledger corrupt"}
+    saved_during_outage = second_data.route(
+        "annotations",
+        {},
+        root=root,
+        method="POST",
+        body=outage_body,
+        annotations_path=ann_path,
+        runs_root=runs_root,
+    )
+    assert saved_during_outage["pins"] == all_pins
+    assert saved_during_outage["pivots"] == 15
+    assert saved_during_outage["run"] == run_id
+
+    # Restore the replay ledger and retry both ids: both remain idempotent with 2 records total.
+    (run_dir / "run.json").write_text(saved_run_json)
+    (run_dir / "trades.jsonl").write_text("")
+    assert (
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body=body,
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+        == saved
+    )
+    assert (
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body=outage_body,
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+        == saved_during_outage
+    )
+    assert len(second_inspect.list_annotations(ann_path)) == 2
+
+    # Actual changes to pivots, run, or submitted pins on an existing id still raise Conflict.
+    for mutated in (
+        {**body, "pivots": 60},
+        {**body, "run": "other-replay-2"},
+        {**body, "pins": {"GC": pins_gc["GC"]}},
+        {**body, "pins": {"GC": pins_gc["GC"], "ES": "f" * 64}},
+    ):
+        with pytest.raises(Conflict):
+            second_data.route(
+                "annotations",
+                {},
+                root=root,
+                method="POST",
+                body=mutated,
+                annotations_path=ann_path,
+                runs_root=runs_root,
+            )
+    with pytest.raises(ValueError, match="Pivot overlay frame"):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "id": "abcdef012346", "pivots": 5},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+    with pytest.raises(ValueError, match="Invalid replay run id"):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "id": "abcdef012347", "run": "../bad"},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+    with pytest.raises(ValueError, match="Invalid dataset pins"):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "id": "abcdef012348", "pins": {"GC": pins_gc["GC"], "ES": "not-a-sha"}},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+
+
+def test_inspect_rejects_focus_after_window_end(tmp_path, monkeypatch, capsys):
+    """Direct inspect_window, /api/seconds/inspect, and CLI must reject `at > end`."""
+    import sys
+
+    from backtest_runner import bar_cli
+
+    root, pins, day1_start, _ = _build_fixture(tmp_path)
+    # Direct Python call: at > end rejected, at == end allowed.
+    with pytest.raises(ValueError, match="cannot be after window"):
+        second_inspect.inspect_window(
+            root,
+            "GC",
+            day1_start,
+            day1_start + 44,
+            ["rsi_15"],
+            at=day1_start + 45,
+            pins=pins,
+            include_events=False,
+        )
+    at_end = second_inspect.inspect_window(
+        root,
+        "GC",
+        day1_start,
+        day1_start + 44,
+        ["rsi_15"],
+        at=day1_start + 44,
+        pins=pins,
+        include_events=False,
+    )
+    assert at_end["point"]["t"] == day1_start + 44
+    assert second_inspect.parse_explorer_url(at_end["meta"]["explorer_url"])["at"] == (
+        day1_start + 44
+    )
+
+    # HTTP route /api/seconds/inspect rejects at > end.
+    with pytest.raises(ValueError, match="cannot be after window"):
+        second_data.route(
+            "inspect",
+            {
+                "product": ["GC"],
+                "start": [str(day1_start)],
+                "end": [str(day1_start + 44)],
+                "columns": ["rsi_15"],
+                "at": [str(day1_start + 45)],
+                "pins": [json.dumps(pins)],
+            },
+            root=root,
+        )
+
+    # CLI `second-inspect --url ... --end <earlier>` rejects URL-derived `at > end`.
+    url_with_at_45 = second_inspect.build_explorer_url(
+        product="GC",
+        start=day1_start,
+        end=day1_start + 50,
+        columns=["rsi_15"],
+        at=day1_start + 45,
+        pivots=15,
+        pins=pins,
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-inspect",
+            "--store",
+            str(root),
+            "--url",
+            url_with_at_45,
+            "--end",
+            str(day1_start + 44),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        bar_cli.main()
+    assert exc.value.code == 1
+    assert "cannot be after window" in capsys.readouterr().err
+
+    # CLI with --end equal to URL-derived `at` succeeds and preserves overlays & cutoff.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-inspect",
+            "--store",
+            str(root),
+            "--url",
+            url_with_at_45,
+            "--end",
+            str(day1_start + 45),
+            "--format",
+            "json",
+        ],
+    )
+    bar_cli.main()
+    cli_report = json.loads(capsys.readouterr().out)
+    assert cli_report["meta"]["end"] == day1_start + 45
+    assert cli_report["point"]["t"] == day1_start + 45
+    parsed_cli = second_inspect.parse_explorer_url(cli_report["meta"]["explorer_url"])
+    assert parsed_cli["end"] == day1_start + 45
+    assert parsed_cli["at"] == day1_start + 45
+    assert parsed_cli["pivots"] == 15

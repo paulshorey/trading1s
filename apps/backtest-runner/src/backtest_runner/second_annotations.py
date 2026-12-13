@@ -21,9 +21,12 @@ from .second_data import LEVELS, Dataset
 from .second_urls import (
     _fmt_num,
     _pick_pins,
+    _select_pins,
     _subset_pins,
     build_explorer_url,
     fmt_utc,
+    parse_pivot_frame,
+    parse_run_id,
     parse_utc,
 )
 
@@ -121,6 +124,8 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
     where_raw = str(payload.get("where") or "").strip() or None
     clauses = conditions.parse(where_raw) if where_raw else None
     where = conditions.text(clauses) if clauses else None
+    pivots_val = parse_pivot_frame(payload.get("pivots"))
+    run_val = parse_run_id(payload.get("run"))
     where_cols = conditions.names(clauses) if clauses else []
     all_cols = list(dict.fromkeys([*columns, *where_cols]))
     pins_in = payload.get("pins")
@@ -149,7 +154,7 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
                 if peer not in resolved_pins:
                     raise ValueError(f"Missing dataset pin for peer product {peer!r}")
                 Dataset(root, peer, resolved_pins)
-    minimal_pins = _subset_pins(resolved_pins, product, all_cols)
+    minimal_pins = _select_pins(resolved_pins, product, all_cols, preserve_all=run_val is not None)
     point = _read_single_point(dataset, resolved_t, columns, candle, clauses, snap="none")
     if point is None:
         raise ValueError(
@@ -189,9 +194,15 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
             step=step_val,
             at=point["t"],
             where=where,
+            pivots=pivots_val,
+            run=run_val,
             pins=minimal_pins,
         ),
     )
+    if pivots_val is not None:
+        record["pivots"] = pivots_val
+    if run_val is not None:
+        record["run"] = run_val
     path.parent.mkdir(parents=True, exist_ok=True)
     lock_path = path.with_suffix(".lock")
     with lock_path.open("a") as lock:

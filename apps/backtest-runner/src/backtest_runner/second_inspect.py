@@ -37,10 +37,13 @@ from .second_urls import (
     _fmt_num,
     _pick_pins,
     _price_digits,
+    _select_pins,
     _subset_pins,
     build_explorer_url,
     fmt_utc,
     parse_explorer_url,
+    parse_pivot_frame,
+    parse_run_id,
     parse_utc,
 )
 
@@ -494,6 +497,8 @@ def inspect_window(
     candle: str = "1m",
     pins: dict[str, str] | None = None,
     where: str | None = None,
+    pivots: int | None = None,
+    run: str | None = None,
     include_events: bool = True,
     include_series: bool = False,
     max_rows: int = 120,
@@ -502,8 +507,12 @@ def inspect_window(
     """Return a structured, agent-readable snapshot of a UTC window and focus decision second."""
     if end <= start:
         raise ValueError("End timestamp must be after start timestamp")
+    if at is not None and int(at) > int(end):
+        raise ValueError("Focus timestamp `at` cannot be after window `end`")
     if candle not in ("display", "1m", "1h"):
         raise ValueError("Choose display, 1m, or 1h candles")
+    pivots_val = parse_pivot_frame(pivots)
+    run_val = parse_run_id(run)
     resolved_pins = _pick_pins(root, product, pins)
     dataset = Dataset(root, product, resolved_pins)
     cols = list(dict.fromkeys(c for c in columns if c))
@@ -746,7 +755,7 @@ def inspect_window(
                 )
         series_rows = rows_out[-max_rows:]
 
-    minimal_pins = _subset_pins(resolved_pins, product, required)
+    minimal_pins = _select_pins(resolved_pins, product, required, preserve_all=run_val is not None)
     explorer_url = build_explorer_url(
         product=product,
         start=start,
@@ -756,6 +765,8 @@ def inspect_window(
         step=step,
         at=point["t"] if point else at,
         where=conditions.text(clauses) if clauses else None,
+        pivots=pivots_val,
+        run=run_val,
         pins=minimal_pins,
         origin=origin,
     )
@@ -769,6 +780,8 @@ def inspect_window(
             span_seconds=int(end - start),
             candle=candle,
             step=step,
+            pivots=pivots_val,
+            run=run_val,
             summary_resolution_seconds=summary_resolution,
             features_sampled=features_sampled,
             features_note=features_note,
