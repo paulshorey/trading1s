@@ -42,6 +42,47 @@ def _verified(path, identity, expected):
 
 
 def columns(root, product, meta, names):
+    rows_format = meta.get("rows_format", "npz")
+    if rows_format == "parquet":
+        import pyarrow.parquet as pq
+
+        path = root / product / meta["id"] / "rows.parquet"
+        stat = path.stat()
+        _verified(
+            path, (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size), meta["rows_sha"]
+        )
+        requested = list(dict.fromkeys(names))
+        if not requested:
+            return {}
+        matrix_keys = ("raw", "candle_1m", "candle_1h")
+        exact_int_keys = ("instrument_id",)
+        pq_cols = []
+        for k in requested:
+            if k in matrix_keys:
+                pq_cols.extend(f"{k}_{j}" for j in range(6))
+            else:
+                pq_cols.append(k)
+        table = pq.read_table(path, columns=pq_cols)
+        out = {}
+        for k in requested:
+            if k in matrix_keys:
+                out[k] = np.column_stack(
+                    [
+                        table.column(f"{k}_{j}")
+                        .to_numpy(zero_copy_only=False)
+                        .astype(np.int64, copy=False)
+                        for j in range(6)
+                    ]
+                )
+            elif k in exact_int_keys:
+                out[k] = table.column(k).to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+            else:
+                out[k] = (
+                    table.column(k).to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+                )
+        return out
+    if rows_format != "npz":
+        raise ValueError(f"Unsupported decision rows format: {rows_format!r}")
     path = root / product / meta["id"] / "rows.npz"
     stat = path.stat()
     _verified(
@@ -190,16 +231,26 @@ class Dataset:
         previous = self.spec["days"][dates[index - 1]] if index else None
         counts = {"daily_bars": 0, "volumes": 0}
         if previous and previous["tick"] == meta["tick"] and delivery in previous["warmed"]:
-            path = self.root / self.product / previous["id"] / "state.npz"
-            stat = path.stat()
-            _verified(
-                path,
-                (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size),
-                previous["state_sha"],
-            )
-            with np.load(path, allow_pickle=False) as checkpoint:
+            warmup_map = previous.get("warmup_counts")
+            if isinstance(warmup_map, dict) and delivery in warmup_map:
+                entry = warmup_map[delivery]
                 for name in {SESSION_HISTORY[k][0] for k in keys}:
-                    counts[name] = len(checkpoint[f"{delivery}/{name}"])
+                    counts[name] = int(entry[name])
+            else:
+                if not previous.get("state_sha"):
+                    raise ValueError(
+                        f"Missing warmup counts and state checkpoint for {previous['id']}"
+                    )
+                path = self.root / self.product / previous["id"] / "state.npz"
+                stat = path.stat()
+                _verified(
+                    path,
+                    (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size),
+                    previous["state_sha"],
+                )
+                with np.load(path, allow_pickle=False) as checkpoint:
+                    for name in {SESSION_HISTORY[k][0] for k in keys}:
+                        counts[name] = len(checkpoint[f"{delivery}/{name}"])
         # Calendar dates are conditional history bounds. Never inspect future coverage or selection.
         sessions = (
             nearby_sessions(self.product, day) if self.spec["edition"] == calendar_edition() else ()

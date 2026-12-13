@@ -46,6 +46,10 @@ from .session_pilot import digest
 
 STORE = ROOT / "data/research/seconds"
 FORMAT = "decision-seconds.v1"
+STORAGE_FORMATS = ("npz", "parquet")
+CHECKPOINT_MODES = ("all", "periodic")
+MATRIX_COLUMNS = ("raw", "candle_1m", "candle_1h")
+EXACT_INT64_COLUMNS = ("instrument_id",)
 
 
 @cache
@@ -114,20 +118,161 @@ def _json(path, data):
     path.write_text(json.dumps(data, sort_keys=True, indent=2, allow_nan=False) + "\n")
 
 
-def build(sources, destination=STORE, through=None):
+def _rows_filename(storage):
+    if storage == "npz":
+        return "rows.npz"
+    if storage == "parquet":
+        return "rows.parquet"
+    raise ValueError(f"Unknown storage format: {storage!r}")
+
+
+def _write_rows_parquet(path, chosen):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    arrays = {}
+    for key in sorted(chosen):
+        arr = np.asarray(chosen[key])
+        if key in MATRIX_COLUMNS:
+            if arr.ndim != 2 or arr.shape[1] != 6:
+                raise ValueError(f"Expected (n, 6) array for {key}, got shape {arr.shape}")
+            mat = np.asarray(arr, dtype=np.int64)
+            for j in range(6):
+                arrays[f"{key}_{j}"] = pa.array(np.ascontiguousarray(mat[:, j]), type=pa.int64())
+        elif key in EXACT_INT64_COLUMNS or np.issubdtype(arr.dtype, np.integer):
+            arrays[key] = pa.array(np.ascontiguousarray(arr, dtype=np.int64), type=pa.int64())
+        else:
+            arrays[key] = pa.array(np.ascontiguousarray(arr, dtype=np.float32), type=pa.float32())
+    pq.write_table(pa.table(arrays), path, compression="zstd")
+
+
+def _should_write_state(day, following, final_day, checkpoint_mode):
+    if checkpoint_mode == "all":
+        return True
+    return day == final_day or following is None or following[:7] != day[:7]
+
+
+def _warmup_counts(active):
+    return {
+        delivery: {
+            "daily_bars": len(stream.daily_bars),
+            "volumes": len(stream.volumes),
+        }
+        for delivery, stream in sorted(active.items())
+    }
+
+
+def _verify_cached_partition(folder, storage, checkpoint_mode, must_have_state):
+    day_json = folder / "day.json"
+    if not day_json.is_file():
+        raise ValueError("Corrupt decision partition")
+    try:
+        meta = json.loads(day_json.read_text())
+    except (OSError, ValueError):
+        raise ValueError("Corrupt decision partition") from None
+    if not isinstance(meta, dict) or meta.get("rows_format", "npz") != storage:
+        raise ValueError("Corrupt decision partition")
+    rows_path = folder / _rows_filename(storage)
+    pivots_path = folder / "pivots.npz"
+    if (
+        not rows_path.is_file()
+        or not pivots_path.is_file()
+        or not isinstance(meta.get("rows_sha"), str)
+        or not isinstance(meta.get("pivots_sha"), str)
+        or not isinstance(meta.get("warmup_counts"), dict)
+        or digest(rows_path) != meta["rows_sha"]
+        or digest(pivots_path) != meta["pivots_sha"]
+        or "state_sha" not in meta
+    ):
+        raise ValueError("Corrupt decision partition")
+    state_sha = meta["state_sha"]
+    state_path = folder / "state.npz"
+    if checkpoint_mode == "all" or must_have_state:
+        if (
+            not isinstance(state_sha, str)
+            or not state_path.is_file()
+            or digest(state_path) != state_sha
+        ):
+            raise ValueError("Corrupt decision partition")
+    elif state_sha is None:
+        if state_path.exists():
+            raise ValueError("Corrupt decision partition")
+    else:
+        if (
+            not isinstance(state_sha, str)
+            or not state_path.is_file()
+            or digest(state_path) != state_sha
+        ):
+            raise ValueError("Corrupt decision partition")
+    return meta
+
+
+def _restore_streams(root, days, history):
+    streams = {}
+    replay_start = 0
+    for idx in range(len(history) - 1, -1, -1):
+        entry = history[idx]
+        last = days[entry["day"]]
+        if last.get("state_sha"):
+            state_path = root / last["id"] / "state.npz"
+            if not state_path.is_file() or digest(state_path) != last["state_sha"]:
+                raise ValueError("Corrupt decision partition")
+            with np.load(state_path, allow_pickle=False) as saved:
+                for delivery in last["warmed"]:
+                    stream = core.Delivery(last["tick"])
+                    import_state(stream, saved, delivery + "/")
+                    streams[delivery] = stream
+            replay_start = idx + 1
+            break
+    for entry in history[replay_start:]:
+        ends = session_clock(entry["info"])
+        active = {}
+        for part in entry["day_parts"]:
+            name = part["symbol"]
+            delivery = part["delivery_month"]
+            if not entry["ref"] and delivery not in entry["front"]["delivery_evidence"]:
+                continue
+            if name not in entry["cutoffs"] or entry["day"] >= entry["cutoffs"][name]:
+                continue
+            raw, _ = native_seconds(
+                entry["source"],
+                part,
+                name,
+                ends,
+                entry["info"]["utc_conditions"],
+                entry["mappings"],
+            )
+            stream = streams.get(delivery)
+            if stream is None or stream.tick != entry["tick"]:
+                stream = core.Delivery(entry["tick"])
+            stream.advance(raw, ends, entry["first"])
+            stream.close_session(raw[:, 4].sum(), not raw[:, 5].any())
+            active[delivery] = stream
+        streams = active
+    return streams
+
+
+def build(sources, destination=STORE, through=None, *, storage="npz", checkpoint_mode="all"):
     if not sources:
         raise ValueError("No development sources")
+    if storage not in STORAGE_FORMATS:
+        raise ValueError(f"Unknown storage format: {storage!r}")
+    if checkpoint_mode not in CHECKPOINT_MODES:
+        raise ValueError(f"Unknown checkpoint mode: {checkpoint_mode!r}")
     first = verified_source(sources[0])
     root = destination / first[1]["product"]
     root.mkdir(parents=True, exist_ok=True)
     with (root / ".writer").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return _build(sources, root, through, first)
+        return _build(
+            sources, root, through, first, storage=storage, checkpoint_mode=checkpoint_mode
+        )
 
 
-def _build(sources, root, through, first_source):
+def _build(sources, root, through, first_source, *, storage="npz", checkpoint_mode="all"):
     streams = {}
     days = {}
+    history = []
     previous = prior_info = prior_parts = prior_mappings = None
     incumbent = pending = incumbent_month = product = None
     contracts = rc.contracts()
@@ -157,6 +302,8 @@ def _build(sources, root, through, first_source):
     }
     previous_end = None
     by_source = []
+    loaded = []
+    final_day = None
     for source_index, source in enumerate(sources):
         m, front, parts, mappings = verified_source(source) if source_index else first_source
         if product and product != front["product"]:
@@ -173,7 +320,19 @@ def _build(sources, root, through, first_source):
         checked_segments(product, m["sessions"])
         source_id = digest(source / "manifest.json")
         by_source.append(source_id)
-        all_days = sorted({str(s.trade_date) for s in rc.segments(product, rc.FIRST, rc.LAST)})
+        for original in front["sessions"]:
+            day = original["trade_date"]
+            if day > stop:
+                break
+            final_day = day
+        loaded.append((source, m, front, parts, mappings, source_days, stop, ref, source_id))
+    all_days = (
+        sorted({str(s.trade_date) for s in rc.segments(product, rc.FIRST, rc.LAST)})
+        if loaded
+        else []
+    )
+    rows_name = _rows_filename(storage)
+    for source, m, front, parts, mappings, source_days, stop, ref, source_id in loaded:
         cutoffs = {
             c["symbol"]: str(lead_cutoff(product, c))
             for c in contracts
@@ -229,34 +388,20 @@ def _build(sources, root, through, first_source):
                     status,
                     symbol,
                     pending,
+                    storage,
+                    checkpoint_mode,
                 ]
             )
             folder = root / key
+            is_boundary = following is None or following[:7] != day[:7]
+            write_state = _should_write_state(day, following, final_day, checkpoint_mode)
             if folder.exists():
-                meta = json.loads((folder / "day.json").read_text())
-                if (
-                    not (folder / "rows.npz").is_file()
-                    or not (folder / "state.npz").is_file()
-                    or not (folder / "pivots.npz").is_file()
-                    or not isinstance(meta.get("rows_sha"), str)
-                    or not isinstance(meta.get("state_sha"), str)
-                    or not isinstance(meta.get("pivots_sha"), str)
-                    or digest(folder / "rows.npz") != meta["rows_sha"]
-                    or digest(folder / "state.npz") != meta["state_sha"]
-                    or digest(folder / "pivots.npz") != meta["pivots_sha"]
-                ):
-                    raise ValueError("Corrupt decision partition")
-                # Restore only the final cached day before processing new data.
+                meta = _verify_cached_partition(folder, storage, checkpoint_mode, is_boundary)
+                # Restore only when needed before processing uncached data.
                 streams = None
             else:
                 if streams is None:
-                    streams = {}
-                    last = days[previous]
-                    with np.load(root / last["id"] / "state.npz", allow_pickle=False) as saved:
-                        for delivery in last["warmed"]:
-                            stream = core.Delivery(last["tick"])
-                            import_state(stream, saved, delivery + "/")
-                            streams[delivery] = stream
+                    streams = _restore_streams(root, days, history)
                 with tempfile.TemporaryDirectory(dir=root) as tmp:
                     stage = Path(tmp) / "build"
                     stage.mkdir()
@@ -288,7 +433,8 @@ def _build(sources, root, through, first_source):
                         values, windows = stream.advance(raw, ends, first)
                         stream.close_session(raw[:, 4].sum(), not raw[:, 5].any())
                         active[delivery] = stream
-                        checkpoints.update(export_state(stream, delivery + "/"))
+                        if write_state:
+                            checkpoints.update(export_state(stream, delivery + "/"))
                         if name == symbol:
                             chosen = dict(
                                 raw=raw,
@@ -307,8 +453,15 @@ def _build(sources, root, through, first_source):
                             for side in ("high", "low")
                             for m in core.FRAMES
                         }
-                    np.savez_compressed(stage / "rows.npz", **chosen)
-                    np.savez_compressed(stage / "state.npz", **checkpoints)
+                    if storage == "parquet":
+                        _write_rows_parquet(stage / rows_name, chosen)
+                    else:
+                        np.savez_compressed(stage / rows_name, **chosen)
+                    if write_state:
+                        np.savez_compressed(stage / "state.npz", **checkpoints)
+                        state_sha = digest(stage / "state.npz")
+                    else:
+                        state_sha = None
                     np.savez_compressed(stage / "pivots.npz", **chosen_pivots)
                     streams = active
                     meta = dict(
@@ -325,13 +478,29 @@ def _build(sources, root, through, first_source):
                         first_other_opens=opens,
                         tick=tick,
                         warmed=sorted(active),
-                        rows_sha=digest(stage / "rows.npz"),
-                        state_sha=digest(stage / "state.npz"),
+                        warmup_counts=_warmup_counts(active),
+                        rows_format=storage,
+                        rows_sha=digest(stage / rows_name),
+                        state_sha=state_sha,
                         pivots_sha=digest(stage / "pivots.npz"),
                     )
                     _json(stage / "day.json", meta)
                     stage.rename(folder)
             days[day] = meta
+            history.append(
+                dict(
+                    source=source,
+                    day=day,
+                    first=first,
+                    info=info,
+                    day_parts=day_parts,
+                    mappings=mappings,
+                    ref=ref,
+                    front=front,
+                    cutoffs=cutoffs,
+                    tick=tick,
+                )
+            )
             previous, prior_info, prior_parts, prior_mappings = day, info, day_parts, mappings
             previous_end = first + len(ends)
     if not days:

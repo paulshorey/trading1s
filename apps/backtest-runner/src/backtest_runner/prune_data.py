@@ -480,8 +480,18 @@ def _seconds_product_verified_in_active(
             if not isinstance(meta, dict):
                 return False
             part_id = meta.get("id")
+            rows_format = meta.get("rows_format", "npz")
+            if rows_format == "npz":
+                rows_name = "rows.npz"
+            elif rows_format == "parquet":
+                rows_name = "rows.parquet"
+            else:
+                return False
             needs_rows = bool(meta.get("rows_sha")) or bool(meta.get("symbol"))
-            needs_state = bool(meta.get("state_sha"))
+            state_sha = meta.get("state_sha")
+            if state_sha is not None and (not isinstance(state_sha, str) or not state_sha):
+                return False
+            needs_state = state_sha is not None
             needs_pivots = "pivots_sha" in meta
             if needs_rows or needs_state or needs_pivots:
                 if not isinstance(part_id, str) or not part_id:
@@ -493,22 +503,19 @@ def _seconds_product_verified_in_active(
                     return False
             if needs_rows:
                 rows_sha = meta.get("rows_sha")
-                if not isinstance(rows_sha, str):
+                if not isinstance(rows_sha, str) or not rows_sha:
                     return False
                 if (
                     _safe_digest(
-                        active_prod / part_id / "rows.npz",
+                        active_prod / part_id / rows_name,
                         active_prod_resolved,
                         dup_root_resolved,
                     )
                     != rows_sha
                 ):
                     return False
-                verified_part_files[part_id].add("rows.npz")
+                verified_part_files[part_id].add(rows_name)
             if needs_state:
-                state_sha = meta.get("state_sha")
-                if not isinstance(state_sha, str):
-                    return False
                 if (
                     _safe_digest(
                         active_prod / part_id / "state.npz",

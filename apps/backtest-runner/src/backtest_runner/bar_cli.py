@@ -72,6 +72,18 @@ def main() -> None:
     seconds.add_argument("sources", nargs="+", type=Path)
     seconds.add_argument("--output", type=Path, default=ROOT / "data/research/seconds")
     seconds.add_argument("--through", type=date.fromisoformat)
+    seconds.add_argument(
+        "--storage",
+        choices=("npz", "parquet"),
+        default="npz",
+        help="Partition row storage format (default: npz)",
+    )
+    seconds.add_argument(
+        "--checkpoint-mode",
+        choices=("all", "periodic"),
+        default="all",
+        help="State checkpoint frequency: all days or month/year/final boundaries (default: all)",
+    )
     for name, help_text in (
         ("second-study", "Export pinned canonical examples and outcomes"),
         ("second-fit", "Fit and evaluate a model on pinned canonical examples"),
@@ -409,7 +421,15 @@ def main() -> None:
         if args.command == "seconds":
             from .second_archive import build
 
-            print(build(args.sources, args.output, str(args.through) if args.through else None))
+            print(
+                build(
+                    args.sources,
+                    args.output,
+                    str(args.through) if args.through else None,
+                    storage=args.storage,
+                    checkpoint_mode=args.checkpoint_mode,
+                )
+            )
             return
         if args.command == "second-fit":
             from .second_fit import run
