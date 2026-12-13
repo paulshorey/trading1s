@@ -418,8 +418,12 @@ export function CasebookDrawer({
     const saveStart = live ? live.start : start;
     const saveEnd = live ? live.end : end;
     const savePinned = live ? live.pinned : pinned;
-    const saveLastVisibleT = live ? live.lastVisibleT : lastVisibleT;
-    const targetAt = savePinned ?? saveLastVisibleT;
+    const inWindowPin =
+      savePinned !== null && savePinned > saveStart && savePinned <= saveEnd
+        ? savePinned
+        : null;
+    const fallbackEnd = saveEnd > saveStart ? saveEnd : null;
+    const targetAt = inWindowPin ?? fallbackEnd;
     if (targetAt === null) {
       setStatus("Pin a decision second or zoom to an active session first.");
       return;
@@ -600,7 +604,9 @@ export function CasebookDrawer({
           <option value="note">Note</option>
         </select>
         <button type="button" disabled={busy} onClick={() => void save()}>
-          {pinned !== null ? "Tag pinned second" : "Tag view end"}
+          {pinned !== null && pinned > start && pinned <= end
+            ? "Tag pinned second"
+            : "Tag view end"}
         </button>
       </div>
       <input

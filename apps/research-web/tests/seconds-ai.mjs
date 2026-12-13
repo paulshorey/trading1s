@@ -248,6 +248,11 @@ try {
       failures.push(`fracPage error: ${error.message}`),
     );
     fracPage.on("console", (message) => {
+      if (
+        expectCompareError &&
+        /status of (400|404|500)|net::ERR_FAILED/.test(message.text())
+      )
+        return;
       if (message.type() === "error")
         failures.push(`fracPage console: ${message.text()}`);
     });
@@ -1589,6 +1594,263 @@ try {
             expectedAt,
           day1Start + 45,
         );
+
+        // Forward-pan annotation focus & Session jump regressions:
+        // (a) Pin +10 in [0, 30], pan forward past +10 (to ~[+20, +50]) and settle: Tags must
+        //     offer `Tag view end` (not fail 400 on off-screen left pin +10) and save at === end.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 30),
+            at: String(day1Start + 10),
+            c: "rsi_15",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage
+          .locator(".decision-readout")
+          .getByRole("button", { name: /Pinned/ })
+          .waitFor();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.8, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.15, fMidY, {
+          steps: 4,
+        });
+        await fracPage.mouse.up();
+        await fracPage.waitForTimeout(260);
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("fwd_pin_left");
+        await fracPage
+          .getByLabel("Pattern note")
+          .fill("Forward pan past left pin");
+        const saveFwdLeftResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const fwdLeftAnn = await saveFwdLeftResp.then((r) => r.json());
+        if (
+          fwdLeftAnn.at !== fwdLeftAnn.end ||
+          !(fwdLeftAnn.start > day1Start + 10)
+        ) {
+          failures.push(
+            `forward pan past left pin saved wrong focus (${JSON.stringify(fwdLeftAnn)})`,
+          );
+        }
+        const delFwdLeftResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Forward pan past left pin" })
+          .locator(".ai-ann-del")
+          .click();
+        await delFwdLeftResp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // (b) Forward pan BEFORE settlement (overlapping window [0,30] -> ~[+15,+45]) +
+        //     immediately click `Tag view end`: must record live end (~+45), NOT stale +30,
+        //     AND lost-response retry after settlement must reuse the exact same ID!
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 30),
+            c: "rsi_15",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("fwd_overlap");
+        await fracPage
+          .getByLabel("Pattern note")
+          .fill("Pre-settle overlap save");
+        const overlapIds = [];
+        let dropFirstOverlap = true;
+        const interceptOverlapSave = async (route) => {
+          if (route.request().method() === "POST") {
+            const payload = route.request().postDataJSON();
+            overlapIds.push(payload.id);
+            if (dropFirstOverlap) {
+              dropFirstOverlap = false;
+              const resp = await route.fetch();
+              await resp.text();
+              await route.abort("failed");
+              return;
+            }
+          }
+          await route.continue();
+        };
+        const fracConsoleOrig = expectCompareError;
+        expectCompareError = true;
+        await fracPage.route(
+          "**/api/seconds/annotations*",
+          interceptOverlapSave,
+        );
+        const overlapBox = await fracPage.locator(".plot").boundingBox();
+        const oPlotW = overlapBox.width - 64;
+        const oMidY = overlapBox.y + overlapBox.height * 0.3;
+        await fracPage.mouse.move(overlapBox.x + oPlotW * 0.7, oMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(overlapBox.x + oPlotW * 0.2, oMidY, {
+          steps: 2,
+        });
+        await fracPage.mouse.up();
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        await fracPage.waitForTimeout(260);
+        await fracPage
+          .getByLabel("Pattern note")
+          .fill("Pre-settle overlap save");
+        const retryOverlapResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const overlapAnn = await retryOverlapResp.then((r) => r.json());
+        await fracPage.unroute(
+          "**/api/seconds/annotations*",
+          interceptOverlapSave,
+        );
+        expectCompareError = fracConsoleOrig;
+        if (
+          overlapAnn.at !== overlapAnn.end ||
+          overlapAnn.end <= day1Start + 35 ||
+          overlapIds.length !== 2 ||
+          overlapIds[0] !== overlapIds[1]
+        ) {
+          failures.push(
+            `pre-settlement overlapping forward pan save/retry failed (${JSON.stringify({ overlapAnn, overlapIds })})`,
+          );
+        }
+        const delOverlapResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Pre-settle overlap save" })
+          .locator(".ai-ann-del")
+          .click();
+        await delOverlapResp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // (c) Forward pan BEFORE settlement into a DISJOINT window ([0, 15] -> ~[+25, +40]) +
+        //     immediately click `Tag view end`: must succeed with live end (not 400 on stale +15).
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 15),
+            c: "rsi_15",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("fwd_disjoint");
+        await fracPage
+          .getByLabel("Pattern note")
+          .fill("Pre-settle disjoint save");
+        const disBox = await fracPage.locator(".plot").boundingBox();
+        const dPlotW = disBox.width - 64;
+        const dMidY = disBox.y + disBox.height * 0.3;
+        await fracPage.mouse.move(disBox.x + dPlotW * 0.9, dMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(disBox.x + dPlotW * 0.05, dMidY, {
+          steps: 2,
+        });
+        await fracPage.mouse.up();
+        await fracPage.mouse.move(disBox.x + dPlotW * 0.9, dMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(disBox.x + dPlotW * 0.05, dMidY, {
+          steps: 2,
+        });
+        await fracPage.mouse.up();
+        const saveDisjointResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const disjointAnn = await saveDisjointResp.then((r) => r.json());
+        if (
+          disjointAnn.start <= day1Start + 15 ||
+          disjointAnn.at !== disjointAnn.end
+        ) {
+          failures.push(
+            `pre-settlement disjoint forward pan save failed (${JSON.stringify(disjointAnn)})`,
+          );
+        }
+        const delDisjointResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Pre-settle disjoint save" })
+          .locator(".ai-ann-del")
+          .click();
+        await delDisjointResp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // (d) Session jump from Day 2 (with Day 2 pin at +45) back to Day 1 + immediate Copy
+        //     for AI during the 220ms animation: must use Day 1 bounds and drop the Day 2 pin!
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day2Start),
+            b: String(day2Start + 50),
+            at: String(day2Start + 45),
+            c: "rsi_15",
+            pv: "15",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage
+          .locator(".decision-readout")
+          .getByRole("button", { name: /Pinned/ })
+          .waitFor();
+        const sessionJumpInspectReq = fracPage.waitForRequest((req) =>
+          req.url().includes("/api/seconds/inspect"),
+        );
+        await fracPage.getByLabel("Jump to session").selectOption("2021-11-22");
+        await fracPage
+          .getByRole("button", { name: "Copy for AI", exact: true })
+          .click();
+        const sessInspectUrl = new URL((await sessionJumpInspectReq).url());
+        const sessEnd = Number(sessInspectUrl.searchParams.get("end"));
+        const sessAt = sessInspectUrl.searchParams.get("at");
+        if (sessEnd > day1Start + 60 || sessAt !== null) {
+          failures.push(
+            `immediate Copy for AI after Session jump leaked old Day 2 bounds/pin (end=${sessEnd}, at=${sessAt})`,
+          );
+        }
       }
     } finally {
       await fracPage.close();

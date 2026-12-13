@@ -470,6 +470,7 @@ export function Explorer({
   const copySeqRef = useRef(0);
   const copyAbortRef = useRef<AbortController | null>(null);
   const userNavigatingRef = useRef(false);
+  const committedViewRef = useRef(initial);
 
   function cancelStep() {
     const hadPending = stepAbortRef.current !== null;
@@ -820,7 +821,10 @@ export function Explorer({
   );
   useLayoutEffect(() => {
     chart.current?.setView(initial);
-    if (chart.current) setView(chart.current.getView());
+    const next = chart.current ? chart.current.getView() : initial;
+    committedViewRef.current = next;
+    userNavigatingRef.current = false;
+    setView(next);
   }, [initial]);
 
   useEffect(() => {
@@ -902,35 +906,29 @@ export function Explorer({
     const liveView =
       userNavigatingRef.current && chart.current
         ? chart.current.getView()
-        : view;
+        : committedViewRef.current;
     const liveStart = Math.floor(axis.toT(liveView.u0));
     const liveEnd = axis.causalEnd(liveView.u1);
-    const livePinned = pinned !== null && pinned <= liveEnd ? pinned : null;
-    let liveLastVisibleT: number | null = null;
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      const ts = blocks[i].t;
-      for (let j = ts.length - 1; j >= 0; j--) {
-        if (ts[j] <= liveEnd) {
-          liveLastVisibleT = ts[j];
-          break;
-        }
-      }
-      if (liveLastVisibleT !== null) break;
-    }
+    const livePinned =
+      rawPinned !== null && rawPinned <= liveEnd ? rawPinned : null;
     return {
       start: liveStart,
       end: liveEnd,
       pinned: livePinned,
-      lastVisibleT: liveLastVisibleT,
+      lastVisibleT: liveEnd > liveStart ? liveEnd : null,
     };
   }
 
   function move(day: string) {
     cancelStep();
     setFlash("");
-    userNavigatingRef.current = false;
     const session = sessions.find((s) => s.day === day);
-    if (session) chart.current?.setView(sessionOpenView(axis, session), true);
+    if (!session) return;
+    userNavigatingRef.current = false;
+    const nextView = sessionOpenView(axis, session);
+    committedViewRef.current = nextView;
+    chart.current?.setView(nextView, true);
+    setView(nextView);
   }
 
   function jumpToTimestamp(target: number, halfSpan = 900) {
@@ -940,6 +938,7 @@ export function Explorer({
       u0: Math.max(0, u - halfSpan),
       u1: Math.min(axis.total, u + halfSpan),
     };
+    committedViewRef.current = nextView;
     chart.current?.setView(nextView, true);
     setView(nextView);
     setPinned(target);
@@ -1138,6 +1137,7 @@ export function Explorer({
     const u0 = Math.max(0, axis.toU(entryT) - pad);
     const u1 = Math.min(axis.total, axis.toU(exitT) + pad);
     const nextView = { u0, u1: Math.max(u0 + 10, u1) };
+    committedViewRef.current = nextView;
     chart.current?.setView(nextView, true);
     setView(nextView);
     setPinned(entryT);
@@ -1700,6 +1700,7 @@ export function Explorer({
             }
             if (settled) {
               userNavigatingRef.current = false;
+              committedViewRef.current = v;
               setView(v);
             }
           }}
