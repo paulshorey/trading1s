@@ -955,6 +955,17 @@ def test_truncated_or_mismatched_ledger_rejected_and_recovers(tmp_path):
         with pytest.raises(ValueError, match=f"missing {bad_key}"):
             second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
 
+    # Wrong nonempty contract symbol on the entry clearing date must also fail both endpoints.
+    wrong_sym_rows = [json.loads(line) for line in orig_lines]
+    wrong_sym_rows[0]["symbol"] = "GCG2"
+    ledger_path.write_text("".join(json.dumps(r) + "\n" for r in wrong_sym_rows))
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+    with pytest.raises(ValueError, match="does not match pinned clearing date contract"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
     # Restore original report and ledger -> both endpoints succeed again.
     report_path.write_text(orig_report_text)
     ledger_path.write_text("\n".join(orig_lines) + "\n")
@@ -1139,9 +1150,17 @@ def test_armed_breakeven_trade_exposes_flag_and_initial_bracket_overlay(tmp_path
     # Horizon=8, horizon vol = 2.0 ticks -> stop=4t (0.4), target=8t (0.8), be=2t (0.2).
     vol = np.full(n, 2.0 * np.sqrt(60.0 / 8.0), dtype=np.float64)
     gate = np.zeros(n, dtype=np.float64)
-    gate[0] = 1.0  # enter bar 1 open at 1800.0
-    raw[2, 1] = base + 3 * tick  # bar 2 high hits BE trigger (+0.2) without hitting target (+0.8)
-    raw[3, 2] = base - 1 * tick  # bar 3 low hits moved stop at entry (1800.0)
+    # Trade 1: enter bar 1 open (1800.0), bar 2 arms BE (+0.2), bar 3 stops at entry (1800.0).
+    gate[0] = 1.0
+    raw[2, 1] = base + 3 * tick
+    raw[3, 2] = base - 1 * tick
+    # Trade 2: enter bar 6 open (1800.0), bar 7 arms BE (+0.2), bar 8 rises above entry to target.
+    gate[5] = 1.0
+    raw[7, 1] = base + 3 * tick
+    raw[8, 0] = base + 2 * tick
+    raw[8, 2] = base + 2 * tick
+    raw[8, 1] = base + 9 * tick
+    raw[8, 3] = base + 8 * tick
 
     store = tmp_path / "store_be"
     pin = _make_dataset(
@@ -1175,19 +1194,23 @@ def test_armed_breakeven_trade_exposes_flag_and_initial_bracket_overlay(tmp_path
     run_id = run_path.parent.name
 
     loaded = second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
-    assert loaded["total_trades"] == 1
-    tr = loaded["trades"][0]
-    assert tr["breakeven_armed"] is True
-    assert tr["exit_reason"] == "stop"
-    assert tr["entry_price"] == pytest.approx(1800.0)
-    assert tr["exit_price"] == pytest.approx(1800.0)
-    assert tr["stop_price"] == pytest.approx(1799.6)
+    assert loaded["total_trades"] == 2
+    tr_be_stop, tr_be_target = loaded["trades"]
+    assert tr_be_stop["breakeven_armed"] is True
+    assert tr_be_stop["exit_reason"] == "stop"
+    assert tr_be_stop["entry_price"] == pytest.approx(1800.0)
+    assert tr_be_stop["exit_price"] == pytest.approx(1800.0)
+    assert tr_be_stop["stop_price"] == pytest.approx(1799.6)
+
+    assert tr_be_target["breakeven_armed"] is True
+    assert tr_be_target["exit_reason"] == "target"
+    assert tr_be_target["exit_price"] == pytest.approx(1800.8)
 
     repo_root = Path(__file__).resolve().parents[3]
     overlays_ts = repo_root / "apps/research-web/src/seconds/overlays.ts"
     payload = dict(
         sessions=[dict(day="2021-11-23", symbol="GCZ1", segments=[[start_s, start_s + n]])],
-        trade=tr,
+        trades=[tr_be_stop, tr_be_target],
     )
     script = """
 import assert from "node:assert/strict";
@@ -1203,18 +1226,20 @@ const mod = await import(
   "data:text/javascript;base64," + Buffer.from(transpiled, "utf8").toString("base64")
 );
 const spans = mod.buildSymbolSpans(payload.sessions);
-const layers = mod.replayTradeLayers([payload.trade], spans);
+const layers = mod.replayTradeLayers(payload.trades, spans);
 const boxes = layers.find((l) => l.type === "boxes");
 const marks = layers.find((l) => l.type === "markers");
-assert.ok(boxes && boxes.items.length === 2, "expected initial target and stop bracket boxes");
+assert.ok(boxes && boxes.items.length === 4, "expected initial target/stop boxes for both trades");
 assert.ok(
-  boxes.items.some((b) => Math.abs(b.y1 - payload.trade.stop_price) < 1e-9),
+  boxes.items.some((b) => Math.abs(b.y1 - payload.trades[0].stop_price) < 1e-9),
   "stop box must reflect initial stop_price",
 );
-const exitMark = marks.items.find((m) => m.shape === "cross");
-assert.ok(exitMark, "missing exit marker");
-assert.equal(exitMark.y, payload.trade.exit_price);
-assert.equal(exitMark.text, "BE", "armed break-even exit must be labeled BE");
+const exitMarks = marks.items.filter((m) => m.shape === "cross");
+assert.equal(exitMarks.length, 2);
+assert.equal(exitMarks[0].y, payload.trades[0].exit_price);
+assert.equal(exitMarks[0].text, "BE", "armed break-even stop exit must be labeled BE");
+assert.equal(exitMarks[1].y, payload.trades[1].exit_price);
+assert.equal(exitMarks[1].text, undefined, "profitable target exit must NOT be labeled BE");
 """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script, str(overlays_ts), json.dumps(payload)],

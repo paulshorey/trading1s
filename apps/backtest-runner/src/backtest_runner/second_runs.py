@@ -242,7 +242,7 @@ def _manifest_segments_index(
     start_iso: str,
     end_iso: str,
     cal_edition: str,
-) -> tuple[_SegmentIndex, bytes]:
+) -> tuple[_SegmentIndex, dict[str, str | None], bytes]:
     from .feature_archive import fingerprint
     from .second_archive import FORMAT
 
@@ -262,13 +262,16 @@ def _manifest_segments_index(
     if not isinstance(days_map, dict):
         raise ValueError("Pinned dataset manifest is missing days")
     by_day: dict[str, list[tuple[int, int]]] = {}
+    day_symbols: dict[str, str | None] = {}
     for day_iso, meta in days_map.items():
         if start_iso <= day_iso <= end_iso:
             segs = meta.get("segments")
             if not isinstance(segs, list):
                 raise ValueError("Pinned dataset manifest has invalid segments")
             by_day[day_iso] = [(int(lo), int(hi)) for lo, hi in segs]
-    return _index_segments(by_day), manifest_bytes
+            sym = meta.get("symbol")
+            day_symbols[day_iso] = sym if isinstance(sym, str) else None
+    return _index_segments(by_day), day_symbols, manifest_bytes
 
 
 @dataclass(frozen=True)
@@ -346,9 +349,10 @@ def _load_validated_run_cached(
 
     cal_index = _calendar_segments_index(product, start_d, end_d)
     manifest_index: _SegmentIndex | None = None
+    manifest_day_symbols: dict[str, str | None] | None = None
     manifest_bytes: bytes | None = None
     if store_root_str is not None:
-        manifest_index, manifest_bytes = _manifest_segments_index(
+        manifest_index, manifest_day_symbols, manifest_bytes = _manifest_segments_index(
             Path(store_root_str), product, pins[product], start_iso, end_iso, cal_edition
         )
 
@@ -426,6 +430,10 @@ def _load_validated_run_cached(
         symbol_raw = raw.get("symbol")
         if not isinstance(symbol_raw, str) or not symbol_raw.strip():
             raise ValueError("Trade entry is missing symbol")
+        if manifest_day_symbols is not None:
+            expected_symbol = manifest_day_symbols.get(day)
+            if not expected_symbol or symbol_raw != expected_symbol:
+                raise ValueError("Trade entry symbol does not match pinned clearing date contract")
         raw_exit_reason = raw.get("exit_reason")
         if raw_exit_reason is not None and not isinstance(raw_exit_reason, str):
             raise ValueError("Trade entry has invalid exit_reason")

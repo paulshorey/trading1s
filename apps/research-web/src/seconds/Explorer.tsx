@@ -700,55 +700,62 @@ export function Explorer({
         replayWindow.version !== replayMeta.version,
     );
 
-  const replayVersionMismatchKey =
+  const replayVersionPair =
     replayVersionChanged && replayMeta?.version && replayWindow?.version
-      ? `${replayNonce}:${replayMeta.version}:${replayWindow.version}`
+      ? `${replayMeta.version}:${replayWindow.version}`
       : null;
 
   useEffect(() => {
     if (
-      replayVersionMismatchKey &&
-      lastReplacedVersionRef.current !== replayVersionMismatchKey
+      replayVersionPair &&
+      lastReplacedVersionRef.current !== replayVersionPair
     ) {
-      lastReplacedVersionRef.current = replayVersionMismatchKey;
+      lastReplacedVersionRef.current = replayVersionPair;
       setReplayNonce((n) => n + 1);
       setRunsNonce((n) => n + 1);
     }
-  }, [replayVersionMismatchKey]);
+  }, [replayVersionPair]);
 
   const selectedRunSummary = replayRun
     ? (runs.find((r) => r.id === replayRun) ?? null)
     : null;
-  const catalogVersionMismatchKey =
+  const catalogVersionPair =
     replayMeta?.version &&
     selectedRunSummary?.version &&
     selectedRunSummary.version !== replayMeta.version
-      ? `${runsNonce}:${selectedRunSummary.version}:${replayMeta.version}`
+      ? `${selectedRunSummary.version}:${replayMeta.version}`
       : null;
   useEffect(() => {
     if (
-      catalogVersionMismatchKey &&
-      lastRunsSyncedVersionRef.current !== catalogVersionMismatchKey
+      catalogVersionPair &&
+      lastRunsSyncedVersionRef.current !== catalogVersionPair
     ) {
-      lastRunsSyncedVersionRef.current = catalogVersionMismatchKey;
+      lastRunsSyncedVersionRef.current = catalogVersionPair;
+      setReplayNonce((n) => n + 1);
       setRunsNonce((n) => n + 1);
     }
-  }, [catalogVersionMismatchKey]);
+  }, [catalogVersionPair]);
 
   const replayActive =
     replayMetaCompatible &&
     !replayMetaError &&
     !replayWindowError &&
-    replayWindowMatches;
+    replayWindowMatches &&
+    !catalogVersionPair;
+
+  const replaySyncStalled = Boolean(
+    (replayVersionPair &&
+      lastReplacedVersionRef.current === replayVersionPair) ||
+      (catalogVersionPair &&
+        lastRunsSyncedVersionRef.current === catalogVersionPair),
+  );
 
   useEffect(() => {
     if (replayActive) {
       lastReplacedVersionRef.current = null;
-      if (!catalogVersionMismatchKey) {
-        lastRunsSyncedVersionRef.current = null;
-      }
+      lastRunsSyncedVersionRef.current = null;
     }
-  }, [replayActive, catalogVersionMismatchKey]);
+  }, [replayActive]);
   const replayTrades = useMemo(
     () => (replayActive && replayWindow ? replayWindow.trades : []),
     [replayActive, replayWindow],
@@ -1107,13 +1114,15 @@ export function Explorer({
         ? replayMeta.product !== product
           ? `Replay targets ${replayMeta.product}, not ${product}`
           : "Replay uses different dataset pins"
-        : replayVersionChanged
-          ? "Replay run changed on disk; refreshing…"
-          : replayWindow?.truncated
-            ? `Showing 500 of ${replayWindow.total_trades} trades (zoom in)`
-            : replayActive && replayMeta?.trade_entry_t.length === 0
-              ? "0 closed trades in run"
-              : null
+        : replaySyncStalled
+          ? "Replay catalog and ledger versions disagree"
+          : replayVersionChanged || Boolean(catalogVersionPair)
+            ? "Replay run changed on disk; refreshing…"
+            : replayWindow?.truncated
+              ? `Showing 500 of ${replayWindow.total_trades} trades (zoom in)`
+              : replayActive && replayMeta?.trade_entry_t.length === 0
+                ? "0 closed trades in run"
+                : null
       : null;
 
   const inputOptions = (
@@ -1405,7 +1414,7 @@ export function Explorer({
               Open on run pins
             </button>
           )}
-          {replayError && (
+          {(replayError || replaySyncStalled) && (
             <button
               type="button"
               className="overlay-action"

@@ -2119,6 +2119,93 @@ try {
     await page.waitForFunction(
       () => !new URLSearchParams(location.hash.slice(1)).has("run"),
     );
+
+    // Newer `/runs` (v3, 4t · +6.0t, revB) while `/trades?meta=1` temporarily returns older
+    // incompatible version A (revA): Explorer must reconcile BOTH endpoints once (no endless
+    // `/runs` refresh loop!), expose Retry replay if they still disagree, and recover picker,
+    // equity, and trade navigation on B once `/trades` serves B.
+    let splitRunsCount = 0;
+    let splitMetaCount = 0;
+    let serveMetaB = false;
+    const serveSplitRuns = async (route) => {
+      splitRunsCount += 1;
+      await serveV3Runs(route);
+    };
+    const serveSplitTrades = async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("meta") === "1") splitMetaCount += 1;
+      if (!serveMetaB) {
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            run_id: replayRunId,
+            version: "older-incompatible-a",
+            product: "GC",
+            condition: "rsi_low_class_15 = 1",
+            run_start: "2021-11-22",
+            run_end: "2021-11-22",
+            start: null,
+            end: null,
+            side: 1,
+            horizon_seconds: 10,
+            pins: { GC: revA },
+            total_trades: 2,
+            truncated: false,
+            trades: [],
+            equity_t: [day1Start + 20, day1Start + 40],
+            equity_net_ticks: [3.5, 1.0],
+            trade_entry_t: [day1Start + 10, day1Start + 30],
+            trade_exit_t: [day1Start + 20, day1Start + 40],
+            trade_symbols: ["GCZ1", "GCZ1"],
+          }),
+        });
+        return;
+      }
+      await serveV3Trades(route);
+    };
+    await page.route("**/api/seconds/runs*", serveSplitRuns);
+    await page.route("**/api/seconds/trades*", serveSplitTrades);
+    await page.getByLabel("Replay run").selectOption(replayRunId);
+    await retryBtn.waitFor();
+    await page.waitForTimeout(250);
+    if (splitRunsCount > 2 || splitMetaCount > 2) {
+      failures.push(
+        `catalog-newer mismatch looped endlessly (runs=${splitRunsCount}, meta=${splitMetaCount})`,
+      );
+    }
+    // Now let `/trades` catch up to v3 (B) and click Retry replay -> full recovery on B!
+    serveMetaB = true;
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    const recoveredBWindow = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes("meta=0") &&
+        r.status() === 200,
+    );
+    await retryBtn.click();
+    await recoveredBWindow;
+    await nextTradeBtn.waitFor();
+    await page.waitForTimeout(150);
+    const bEquityDrawn = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (!bEquityDrawn) {
+      failures.push(
+        "Replay Equity did not recover on B after catalog-newer reconciliation",
+      );
+    }
+    await page.unroute("**/api/seconds/runs*", serveSplitRuns);
+    await page.unroute("**/api/seconds/trades*", serveSplitTrades);
+
+    await page.getByLabel("Replay run").selectOption("");
+    await page.waitForFunction(
+      () => !new URLSearchParams(location.hash.slice(1)).has("run"),
+    );
   }
 
   // Verify savedAId is still intact in the casebook.
