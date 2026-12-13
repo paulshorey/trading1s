@@ -1002,7 +1002,7 @@ export function Explorer({
     const controller = new AbortController();
     stepAbortRef.current = controller;
     const reqId = ++stepSeqRef.current;
-    const anchor = pinned ?? (direction === "next" ? end : start);
+    const anchor = pinned ?? (direction === "next" ? pivotEnd : start);
     const q = new URLSearchParams({
       product,
       where,
@@ -1081,7 +1081,7 @@ export function Explorer({
         }
       }
     } else {
-      const anchor = pinned !== null ? pinned : end + 1;
+      const anchor = pinned !== null ? pinned : pivotEnd + 1;
       for (let i = entries.length - 1; i >= 0; i--) {
         if (entries[i] < anchor) {
           idx = i;

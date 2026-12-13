@@ -1116,7 +1116,9 @@ export class TimeChartEngine {
   }
 
   private zoom(factor: number, x: number, from = this.view) {
-    const anchor = from.u0 + (x / this.plotWidth()) * (from.u1 - from.u0);
+    const plotW = this.plotWidth();
+    const clampedX = Math.max(0, Math.min(plotW, x));
+    const anchor = from.u0 + (clampedX / plotW) * (from.u1 - from.u0);
     // Scale by the span the clamp allows, so the time under the pointer stays put at a limit.
     const span = from.u1 - from.u0;
     const allowed = this.clamp({ u0: 0, u1: span * factor });
@@ -1239,8 +1241,12 @@ export class TimeChartEngine {
     const p = this.local(event);
     if (drag.kind === "resize") this.options.onWeights?.({ ...this.weights });
     else if (drag.kind === "select" && drag.moved) {
-      const a = this.uAt(Math.min(drag.x, p.x));
-      const b = this.uAt(Math.max(drag.x, p.x));
+      const plotW = this.plotWidth();
+      const x0 = Math.max(0, Math.min(plotW, Math.min(drag.x, p.x)));
+      const x1 = Math.max(0, Math.min(plotW, Math.max(drag.x, p.x)));
+      if (x1 - x0 <= 0) return this.invalidate(false);
+      const a = this.uAt(x0);
+      const b = this.uAt(x1);
       if (b < Math.min(1, Math.max(1, this.axis.total))) {
         return this.invalidate(false);
       }

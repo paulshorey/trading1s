@@ -1283,6 +1283,233 @@ try {
             `deliberate forward pan after short Shift-drag did not re-expand Price y-scale (${JSON.stringify(afterPanForwardTexts)})`,
           );
         }
+
+        // R1d) Inward wheel zoom, inward pinch, and Shift-drag released over the right value-axis
+        //      gutter (x > plotWidth) on [T, T+44] must clamp anchor/endpoints to plotWidth,
+        //      never advance past T+44, keep HL (+45) hidden, and preserve b <= T+44 in Snapshot.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 44),
+            c: "rsi_15",
+            pv: "15",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HH"),
+        );
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + fPlotW + 40, fMidY);
+        await fracPage.mouse.wheel(0, -300);
+        await fracPage.waitForTimeout(240);
+        const gutterWheelB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const gutterWheelTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (gutterWheelB > day1Start + 44 || gutterWheelTexts.includes("HL")) {
+          failures.push(
+            `inward wheel over value-axis gutter advanced cutoff or leaked HL (b=${gutterWheelB}, texts=${JSON.stringify(gutterWheelTexts)})`,
+          );
+        }
+        await fracPage.evaluate(() => {
+          const canvases = document.querySelectorAll(".plot canvas");
+          const top = canvases[canvases.length - 1];
+          const rect = top.getBoundingClientRect();
+          const y = rect.top + rect.height * 0.3;
+          const cx = rect.left + (rect.width - 64) + 40;
+          const fire = (type, id, x) =>
+            top.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                pointerId: id,
+                pointerType: "touch",
+                clientX: x,
+                clientY: y,
+                button: 0,
+              }),
+            );
+          window.__pivotTexts = [];
+          fire("pointerdown", 301, cx - 20);
+          fire("pointerdown", 302, cx + 20);
+          fire("pointermove", 301, cx - 60);
+          fire("pointermove", 302, cx + 60);
+          fire("pointerup", 301, cx - 60);
+          fire("pointerup", 302, cx + 60);
+        });
+        await fracPage.waitForTimeout(240);
+        const gutterPinchB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const gutterPinchTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (gutterPinchB > day1Start + 44 || gutterPinchTexts.includes("HL")) {
+          failures.push(
+            `inward pinch over value-axis gutter advanced cutoff or leaked HL (b=${gutterPinchB}, texts=${JSON.stringify(gutterPinchTexts)})`,
+          );
+        }
+        // Shift-drag released over the right value-axis gutter must stay <= T+44.
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.25, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW + 40, fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await fracPage.waitForTimeout(320);
+        const gutterSelB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const gutterSelTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (gutterSelB > day1Start + 44 || gutterSelTexts.includes("HL")) {
+          failures.push(
+            `Shift-drag released over value-axis gutter advanced cutoff or leaked HL (b=${gutterSelB}, texts=${JSON.stringify(gutterSelTexts)})`,
+          );
+        }
+        await fracPage
+          .getByRole("button", { name: "Snapshot", exact: true })
+          .click();
+        await fracPage
+          .getByRole("button", { name: "Build & Copy Markdown" })
+          .click();
+        const gutterSnapMd = await fracPage
+          .getByLabel("Snapshot Markdown preview")
+          .inputValue();
+        const gutterSnapMatch = gutterSnapMd.match(
+          /\*\*Explorer URL:\*\*\s*(\S+)/,
+        );
+        const gutterSnapB = gutterSnapMatch
+          ? Number(
+              new URLSearchParams(gutterSnapMatch[1].split("#")[1] || "").get(
+                "b",
+              ),
+            )
+          : NaN;
+        if (!(gutterSnapB <= day1Start + 44)) {
+          failures.push(
+            `post-gutter-zoom Snapshot leaked b=${gutterSnapB} (> ${day1Start + 44})`,
+          );
+        }
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // R2-find) Unpinned Find Next at fractional right edge ~+44.6 (where `rsi_low_class_15 = 1;
+        //          rsi_15 < 45` starts its match precisely at +45) must pin +45 BOTH before and
+        //          after reloading the saved URL; and across a compressed session closure at
+        //          u1 ≈ 60.4 (causalEnd = day1Start+60, display end = day2Start+1), Find Next for
+        //          `rsi_15 > 70` must pin day2Start+1 instead of skipping it.
+        const findFracUrl = `${base}/signals/#${new URLSearchParams({
+          p: "GC",
+          a: String(day1Start),
+          b: String(day1Start + 50),
+          c: "rsi_15",
+          w: "rsi_low_class_15 = 1; rsi_15 < 45",
+          pins: JSON.stringify({ GC: revB }),
+        })}`;
+        await fracPage.goto("about:blank");
+        await fracPage.goto(findFracUrl, { waitUntil: "domcontentloaded" });
+        await fracPage.getByRole("button", { name: /Next ▶/ }).waitFor();
+        const findFracWin = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/window") &&
+            r.url().includes(`end=${day1Start + 45}`) &&
+            r.status() === 200,
+        );
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + 1, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * (44.6 / 50), fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await findFracWin;
+        await fracPage.waitForTimeout(320);
+        const savedFindFracUrl = await fracPage.evaluate(() => location.href);
+        await fracPage.getByRole("button", { name: /Next ▶/ }).click();
+        await fracPage.waitForFunction(
+          (expectedAt) =>
+            Number(new URLSearchParams(location.hash.slice(1)).get("at")) ===
+            expectedAt,
+          day1Start + 45,
+        );
+        // Reload the saved URL (integer end=+44) and press Next ▶ again -> same +45 match!
+        await fracPage.goto("about:blank");
+        await fracPage.goto(savedFindFracUrl, {
+          waitUntil: "domcontentloaded",
+        });
+        await fracPage.getByRole("button", { name: /Next ▶/ }).waitFor();
+        await fracPage.getByRole("button", { name: /Next ▶/ }).click();
+        await fracPage.waitForFunction(
+          (expectedAt) =>
+            Number(new URLSearchParams(location.hash.slice(1)).get("at")) ===
+            expectedAt,
+          day1Start + 45,
+        );
+
+        // Across compressed closure: open [day1Start+10, day2Start+10] (span = 60s across the
+        // closure at u=60), Shift-drag to u1 ≈ 60.4 (50.4 / 60 of plot width from u0=10),
+        // where causalEnd = day1Start+60 while display end = day2Start+1. Press Next ▶ for
+        // `rsi_15 > 70` (starts at day2Start+1) -> must pin day2Start+1!
+        const day2Start = day1Start + 86400;
+        const closureFindUrl = `${base}/signals/#${new URLSearchParams({
+          p: "GC",
+          a: String(day1Start + 10),
+          b: String(day2Start + 10),
+          c: "rsi_15",
+          w: "rsi_15 > 70",
+          pins: JSON.stringify({ GC: revB }),
+        })}`;
+        await fracPage.goto("about:blank");
+        await fracPage.goto(closureFindUrl, { waitUntil: "domcontentloaded" });
+        await fracPage.getByRole("button", { name: /Next ▶/ }).waitFor();
+        const closureWin = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/window") &&
+            r.url().includes(`end=${day1Start + 61}`) &&
+            r.status() === 200,
+        );
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + 1, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * (50.4 / 60), fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await closureWin;
+        await fracPage.waitForTimeout(320);
+        const closureB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        if (closureB !== day1Start + 60) {
+          failures.push(
+            `compressed-closure fractional edge persisted b=${closureB} instead of ${day1Start + 60}`,
+          );
+        }
+        await fracPage.getByRole("button", { name: /Next ▶/ }).click();
+        await fracPage.waitForFunction(
+          (expectedAt) =>
+            Number(new URLSearchParams(location.hash.slice(1)).get("at")) ===
+            expectedAt,
+          day2Start + 1,
+        );
       }
     } finally {
       await fracPage.close();
