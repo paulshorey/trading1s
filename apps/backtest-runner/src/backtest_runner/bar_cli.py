@@ -121,6 +121,11 @@ def main() -> None:
     screen_cmd.add_argument("--resamples", type=int, default=300)
     screen_cmd.add_argument("--seed", type=int, default=2026)
     screen_cmd.add_argument(
+        "--per-feature",
+        action="store_true",
+        help="Evaluate each feature on its own finite rows instead of the joint eligible mask",
+    )
+    screen_cmd.add_argument(
         "--pins", help='JSON object mapping product to revision, e.g. \'{"GC":"..."}\''
     )
     screen_cmd.add_argument("--looks", type=Path, help="Path to looks.jsonl log")
@@ -434,6 +439,7 @@ def main() -> None:
                 min_rows=args.min_rows,
                 resamples=args.resamples,
                 seed=args.seed,
+                common_rows=not args.per_feature,
                 looks=args.looks,
             )
             print(json.dumps(report, indent=2))

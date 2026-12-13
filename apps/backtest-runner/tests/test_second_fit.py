@@ -438,6 +438,10 @@ def test_second_fit_lag_readiness_matches_between_ridge_and_gbdt(tmp_path):
         close = 1_000 + np.arange(n, dtype=np.int64)
         raw[:, :4] = close[:, None]
         raw[:, 4] = 1
+        # Degraded coverage at row 10 with a FINITE signal_x[10]: row 10 itself is ineligible
+        # (also invalidating horizons crossing 10: rows 8, 9, 10), AND row 12's lag reads
+        # ineligible source row 10 -> row 12 MUST be excluded for both ridge and GBDT!
+        raw[10, 5] = 1
         file = day_dir / "rows.npz"
         np.savez(file, raw=raw, signal_x=signal_x, gate=np.ones(n))
         start_ns = idx * 86_400 * SECOND
@@ -475,10 +479,14 @@ def test_second_fit_lag_readiness_matches_between_ridge_and_gbdt(tmp_path):
     cfg = tmp_path / "lag_strategy.json"
     cfg.write_text(json.dumps(spec))
 
-    # Eligible rows per day: indices 0..17 have labels (n - horizon = 18).
-    # Drop idx 0, 1 (idx < 2) and idx 7 (lagged signal_x[5] is NaN).
-    # Keep idx 5 (signal_x[5] is NaN at current second, but signal_x[3] is finite!).
-    # Total per day = 18 - 3 = 15 rows -> 2 train days = 30, 2 test days = 30.
+    # Eligible rows per day: indices 0..17 have horizon end <= 19 (18 rows).
+    # Drop:
+    # - idx 0, 1 (idx < 2)
+    # - idx 7 (lagged signal_x[5] is NaN)
+    # - idx 8, 9, 10 (forward horizon [idx, idx+2] crosses unknown-coverage bar 10)
+    # - idx 12 (lagged source second 10 is ineligible even though signal_x[10] is finite!)
+    # Keep idx 5 (current signal_x[5] is NaN, but lag source 3 is eligible and finite!).
+    # Total per day = 18 - 7 = 11 rows -> 2 train days = 22, 2 test days = 22.
     ridge_path = second_fit.run(
         tmp_path,
         cfg,
@@ -499,8 +507,8 @@ def test_second_fit_lag_readiness_matches_between_ridge_and_gbdt(tmp_path):
     )
     ridge_rep = json.loads(ridge_path.read_text())
     gbdt_rep = json.loads(gbdt_path.read_text())
-    assert ridge_rep["train_examples"] == gbdt_rep["train_examples"] == 30
-    assert ridge_rep["test_examples"] == gbdt_rep["test_examples"] == 30
+    assert ridge_rep["train_examples"] == gbdt_rep["train_examples"] == 22
+    assert ridge_rep["test_examples"] == gbdt_rep["test_examples"] == 22
     assert ridge_rep["features"] == gbdt_rep["features"] == ["signal_x@lag2s"]
 
 

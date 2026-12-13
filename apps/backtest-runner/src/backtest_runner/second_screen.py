@@ -12,7 +12,6 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import rankdata
 from strategy_core import conditions, research_stats
 
 from . import periods, second_data, second_study
@@ -68,40 +67,10 @@ def _development_days(dataset, start=None, end=None):
     return days
 
 
-def _forward_log_vol(rows, horizon, vol_ticks, tick):
-    """Log ratio of forward realized 1-minute volatility over `[i, i + horizon]` to `vol_ticks`."""
-    n = len(rows.ends)
-    out = np.full(n, np.nan, dtype=np.float64)
-    if horizon >= n:
-        return out
-    printed = rows.raw[:, 4] > 0
-    if not printed.any():
-        return out
-    # Forward-fill observed closes so empty seconds contribute zero return rather than price 0.
-    close = rows.raw[:, 3].astype(np.float64)
-    seen = np.where(printed, np.arange(n), 0)
-    last_printed = np.maximum.accumulate(seen)
-    filled = np.where(printed | (last_printed > 0) | printed[0], close[last_printed], np.nan)
-    diffs = np.zeros(n, dtype=np.float64)
-    diffs[1:] = (filled[1:] - filled[:-1]) / float(tick)
-    sq = np.where(np.isfinite(diffs), diffs * diffs, 0.0)
-    prefix = np.r_[0.0, np.cumsum(sq)]
-    sum_sq = prefix[horizon + 1 :] - prefix[1 : n - horizon + 1]
-
-    gaps = np.r_[0, np.cumsum(~rows.eligible)]
-    vol = np.asarray(vol_ticks[:-horizon], dtype=np.float64)
-    ok = (
-        (gaps[horizon + 1 :] == gaps[: n - horizon])
-        & (rows.raw[:-horizon, 4] > 0)
-        & (rows.raw[horizon:, 4] > 0)
-        & np.isfinite(vol)
-        & (vol > 0.0)
-        & (sum_sq > 0.0)
-    )
-    realized = np.sqrt(np.where(ok, sum_sq * (60.0 / horizon), np.nan))
-    with np.errstate(divide="ignore", invalid="ignore"):
-        out[:-horizon] = np.where(ok, np.log(realized / vol), np.nan)
-    return out
+def _validate_positive_int(value, label):
+    if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or int(value) <= 0:
+        raise ValueError(f"{label} must be a positive integer")
+    return int(value)
 
 
 def _condition_key(condition):
@@ -142,13 +111,20 @@ def _summarize_horizon(move, cost, volatility, ticks, codes, mask, resamples, se
     card = conditions.summary(
         move, cost, volatility, codes, mask, ticks=ticks, resamples=resamples, seed=seed
     )
+    if resamples < 2:
+        if "mean_se" in card:
+            card["mean_se"] = None
+        if "up_se" in card:
+            card["up_se"] = None
     keep = mask & np.isfinite(move) & np.isfinite(ticks)
     if keep.any():
         tick_stats = research_stats.mean_by_date(
             ticks[keep], codes[keep], resamples=resamples, seed=seed
         )
         card["mean_ticks"] = _finite(tick_stats["mean"])
-        card["mean_ticks_se"] = _finite(tick_stats["se"]) if tick_stats["dates"] >= 2 else None
+        card["mean_ticks_se"] = (
+            _finite(tick_stats["se"]) if tick_stats["dates"] >= 2 and resamples >= 2 else None
+        )
     else:
         card["mean_ticks"] = None
         card["mean_ticks_se"] = None
@@ -177,13 +153,11 @@ def what_followed(
     root = Path(root)
     product_list = _normalize_products(products)
     horizon_list = _normalize_horizons(horizons)
-    if (
-        isinstance(sample_seconds, bool)
-        or not isinstance(sample_seconds, (int, np.integer))
-        or int(sample_seconds) <= 0
-    ):
-        raise ValueError("sample_seconds must be a positive integer")
-    sample_seconds = int(sample_seconds)
+    sample_seconds = _validate_positive_int(sample_seconds, "sample_seconds")
+    resamples = _validate_positive_int(resamples, "resamples")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError("seed must be an integer")
+    seed = int(seed)
     if not math.isfinite(cost_ticks) or cost_ticks < 0:
         raise ValueError("cost_ticks must be a non-negative finite number")
     cost_ticks = float(cost_ticks)
@@ -249,7 +223,9 @@ def what_followed(
                     ticks_s = fwd_ticks[idx]
                     move_s = ticks_s / scale
                     cost_s = cost_ticks / scale
-                    fvol_s = _forward_log_vol(rows, h, vol, meta["tick"])[idx]
+                    fvol_s = research_stats.forward_log_vol(
+                        rows.raw, rows.eligible, h, vol, meta["tick"]
+                    )[idx]
                 else:
                     ticks_s = fwd_ticks[idx]
                     move_s = ticks_s
@@ -376,10 +352,23 @@ def what_followed(
         ]
 
     detail_h = horizon_list[0]
+    request = dict(
+        requested_products=product_list,
+        condition=cond_text,
+        horizons=list(horizon_list),
+        sample_seconds=sample_seconds,
+        start=start,
+        end=end,
+        cost_ticks=cost_ticks,
+        resamples=resamples,
+        seed=seed,
+        pins=used_pins,
+    )
     card = dict(
         kind="second_what_followed",
         period="development",
         condition=cond_text,
+        requested_products=product_list,
         products=list(parts),
         skipped=skipped,
         pins=used_pins,
@@ -387,6 +376,9 @@ def what_followed(
         end=max(p["end"] for p in parts.values()),
         sample_seconds=sample_seconds,
         cost_ticks=cost_ticks,
+        resamples=resamples,
+        seed=seed,
+        request=request,
         units="horizon volatility units" if used_vol_units else "ticks",
         decisions=int(defined_all.sum()),
         matches=int(match_all.sum()),
@@ -406,56 +398,22 @@ def what_followed(
         kind="second_what_followed",
         span="development",
         condition=cond_text,
+        requested_products=product_list,
         products=list(parts),
         pins=used_pins,
         start=card["start"],
         end=card["end"],
         horizons=list(horizon_list),
         sample_seconds=sample_seconds,
+        cost_ticks=cost_ticks,
+        resamples=resamples,
+        seed=seed,
+        request=request,
         rows=int((match_all & np.isfinite(outcomes[detail_h]["move"])).sum()),
         digest=digest_hex,
     )
     card["look"] = log_look(looks or root.parent / "looks.jsonl", record)
     return card
-
-
-def _ranked_date_sums(x, y, dates, min_rows):
-    ok = np.isfinite(x) & np.isfinite(y)
-    if int(ok.sum()) < min_rows:
-        return None
-    rx = rankdata(x[ok])
-    ry = rankdata(y[ok])
-    sx, sy = rx.std(), ry.std()
-    if sx <= 0.0 or sy <= 0.0:
-        return None
-    rx = (rx - rx.mean()) / sx
-    ry = (ry - ry.mean()) / sy
-    return research_stats.date_sums(rx, ry, dates[ok])
-
-
-def _pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
-    valid = [p for p in parts if p is not None]
-    if not valid:
-        return dict(ic=None, se=None, t_stat=None, rows=0, dates=0)
-    order = np.unique(np.concatenate([p[0] for p in valid]))
-    if keep is not None:
-        order = order[keep(order)]
-    total = np.zeros((6, len(order)), dtype=np.float64)
-    for dates, sums in valid:
-        inside = np.isin(dates, order)
-        total[:, np.searchsorted(order, dates[inside])] += sums[:, inside]
-    n_rows = int(total[0].sum())
-    if not len(order) or n_rows < min_rows:
-        return dict(ic=None, se=None, t_stat=None, rows=n_rows, dates=len(order))
-    ic = _finite(research_stats.correlation(total.sum(axis=1)))
-    if len(order) < 2 or resamples < 2:
-        return dict(ic=ic, se=None, t_stat=None, rows=n_rows, dates=len(order))
-    rng = np.random.default_rng(seed)
-    draws = rng.integers(0, len(order), size=(resamples, len(order)))
-    sampled = research_stats.correlation(total[:, draws].sum(axis=2))
-    se = _finite(np.nanstd(sampled))
-    t_stat = _finite(ic / se) if ic is not None and se is not None and se > 0.0 else None
-    return dict(ic=ic, se=se, t_stat=t_stat, rows=n_rows, dates=len(order))
 
 
 def screen_features(
@@ -471,22 +429,23 @@ def screen_features(
     min_rows=30,
     resamples=300,
     seed=2026,
+    common_rows=True,
     looks=None,
 ):
     """Screen candidate inputs by date-resampled rank correlation with forward moves.
 
     Strictly restricted to the development period and logged as one look in `looks.jsonl`.
+    When `common_rows=True` (default), compares features on the joint eligible row mask per
+    product and horizon so rankings are not distorted by differing availability.
     """
     root = Path(root)
     product_list = _normalize_products(products)
     horizon_list = _normalize_horizons(horizons)
-    if (
-        isinstance(sample_seconds, bool)
-        or not isinstance(sample_seconds, (int, np.integer))
-        or int(sample_seconds) <= 0
-    ):
-        raise ValueError("sample_seconds must be a positive integer")
-    sample_seconds = int(sample_seconds)
+    sample_seconds = _validate_positive_int(sample_seconds, "sample_seconds")
+    resamples = _validate_positive_int(resamples, "resamples")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError("seed must be an integer")
+    seed = int(seed)
     if (
         isinstance(min_rows, bool)
         or not isinstance(min_rows, (int, np.integer))
@@ -567,24 +526,52 @@ def screen_features(
                 targets={h: np.concatenate(y_buf[h]) for h in horizon_list},
             )
 
+    joint_mask_by_h = {}
+    joint_coverage = {}
+    for h in horizon_list:
+        h_key = str(h)
+        joint_coverage[h_key] = {}
+        joint_mask_by_h[h] = {}
+        for prod in product_list:
+            target_arr = per_product[prod]["targets"][h]
+            target_ok = np.isfinite(target_arr)
+            if common_rows:
+                joint_ok = target_ok.copy()
+                for name in feature_names:
+                    joint_ok &= np.isfinite(per_product[prod]["features"][name])
+                joint_mask_by_h[h][prod] = joint_ok
+                target_count = int(target_ok.sum())
+                kept_count = int(joint_ok.sum())
+                joint_coverage[h_key][prod] = dict(
+                    target_finite_rows=target_count,
+                    joint_rows=kept_count,
+                    dropped_rows=target_count - kept_count,
+                )
+            else:
+                joint_mask_by_h[h][prod] = None
+
     rows_out = []
     for h in horizon_list:
         for name in feature_names:
-            part_by_product = {
-                prod: _ranked_date_sums(
-                    per_product[prod]["features"][name],
-                    per_product[prod]["targets"][h],
-                    per_product[prod]["dates"],
-                    min_rows,
+            part_by_product = {}
+            for prod in product_list:
+                x_arr = per_product[prod]["features"][name]
+                y_arr = per_product[prod]["targets"][h]
+                d_arr = per_product[prod]["dates"]
+                mask = joint_mask_by_h[h][prod]
+                if mask is not None:
+                    x_arr, y_arr, d_arr = x_arr[mask], y_arr[mask], d_arr[mask]
+                part_by_product[prod] = research_stats.ranked_date_sums(
+                    x_arr, y_arr, d_arr, min_rows
                 )
-                for prod in product_list
-            }
             parts = [part_by_product[prod] for prod in product_list]
-            pooled = _pooled_rank_corr(parts, min_rows=min_rows, resamples=resamples, seed=seed)
+            pooled = research_stats.pooled_rank_corr(
+                parts, min_rows=min_rows, resamples=resamples, seed=seed
+            )
             each = {
-                prod: _pooled_rank_corr([part_by_product[prod]], min_rows=min_rows, resamples=1)[
-                    "ic"
-                ]
+                prod: research_stats.pooled_rank_corr(
+                    [part_by_product[prod]], min_rows=min_rows, resamples=1
+                )["ic"]
                 for prod in product_list
             }
             ic = pooled["ic"]
@@ -594,7 +581,13 @@ def screen_features(
             needed = n_requested - 1 if n_requested >= 5 else n_requested
             missing_products = [prod for prod in product_list if each[prod] is None]
             insufficient_coverage = len(prod_ics) < needed
-            if ic is not None and se is not None and not insufficient_coverage:
+            insufficient_bootstrap = bool(pooled["insufficient_bootstrap"])
+            if (
+                ic is not None
+                and se is not None
+                and not insufficient_coverage
+                and not insufficient_bootstrap
+            ):
                 sign = 1 if ic > 0 else -1
                 same_sign = sum((1 if v > 0 else -1) == sign for v in prod_ics if v != 0)
                 passed = bool(abs(ic) >= max(4.0 * se, 0.01) and same_sign >= needed)
@@ -624,6 +617,19 @@ def screen_features(
         )
     )
     used_pins = _dependency_pins(product_list, feature_names, resolved_pins)
+    request = dict(
+        products=product_list,
+        features=feature_names,
+        horizons=list(horizon_list),
+        sample_seconds=sample_seconds,
+        start=start,
+        end=end,
+        min_rows=min_rows,
+        resamples=resamples,
+        seed=seed,
+        common_rows=bool(common_rows),
+        pins=used_pins,
+    )
     report = dict(
         kind="second_screen",
         period="development",
@@ -633,14 +639,22 @@ def screen_features(
         end=max(day_lists[p][-1] for p in product_list),
         horizons=list(horizon_list),
         sample_seconds=sample_seconds,
+        min_rows=min_rows,
+        resamples=resamples,
+        seed=seed,
+        common_rows=bool(common_rows),
+        joint_coverage=joint_coverage if common_rows else None,
+        request=request,
         units="horizon volatility units" if has_vol_all else "ticks",
         pairs_tested=len(rows_out),
         passed=[r for r in rows_out if r["passed"]],
         rows=rows_out,
         declared=(
-            "Pool Spearman rank correlation across products resampling whole clearing dates."
-            " Pass requires |ic| >= max(4 * se, 0.01) and consistent sign across the requested"
-            " product set (all requested products, or n - 1 when n >= 5)."
+            "Pool Spearman rank correlation across products resampling whole clearing dates"
+            + (" on the joint eligible row mask." if common_rows else " per feature.")
+            + " Pass requires complete finite bootstrap draws, |ic| >= max(4 * se, 0.01),"
+            " and consistent sign across the requested product set (all requested products,"
+            " or n - 1 when n >= 5)."
         ),
     )
     payload = json.dumps(report, sort_keys=True, allow_nan=False)
@@ -656,6 +670,11 @@ def screen_features(
         features=feature_names,
         horizons=list(horizon_list),
         sample_seconds=sample_seconds,
+        min_rows=min_rows,
+        resamples=resamples,
+        seed=seed,
+        common_rows=bool(common_rows),
+        request=request,
         pairs_tested=len(rows_out),
         digest=digest_hex,
     )

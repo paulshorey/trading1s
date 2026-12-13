@@ -904,7 +904,7 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     # ES v1 lacks `peer_ZN_mom_60` so `what_followed(["GC", "ES"], ...)` skips ES.
     pin_es_v1 = _make_dataset(store, "ES", gc_days, ("vol_ticks",))
 
-    # 1. Run GC-only screen and GC+ES what-followed on peer_ZN_mom_60 against ZN v1 & ES v1.
+    # 1. Run GC-only screen and GC+ES what-followed with non-default options against ZN v1 & ES v1.
     screen1 = second_screen.screen_features(
         store,
         ["GC"],
@@ -913,6 +913,7 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
         sample_seconds=1,
         min_rows=20,
         resamples=50,
+        seed=777,
         looks=looks_path,
     )
     assert screen1["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
@@ -924,10 +925,13 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
         "peer_ZN_mom_60 > 0.5",
         horizons=(5,),
         sample_seconds=1,
+        cost_ticks=0.25,
         resamples=50,
+        seed=777,
         looks=looks_path,
     )
     assert card1["skipped"] == {"ES": ["peer_ZN_mom_60"]}
+    assert card1["requested_products"] == ["GC", "ES"]
     assert card1["pins"] == {"ES": pin_es_v1, "GC": pin_gc, "ZN": pin_zn_v1}
     assert card1["horizons"]["5"]["match"]["mean"] > 0
 
@@ -965,62 +969,66 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     pin_es_v2 = _make_dataset(store, "ES", gc_days, ("vol_ticks", "peer_ZN_mom_60"))
     assert pin_es_v2 != pin_es_v1
 
-    # 3. Retry both commands via CLI with saved `--pins` and verify exact digest reproduction.
-    saved_screen_pins = json.dumps(screen1["pins"])
-    saved_card_pins = json.dumps(card1["pins"])
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "research",
-            "second-screen",
-            "GC",
-            "--features",
-            "peer_ZN_mom_60",
-            "--horizons",
-            "5",
-            "--sample-seconds",
-            "1",
-            "--min-rows",
-            "20",
-            "--resamples",
-            "50",
-            "--pins",
-            saved_screen_pins,
-            "--store",
-            str(store),
-            "--looks",
-            str(looks_path),
-        ],
-    )
+    # 3. Reconstruct BOTH CLI retries purely from the saved `looks.jsonl` records and verify
+    # exact digest reproduction even after peer & skipped-product `current` pointers advanced.
+    initial_logged = [json.loads(line) for line in looks_path.read_text().splitlines()]
+    assert len(initial_logged) == 2
+    rec_screen, rec_card = initial_logged[0]["request"], initial_logged[1]["request"]
+
+    screen_argv = [
+        "research",
+        "second-screen",
+        *rec_screen["products"],
+        "--features",
+        ",".join(rec_screen["features"]),
+        "--horizons",
+        ",".join(str(h) for h in rec_screen["horizons"]),
+        "--sample-seconds",
+        str(rec_screen["sample_seconds"]),
+        "--min-rows",
+        str(rec_screen["min_rows"]),
+        "--resamples",
+        str(rec_screen["resamples"]),
+        "--seed",
+        str(rec_screen["seed"]),
+        "--pins",
+        json.dumps(rec_screen["pins"]),
+        "--store",
+        str(store),
+        "--looks",
+        str(looks_path),
+    ]
+    if not rec_screen["common_rows"]:
+        screen_argv.append("--per-feature")
+    monkeypatch.setattr(sys, "argv", screen_argv)
     main()
     screen2 = json.loads(capsys.readouterr().out)
     assert screen2["rows"][0]["ic"] == pytest.approx(screen1["rows"][0]["ic"])
 
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "research",
-            "second-what-followed",
-            "GC",
-            "ES",
-            "--where",
-            "peer_ZN_mom_60 > 0.5",
-            "--horizons",
-            "5",
-            "--sample-seconds",
-            "1",
-            "--resamples",
-            "50",
-            "--pins",
-            saved_card_pins,
-            "--store",
-            str(store),
-            "--looks",
-            str(looks_path),
-        ],
-    )
+    card_argv = [
+        "research",
+        "second-what-followed",
+        *rec_card["requested_products"],
+        "--where",
+        rec_card["condition"],
+        "--horizons",
+        ",".join(str(h) for h in rec_card["horizons"]),
+        "--sample-seconds",
+        str(rec_card["sample_seconds"]),
+        "--cost-ticks",
+        str(rec_card["cost_ticks"]),
+        "--resamples",
+        str(rec_card["resamples"]),
+        "--seed",
+        str(rec_card["seed"]),
+        "--pins",
+        json.dumps(rec_card["pins"]),
+        "--store",
+        str(store),
+        "--looks",
+        str(looks_path),
+    ]
+    monkeypatch.setattr(sys, "argv", card_argv)
     main()
     card2 = json.loads(capsys.readouterr().out)
     assert card2["skipped"] == {"ES": ["peer_ZN_mom_60"]}
@@ -1040,9 +1048,9 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     store = tmp_path / "seconds_zero_se"
     looks_path = tmp_path / "looks.jsonl"
     n = 40
-    # Identical perfect monotonic relationship on every clearing date -> ic=1.0, se=0.0.
+    # Identical perfect monotonic relationship on every clearing date -> ic=1.0, se=0.0,
+    # and 100% of bootstrap draws are finite.
     alpha = np.arange(n, dtype=np.float64)
-    # close[i + 2] - close[i] increases strictly with i.
     close = 1_000 + np.cumsum(np.arange(n, dtype=np.int64))
     raw = np.zeros((n, 6), dtype=np.int64)
     raw[:, :4] = close[:, None]
@@ -1067,6 +1075,8 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_multi["dates"] == 3
     assert row_multi["ic"] == pytest.approx(1.0)
     assert row_multi["se"] == pytest.approx(0.0)
+    assert row_multi["finite_bootstrap_draws"] == 50
+    assert row_multi["insufficient_bootstrap"] is False
     assert row_multi["t_stat"] is None
     assert row_multi["passed"] is True
 
@@ -1087,5 +1097,125 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_one["dates"] == 1
     assert row_one["ic"] == pytest.approx(1.0)
     assert row_one["se"] is None
+    assert row_one["insufficient_bootstrap"] is True
     assert row_one["t_stat"] is None
     assert row_one["passed"] is False
+
+    # Two dates where each date individually has constant feature & outcome (low vs high):
+    # single-date bootstrap draws are undefined (NaN), leaving ~50% incomplete draws ->
+    # must withhold pass even though remaining finite draws all have ic=1.0 (zero spread).
+    store_deg = tmp_path / "seconds_degenerate_boot"
+    raw_lo = np.zeros((n, 6), dtype=np.int64)
+    raw_lo[:, :4] = 1_000
+    raw_lo[:, 4] = 1
+    raw_hi = np.zeros((n, 6), dtype=np.int64)
+    raw_hi[:, :4] = (1_000 + np.arange(n, dtype=np.int64))[:, None]
+    raw_hi[:, 4] = 1
+    _make_dataset(
+        store_deg,
+        "GC",
+        [
+            dict(
+                day="2021-10-01",
+                raw=raw_lo,
+                cols=dict(alpha=np.zeros(n), vol_ticks=np.full(n, 2.0)),
+            ),
+            dict(
+                day="2021-10-04",
+                raw=raw_hi,
+                cols=dict(alpha=np.ones(n), vol_ticks=np.full(n, 2.0)),
+            ),
+        ],
+        ("alpha", "vol_ticks"),
+    )
+    rep_deg = second_screen.screen_features(
+        store_deg,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=100,
+        looks=looks_path,
+    )
+    row_deg = rep_deg["rows"][0]
+    assert row_deg["ic"] == pytest.approx(1.0)
+    assert row_deg["finite_bootstrap_draws"] < 100
+    assert row_deg["insufficient_bootstrap"] is True
+    assert row_deg["passed"] is False
+
+    # what_followed with resamples=1 must NOT report bogus 0.0 SE on multi-date means.
+    card_one_draw = second_screen.what_followed(
+        store,
+        ["GC"],
+        "alpha >= 0",
+        horizons=(2,),
+        sample_seconds=1,
+        resamples=1,
+        looks=looks_path,
+    )
+    assert card_one_draw["horizons"]["2"]["match"]["mean_se"] is None
+    assert card_one_draw["horizons"]["2"]["match"]["up_se"] is None
+    assert card_one_draw["horizons"]["2"]["match"]["mean_ticks_se"] is None
+
+
+def test_screen_joint_mask_vs_per_feature_availability(tmp_path):
+    store = tmp_path / "seconds_joint"
+    looks_path = tmp_path / "looks.jsonl"
+    rng = np.random.default_rng(11)
+    n = 60
+    day_specs = []
+    for day in ("2021-10-01", "2021-10-04", "2021-10-05"):
+        full_sig = rng.normal(0.0, 1.0, size=n)
+        partial_sig = full_sig.copy()
+        # Missing on the first half of every session (like a post-confirmation pivot).
+        partial_sig[: n // 2] = np.nan
+        close = np.full(n, 2_000, dtype=np.int64)
+        for i in range(n - 2):
+            close[i + 2] = close[i] + round(4.0 * float(full_sig[i]))
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, :4] = close[:, None]
+        raw[:, 4] = 1
+        day_specs.append(
+            dict(
+                day=day,
+                raw=raw,
+                cols=dict(full_sig=full_sig, partial_sig=partial_sig, vol_ticks=np.full(n, 2.0)),
+            )
+        )
+    _make_dataset(store, "GC", day_specs, ("full_sig", "partial_sig", "vol_ticks"))
+
+    # Default common_rows=True evaluates both features on identical joint rows and reports cost.
+    joint_rep = second_screen.screen_features(
+        store,
+        ["GC"],
+        features=["full_sig", "partial_sig"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=50,
+        looks=looks_path,
+    )
+    assert joint_rep["common_rows"] is True
+    by_feat = {r["feature"]: r for r in joint_rep["rows"]}
+    assert by_feat["full_sig"]["rows"] == by_feat["partial_sig"]["rows"]
+    assert by_feat["full_sig"]["ic"] == pytest.approx(by_feat["partial_sig"]["ic"])
+    cov = joint_rep["joint_coverage"]["2"]["GC"]
+    assert cov["dropped_rows"] == 3 * (n // 2)
+    assert cov["joint_rows"] == by_feat["full_sig"]["rows"]
+
+    # Discovery mode (common_rows=False) allows each feature its own finite rows.
+    per_rep = second_screen.screen_features(
+        store,
+        ["GC"],
+        features=["full_sig", "partial_sig"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=50,
+        common_rows=False,
+        looks=looks_path,
+    )
+    assert per_rep["common_rows"] is False
+    per_by_feat = {r["feature"]: r for r in per_rep["rows"]}
+    assert per_by_feat["full_sig"]["rows"] > per_by_feat["partial_sig"]["rows"]

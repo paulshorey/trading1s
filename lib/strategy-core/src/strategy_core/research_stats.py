@@ -108,3 +108,122 @@ def walk_forward_years(years, first_test, minimum_train=4):
         for test in ordered
         if test >= first_test and sum(y < test for y in ordered) >= minimum_train
     ]
+
+
+def _finite_float(value):
+    return float(value) if value is not None and np.isfinite(value) else None
+
+
+def forward_log_vol(raw, eligible, horizon, vol_ticks, tick):
+    """Log ratio of forward realized 1-minute volatility over `[i, i + horizon]` to `vol_ticks`."""
+    n = len(eligible)
+    out = np.full(n, np.nan, dtype=np.float64)
+    if horizon >= n:
+        return out
+    printed = raw[:, 4] > 0
+    if not printed.any():
+        return out
+    # Forward-fill observed closes so empty seconds contribute zero return rather than price 0.
+    close = raw[:, 3].astype(np.float64)
+    seen = np.where(printed, np.arange(n), 0)
+    last_printed = np.maximum.accumulate(seen)
+    filled = np.where(printed | (last_printed > 0) | printed[0], close[last_printed], np.nan)
+    diffs = np.zeros(n, dtype=np.float64)
+    diffs[1:] = (filled[1:] - filled[:-1]) / float(tick)
+    sq = np.where(np.isfinite(diffs), diffs * diffs, 0.0)
+    prefix = np.r_[0.0, np.cumsum(sq)]
+    sum_sq = prefix[horizon + 1 :] - prefix[1 : n - horizon + 1]
+
+    gaps = np.r_[0, np.cumsum(~eligible)]
+    vol = np.asarray(vol_ticks[:-horizon], dtype=np.float64)
+    ok = (
+        (gaps[horizon + 1 :] == gaps[: n - horizon])
+        & (raw[:-horizon, 4] > 0)
+        & (raw[horizon:, 4] > 0)
+        & np.isfinite(vol)
+        & (vol > 0.0)
+        & (sum_sq > 0.0)
+    )
+    realized = np.sqrt(np.where(ok, sum_sq * (60.0 / horizon), np.nan))
+    with np.errstate(divide="ignore", invalid="ignore"):
+        out[:-horizon] = np.where(ok, np.log(realized / vol), np.nan)
+    return out
+
+
+def ranked_date_sums(x, y, dates, min_rows):
+    """Per-date sums of standardized ranks over jointly finite rows, or None if under-defined."""
+    ok = np.isfinite(x) & np.isfinite(y)
+    if int(ok.sum()) < min_rows:
+        return None
+    rx = rankdata(x[ok])
+    ry = rankdata(y[ok])
+    sx, sy = rx.std(), ry.std()
+    if sx <= 0.0 or sy <= 0.0:
+        return None
+    rx = (rx - rx.mean()) / sx
+    ry = (ry - ry.mean()) / sy
+    return date_sums(rx, ry, dates[ok])
+
+
+def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
+    """JSON-safe pooled Spearman rank correlation with whole-date bootstrap SE and draw counts."""
+    valid = [p for p in parts if p is not None]
+    if not valid:
+        return dict(
+            ic=None,
+            se=None,
+            t_stat=None,
+            rows=0,
+            dates=0,
+            bootstrap_draws=0,
+            finite_bootstrap_draws=0,
+            insufficient_bootstrap=True,
+        )
+    order = np.unique(np.concatenate([p[0] for p in valid]))
+    if keep is not None:
+        order = order[keep(order)]
+    total = np.zeros((6, len(order)), dtype=np.float64)
+    for dates, sums in valid:
+        inside = np.isin(dates, order)
+        total[:, np.searchsorted(order, dates[inside])] += sums[:, inside]
+    n_rows = int(total[0].sum())
+    if not len(order) or n_rows < min_rows:
+        return dict(
+            ic=None,
+            se=None,
+            t_stat=None,
+            rows=n_rows,
+            dates=len(order),
+            bootstrap_draws=0,
+            finite_bootstrap_draws=0,
+            insufficient_bootstrap=True,
+        )
+    ic = _finite_float(correlation(total.sum(axis=1)))
+    if len(order) < 2 or resamples < 2:
+        return dict(
+            ic=ic,
+            se=None,
+            t_stat=None,
+            rows=n_rows,
+            dates=len(order),
+            bootstrap_draws=0,
+            finite_bootstrap_draws=0,
+            insufficient_bootstrap=True,
+        )
+    rng = np.random.default_rng(seed)
+    draws = rng.integers(0, len(order), size=(resamples, len(order)))
+    sampled = correlation(total[:, draws].sum(axis=2))
+    finite_draws = int(np.isfinite(sampled).sum())
+    insufficient_bootstrap = finite_draws < resamples
+    se = _finite_float(np.nanstd(sampled)) if finite_draws >= 2 else None
+    t_stat = _finite_float(ic / se) if ic is not None and se is not None and se > 0.0 else None
+    return dict(
+        ic=ic,
+        se=se,
+        t_stat=t_stat,
+        rows=n_rows,
+        dates=len(order),
+        bootstrap_draws=int(resamples),
+        finite_bootstrap_draws=finite_draws,
+        insufficient_bootstrap=insufficient_bootstrap,
+    )

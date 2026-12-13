@@ -221,7 +221,9 @@ def evaluate_bracket_bar(side, bar_open, bar_high, bar_low, stop_px, target_px):
 
 
 @njit(cache=True)
-def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sides, tick):
+def _forward_bracket_kernel(
+    raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sides, tick, candidates
+):
     n = len(eligible)
     hit_target = np.full(n, np.nan, dtype=np.float64)
     pnl_ticks = np.full(n, np.nan, dtype=np.float64)
@@ -238,6 +240,8 @@ def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_
     sqrt_scale = math.sqrt(horizon / 60.0)
     limit = n - horizon
     for i in range(limit):
+        if not candidates[i]:
+            continue
         way = sides[i]
         if way == 0:
             continue
@@ -294,7 +298,9 @@ def _forward_bracket_kernel(raw, eligible, vol_ticks, horizon, stop_vol, target_
     return hit_target, pnl_ticks, exit_reason, ambiguous
 
 
-def forward_bracket(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, side, tick):
+def forward_bracket(
+    raw, eligible, vol_ticks, horizon, stop_vol, target_vol, side, tick, *, candidates=None
+):
     """Strictly causal same-day close-based volatility-scaled bracket excursion labels (no fills).
 
     Measures two-sided first-passage outcomes starting at the decision close `raw[i, 3]`
@@ -306,7 +312,8 @@ def forward_bracket(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sid
     printed bar checks its opening print against both barriers first (filling at open with
     `ambiguous=False` if the open already crossed a barrier); otherwise intrabar high/low
     touches use conservative stop-first resolution and mark simultaneous touches
-    `ambiguous=True`.
+    `ambiguous=True`. When `candidates` (boolean mask of length `n`) is given, only marked
+    rows are scanned while preserving full coverage checks across `[i, i + horizon]`.
 
     Returns `(hit_target, pnl_ticks, exit_reason, ambiguous)`.
     """
@@ -334,6 +341,13 @@ def forward_bracket(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sid
         if sides.shape != (n,) or not np.isin(sides, (-1, 0, 1)).all():
             raise ValueError("side array must have length n with values in {-1, 0, 1}")
 
+    if candidates is None:
+        cand_arr = np.ones(n, dtype=np.bool_)
+    else:
+        cand_arr = np.ascontiguousarray(candidates, dtype=np.bool_)
+        if cand_arr.shape != (n,):
+            raise ValueError("candidates mask must have shape (n,)")
+
     return _forward_bracket_kernel(
         raw_arr,
         elig_arr,
@@ -343,6 +357,7 @@ def forward_bracket(raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sid
         float(target_vol),
         sides,
         float(tick),
+        cand_arr,
     )
 
 

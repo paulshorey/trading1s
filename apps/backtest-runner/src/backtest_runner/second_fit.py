@@ -419,6 +419,7 @@ def run(
                 tv,
                 strategy.side,
                 tick,
+                candidates=signal,
             )
             keep = signal & np.isfinite(hit) & np.isfinite(pnl)
             y = hit[keep]
@@ -432,13 +433,17 @@ def run(
                 stop_dist=np.maximum(1.0, np.rint(sv * scale)),
                 target_dist=np.maximum(1.0, np.rint(tv * scale)),
             )
-        x, _ = second_model.build_lagged_matrix(rows.values, names, checked_lags, keep)
+        keep_idx = np.flatnonzero(keep)
+        x, _ = second_model.build_lagged_matrix(rows.values, names, checked_lags, keep_idx)
         if len(x):
-            finite = np.all(np.isfinite(x), axis=1)
-            x = x[finite]
-            y = y[finite]
+            lag_ok = np.all(np.isfinite(x), axis=1)
+            for lag in checked_lags:
+                shifted = keep_idx - lag
+                lag_ok &= (shifted >= 0) & rows.eligible[np.maximum(shifted, 0)]
+            x = x[lag_ok]
+            y = y[lag_ok]
             if extra is not None:
-                extra = {k: v[finite] for k, v in extra.items()}
+                extra = {k: v[lag_ok] for k, v in extra.items()}
         loaded[day] = (x, y, extra)
 
     identity = dict(

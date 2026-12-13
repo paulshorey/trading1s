@@ -235,6 +235,24 @@ def test_forward_bracket_open_first_and_tick_grid_quantization():
     )
     assert rm_ties["spearman"] == pytest.approx(1.0)
 
+    # Sparse `candidates` mask preserves exact outputs on selected rows and skips others.
+    cand = np.zeros(n, dtype=bool)
+    cand[0] = True
+    hc, pc, rc, ac = second_model.forward_bracket(
+        raw_long,
+        eligible,
+        vol,
+        horizon=3,
+        stop_vol=1.0,
+        target_vol=2.0,
+        side=1,
+        tick=1,
+        candidates=cand,
+    )
+    assert hc[0] == hit_l[0] and pc[0] == pytest.approx(pnl_l[0]) and rc[0] == rsn_l[0]
+    assert ac[0] == amb_l[0] and not ac[1:].any()
+    assert np.isnan(hc[1:]).all() and (rc[1:] == second_model.EXIT_NONE).all()
+
 
 def test_gbdt_regressor_and_classifier_learn_nonlinear_patterns_with_nans():
     rng = np.random.default_rng(42)
