@@ -120,10 +120,19 @@ def main() -> None:
     screen_cmd.add_argument("--min-rows", type=int, default=30)
     screen_cmd.add_argument("--resamples", type=int, default=300)
     screen_cmd.add_argument("--seed", type=int, default=2026)
-    screen_cmd.add_argument(
-        "--per-feature",
+    screen_mode = screen_cmd.add_mutually_exclusive_group()
+    screen_mode.add_argument(
+        "--common-rows",
+        dest="common_rows",
         action="store_true",
-        help="Evaluate each feature on its own finite rows instead of the joint eligible mask",
+        default=None,
+        help="Compare explicit --features on the joint eligible row mask and product set",
+    )
+    screen_mode.add_argument(
+        "--per-feature",
+        dest="common_rows",
+        action="store_false",
+        help="Evaluate each feature on its own finite rows (default when --features is omitted)",
     )
     screen_cmd.add_argument(
         "--pins", help='JSON object mapping product to revision, e.g. \'{"GC":"..."}\''
@@ -439,7 +448,7 @@ def main() -> None:
                 min_rows=args.min_rows,
                 resamples=args.resamples,
                 seed=args.seed,
-                common_rows=not args.per_feature,
+                common_rows=args.common_rows,
                 looks=args.looks,
             )
             print(json.dumps(report, indent=2))

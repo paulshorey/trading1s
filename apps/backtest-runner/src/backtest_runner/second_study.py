@@ -137,7 +137,9 @@ class Strategy:
 
     def decisions(self, day):
         rows = self.data.day(day, self.required)
-        match, defined = conditions.evaluate(self.clauses, rows.values.__getitem__)
+        match, defined = conditions.evaluate(
+            self.clauses, rows.values.__getitem__, eligible=rows.eligible
+        )
         ready = rows.ready(self.required) & defined
         ordinal = self.days[day]["first"] + np.arange(len(ready))
         signal = ready & match & (ordinal % self.stride == 0)

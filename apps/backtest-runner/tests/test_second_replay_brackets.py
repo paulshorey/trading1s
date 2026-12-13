@@ -669,6 +669,100 @@ def test_bracket_replay_tracks_coverage_interruptions_and_delayed_roll_recovery(
     assert rep_c["coverage_interrupted_net_ticks"] == pytest.approx(2.5)
 
 
+def test_bracket_replay_same_delivery_time_and_session_end_after_unknown(tmp_path):
+    n = 15
+    vol = np.full(n, 2.0 * np.sqrt(60.0 / 5.0), dtype=np.float64)
+
+    # Day 1 (same delivery 2021-12):
+    # Trade 1: signal at 0 -> enter bar 1 open (1000, due=ordinal 7 -> bar 6). Bar 2 unknown
+    # coverage, bars 3..5 no prints, first print arrives at bar 6 (expiry, open=1002).
+    # Must close at bar 6 start (6*SECOND) with exit_reason="time", crossed_unknown=True.
+    # Trade 2: signal at 7 -> enter bar 8 open (1000, due=ordinal 14). Bar 9 unknown coverage,
+    # bars 10..14 no prints -> stays open into Day 2 (same delivery 2021-12).
+    raw1 = np.zeros((n, 6), dtype=np.int64)
+    raw1[1, :4] = 1_000
+    raw1[1, 4] = 1
+    raw1[2, 5] = 1
+    raw1[6, :4] = 1_002
+    raw1[6, 4] = 1
+    raw1[8, :4] = 1_000
+    raw1[8, 4] = 1
+    raw1[9, 5] = 1
+    gate1 = np.zeros(n, dtype=np.float64)
+    gate1[0] = 1.0
+    gate1[7] = 1.0
+
+    # Day 2 (same delivery 2021-12): bar 0 opens at 997 -> session_end exit at 86400*SECOND.
+    raw2 = np.zeros((n, 6), dtype=np.int64)
+    raw2[:, :4] = 997
+    raw2[:, 4] = 1
+    gate2 = np.zeros(n, dtype=np.float64)
+
+    pin = _make_dataset(
+        tmp_path,
+        "GC",
+        [
+            dict(
+                day="2021-11-23",
+                raw=raw1,
+                cols=dict(gate=gate1, vol_ticks=vol),
+                symbol="GCZ1",
+                delivery="2021-12",
+            ),
+            dict(
+                day="2021-11-24",
+                raw=raw2,
+                cols=dict(gate=gate2, vol_ticks=vol),
+                symbol="GCZ1",
+                delivery="2021-12",
+            ),
+        ],
+        ("gate", "vol_ticks"),
+    )
+    cfg = tmp_path / "same_deliv_gap.json"
+    cfg.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin},
+                condition="gate = 1",
+                inputs=["gate"],
+                start="2021-11-23",
+                end="2021-11-24",
+                horizon_seconds=5,
+                round_trip_ticks=0.5,
+                stop_vol=1.0,
+                target_vol=2.0,
+            )
+        )
+    )
+    run_path = second_study.run(tmp_path, cfg, tmp_path / "runs", replay=True)
+    report = json.loads(run_path.read_text())
+    trades = [
+        json.loads(line) for line in (run_path.parent / "trades.jsonl").read_text().splitlines()
+    ]
+    assert len(trades) == 2
+    assert trades[0]["exit_reason"] == "time"
+    assert trades[0]["crossed_unknown"] is True
+    assert trades[0]["exit_ns"] == 6 * SECOND
+    assert trades[0]["exit_price"] == 1_002
+    assert trades[0]["gross_ticks"] == pytest.approx(2.0)
+
+    assert trades[1]["exit_reason"] == "session_end"
+    assert trades[1]["crossed_unknown"] is True
+    assert trades[1]["exit_ns"] == 86_400 * SECOND
+    assert trades[1]["exit_price"] == 997
+    assert trades[1]["gross_ticks"] == pytest.approx(-3.0)
+
+    assert report["verified_trades"] == 0
+    assert report["trades"] == 0
+    assert report["gross_ticks"] == pytest.approx(0.0)
+    assert report["net_ticks"] == pytest.approx(0.0)
+    assert report["coverage_interrupted_trades"] == 2
+    assert report["coverage_interrupted_gross_ticks"] == pytest.approx(-1.0)
+    assert report["coverage_interrupted_net_ticks"] == pytest.approx(-2.0)
+
+
 def test_bracket_replay_open_first_mirrored_and_tick_grid_quantization(tmp_path):
     n = 12
     # Fractional horizon_vol=1.4 -> stop_vol=1.0 => 1 tick, target_vol=1.15 => round(1.61)=2 ticks.
@@ -1040,6 +1134,9 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     assert len(logged) == 4
     assert logged[0]["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
     assert logged[1]["pins"] == {"ES": pin_es_v1, "GC": pin_gc, "ZN": pin_zn_v1}
+    assert logged[0]["provenance"]["code"]["research_stats.py"]
+    assert logged[0]["provenance"]["uv_lock_sha"]
+    assert logged[1]["provenance"]["code"]["conditions.py"]
     assert logged[2]["digest"] == logged[0]["digest"]
     assert logged[3]["digest"] == logged[1]["digest"]
 
@@ -1219,3 +1316,189 @@ def test_screen_joint_mask_vs_per_feature_availability(tmp_path):
     assert per_rep["common_rows"] is False
     per_by_feat = {r["feature"]: r for r in per_rep["rows"]}
     assert per_by_feat["full_sig"]["rows"] > per_by_feat["partial_sig"]["rows"]
+
+
+def test_screen_catalog_default_handles_all_nan_column_and_joint_uses_common_products(tmp_path):
+    store = tmp_path / "seconds_catalog"
+    looks_path = tmp_path / "looks.jsonl"
+    rng = np.random.default_rng(55)
+    n = 60
+    products = ("GC", "ES", "NQ", "CL", "ZN")
+    for prod in products:
+        specs = []
+        for day in ("2021-10-01", "2021-10-04", "2021-10-05"):
+            feat_b = rng.normal(0.0, 1.0, size=n)
+            # Feature A matches B on 4 products but is finite & constant on ES.
+            feat_a = np.ones(n, dtype=np.float64) if prod == "ES" else feat_b.copy()
+            close = np.full(n, 3_000, dtype=np.int64)
+            for i in range(n - 2):
+                close[i + 2] = close[i] + round(4.0 * float(feat_b[i]))
+            raw = np.zeros((n, 6), dtype=np.int64)
+            raw[:, :4] = close[:, None]
+            raw[:, 4] = 1
+            specs.append(
+                dict(
+                    day=day,
+                    raw=raw,
+                    cols=dict(
+                        feat_a=feat_a,
+                        feat_b=feat_b,
+                        globex_halt_until=np.full(n, np.nan),
+                        vol_ticks=np.full(n, 2.0),
+                    ),
+                )
+            )
+        _make_dataset(store, prod, specs, ("feat_a", "feat_b", "globex_halt_until", "vol_ticks"))
+
+    # 1. Default catalog discovery (`features=None`) must NOT zero out observed features even
+    # when an all-NaN feature (like `globex_halt.until`) is in the common catalog.
+    cat_rep = second_screen.screen_features(
+        store,
+        ["GC", "ES"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=40,
+        looks=looks_path,
+    )
+    assert cat_rep["common_rows"] is False
+    cat_by_feat = {r["feature"]: r for r in cat_rep["rows"]}
+    assert cat_by_feat["feat_b"]["rows"] > 0 and cat_by_feat["feat_b"]["passed"] is True
+    assert cat_by_feat["globex_halt_until"]["rows"] == 0
+
+    # 2. Explicit joint mode without `--features` is refused before logging.
+    looks_before = len(looks_path.read_text().splitlines())
+    with pytest.raises(ValueError, match="explicit features"):
+        second_screen.screen_features(
+            store,
+            ["GC", "ES"],
+            horizons=(2,),
+            sample_seconds=1,
+            common_rows=True,
+            looks=looks_path,
+        )
+    # Explicit joint mode with an all-NaN feature names the culprit before logging.
+    with pytest.raises(ValueError, match="globex_halt_until"):
+        second_screen.screen_features(
+            store,
+            ["GC", "ES"],
+            features=["feat_b", "globex_halt_until"],
+            horizons=(2,),
+            sample_seconds=1,
+            looks=looks_path,
+        )
+    assert len(looks_path.read_text().splitlines()) == looks_before
+
+    # 3. Five-product joint comparison: feat_a is constant on ES while feat_b varies on all 5.
+    # Joint mode must pool BOTH features over the same 4-product set while keeping per-product ICs.
+    joint_5 = second_screen.screen_features(
+        store,
+        list(products),
+        features=["feat_a", "feat_b"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=40,
+        looks=looks_path,
+    )
+    assert joint_5["common_rows"] is True
+    j5 = {r["feature"]: r for r in joint_5["rows"]}
+    expected_pool = ["GC", "NQ", "CL", "ZN"]
+    assert j5["feat_a"]["pooled_products"] == expected_pool
+    assert j5["feat_b"]["pooled_products"] == expected_pool
+    assert j5["feat_a"]["excluded_from_pool"] == ["ES"]
+    assert j5["feat_b"]["excluded_from_pool"] == ["ES"]
+    assert j5["feat_a"]["rows"] == j5["feat_b"]["rows"]
+    assert j5["feat_a"]["ic"] == pytest.approx(j5["feat_b"]["ic"])
+    assert j5["feat_a"]["products"]["ES"] is None
+    assert j5["feat_b"]["products"]["ES"] is not None
+
+
+def test_temporal_condition_rejects_degraded_source_second_across_study_fit_replay_and_summary(
+    tmp_path,
+):
+    from backtest_runner import second_fit
+
+    store = tmp_path / "seconds_temporal"
+    looks_path = tmp_path / "looks.jsonl"
+    n = 15
+    # gate is finite & positive ONLY on degraded second 3 (raw[3, 5] = 1), and 0 everywhere else.
+    # `was_true(gate > 0, 1)` MUST NOT match eligible second 4 because source second 3 is degraded.
+    day_specs = []
+    for day in ("2021-10-01", "2021-10-04"):
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, :4] = (1_000 + np.arange(n, dtype=np.int64))[:, None]
+        raw[:, 4] = 1
+        raw[3, 5] = 1  # degraded coverage on second 3
+        gate = np.zeros(n, dtype=np.float64)
+        gate[3] = 5.0  # finite positive value on degraded second 3!
+        gate[8] = 5.0  # valid positive value on eligible second 8 (matches rows 8 and 9)
+        day_specs.append(
+            dict(
+                day=day,
+                raw=raw,
+                cols=dict(gate=gate, sig=np.arange(n, dtype=np.float64), vol_ticks=np.full(n, 2.0)),
+            )
+        )
+    pin = _make_dataset(store, "GC", day_specs, ("gate", "sig", "vol_ticks"))
+    spec = dict(
+        product="GC",
+        pins={"GC": pin},
+        condition="was_true(gate > 0, 1)",
+        inputs=["sig"],
+        start="2021-10-01",
+        end="2021-10-04",
+        horizon_seconds=2,
+        round_trip_ticks=0.0,
+    )
+    cfg = tmp_path / "temporal.json"
+    cfg.write_text(json.dumps(spec))
+
+    # 1. Study & Replay: only rows 8 and 9 match per day (NOT row 4!).
+    study_path = second_study.run(store, cfg, tmp_path / "study", replay=False)
+    study_rep = json.loads(study_path.read_text())
+    assert study_rep["counts"]["matched"] == 4  # 2 per day (rows 8 and 9)
+    day1_ends = np.load(study_path.parent / "2021-10-01.npz")["end_ns"]
+    assert day1_ends.tolist() == [9 * SECOND, 10 * SECOND]
+
+    replay_path = second_study.run(store, cfg, tmp_path / "replay", replay=True)
+    trades = [
+        json.loads(line) for line in (replay_path.parent / "trades.jsonl").read_text().splitlines()
+    ]
+    assert all(t["decision_ns"] != 5 * SECOND for t in trades)
+
+    # 2. Fit (ridge & GBDT): both train and test see only rows 8 and 9 (2 per day).
+    fit_ridge = json.loads(
+        second_fit.run(
+            store,
+            cfg,
+            tmp_path / "fit_r",
+            test_start=date(2021, 10, 4),
+            model_type="ridge",
+            target="ticks",
+        ).read_text()
+    )
+    fit_gbdt = json.loads(
+        second_fit.run(
+            store,
+            cfg,
+            tmp_path / "fit_g",
+            test_start=date(2021, 10, 4),
+            model_type="gbdt",
+            target="ticks",
+        ).read_text()
+    )
+    assert fit_ridge["train_examples"] == fit_gbdt["train_examples"] == 2
+    assert fit_ridge["test_examples"] == fit_gbdt["test_examples"] == 2
+
+    # 3. what_followed: matches only rows 8 and 9 per day (4 total, NOT row 4!).
+    card = second_screen.what_followed(
+        store,
+        ["GC"],
+        "was_true(gate > 0, 1)",
+        horizons=(2,),
+        sample_seconds=1,
+        resamples=40,
+        looks=looks_path,
+    )
+    assert card["matches"] == 4

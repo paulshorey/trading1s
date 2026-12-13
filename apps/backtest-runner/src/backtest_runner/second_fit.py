@@ -396,7 +396,9 @@ def run(
     loaded = {}
     for day in all_days:
         rows = strategy.data.day(day, fetch_required)
-        match, defined = conditions.evaluate(strategy.clauses, rows.values.__getitem__)
+        match, defined = conditions.evaluate(
+            strategy.clauses, rows.values.__getitem__, eligible=rows.eligible
+        )
         base_ready = rows.ready(current_prereqs) & defined
         if is_bracket:
             vol_cur = np.asarray(rows.values["vol_ticks"], dtype=np.float64)
