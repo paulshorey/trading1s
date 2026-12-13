@@ -26,13 +26,22 @@ def revisions(root):
 
 
 @lru_cache(maxsize=64)
-def manifest(root, product, revision):
-    if not re.fullmatch(r"[A-Z0-9]{1,8}", product) or not re.fullmatch(r"[a-f0-9]{64}", revision):
-        raise ValueError("Invalid product or revision")
-    data = json.loads((root / product / (revision + ".json")).read_text())
+def _manifest_cached(path, identity, product, revision):
+    del identity
+    data = json.loads(path.read_text())
     if data["format"] != FORMAT or data["product"] != product or fingerprint(data) != revision:
         raise ValueError("Invalid decision dataset")
     return data
+
+
+def manifest(root, product, revision):
+    if not re.fullmatch(r"[A-Z0-9]{1,8}", product) or not re.fullmatch(r"[a-f0-9]{64}", revision):
+        raise ValueError("Invalid product or revision")
+    path = Path(root) / product / (revision + ".json")
+    st = path.stat()
+    return _manifest_cached(
+        path, (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size), product, revision
+    )
 
 
 @lru_cache(maxsize=1024)

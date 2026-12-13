@@ -323,7 +323,7 @@ def test_load_trades_non_bracket_replay_derives_exit_price_and_gross_ticks(tmp_p
     assert tr["target_price"] is None
     assert tr["gross_ticks"] == pytest.approx(3.0)
     assert tr["net_ticks"] == pytest.approx(2.5)
-    assert tr["exit_reason"] == "time"
+    assert tr["exit_reason"] is None
 
 
 def test_load_trades_rejects_non_development_and_invalid_runs(tmp_path):
@@ -430,8 +430,9 @@ def test_load_trades_rejects_non_development_and_invalid_runs(tmp_path):
 def test_second_data_route_runs_and_trades(tmp_path):
     runs_root = tmp_path / "runs"
     run_id, start_s, _ = _publish_bracket_replay(tmp_path, runs_root, product="GC", side=1)
+    store = tmp_path / "store_GC_1"
 
-    runs_resp = second_data.route("runs", {"product": ["GC"]}, runs_root=runs_root)
+    runs_resp = second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)
     assert runs_resp["product"] == "GC"
     assert [r["id"] for r in runs_resp["runs"]] == [run_id]
 
@@ -443,6 +444,7 @@ def test_second_data_route_runs_and_trades(tmp_path):
             "end": [str(start_s + 30)],
             "limit": ["2"],
         },
+        root=store,
         runs_root=runs_root,
     )
     assert trades_resp["run_id"] == run_id
@@ -455,6 +457,7 @@ def test_second_data_route_runs_and_trades(tmp_path):
     meta_resp = second_data.route(
         "trades",
         {"run": [run_id], "meta": ["1"]},
+        root=store,
         runs_root=runs_root,
     )
     assert meta_resp["trades"] == []
@@ -471,6 +474,7 @@ def test_second_data_route_runs_and_trades(tmp_path):
             "limit": ["2"],
             "meta": ["0"],
         },
+        root=store,
         runs_root=runs_root,
     )
     assert len(window_only_resp["trades"]) == 2
@@ -478,10 +482,14 @@ def test_second_data_route_runs_and_trades(tmp_path):
     assert window_only_resp["trade_entry_t"] == []
 
     with pytest.raises(ValueError, match="Invalid meta flag"):
-        second_data.route("trades", {"run": [run_id], "meta": ["2"]}, runs_root=runs_root)
+        second_data.route(
+            "trades", {"run": [run_id], "meta": ["2"]}, root=store, runs_root=runs_root
+        )
 
     with pytest.raises(FileNotFoundError):
-        second_data.route("runs", {"product": ["GC"]}, method="POST", runs_root=runs_root)
+        second_data.route(
+            "runs", {"product": ["GC"]}, root=store, method="POST", runs_root=runs_root
+        )
 
 
 def test_overnight_entry_cross_session_roll_recovery_and_overlay_delivery_identity(tmp_path):
@@ -719,3 +727,183 @@ def test_cached_validation_expires_when_report_or_ledger_changes(tmp_path):
     report_path.write_text(json.dumps(report))
     with pytest.raises(ValueError, match="development"):
         second_runs.load_trades(runs_root, run_id)
+
+
+def test_manifest_required_on_route_and_replacement_revalidated(tmp_path):
+    runs_root = tmp_path / "runs"
+    run_id, start_s, pin = _publish_bracket_replay(tmp_path, runs_root, product="GC", side=1)
+    store = tmp_path / "store_GC_1"
+    run_dir = runs_root / run_id
+    manifest_path = store / "GC" / f"{pin}.json"
+    orig_manifest = manifest_path.read_text()
+    ledger_path = run_dir / "trades.jsonl"
+    orig_ledger = ledger_path.read_text()
+
+    # 1. Warm caches on the valid run.
+    assert second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+    assert (
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)[
+            "total_trades"
+        ]
+        == 3
+    )
+
+    # 2. Tamper exit_ns to stay inside CME scheduled hours (+5 min) but outside the pinned
+    #    dataset's 30s segment -> must fail while manifest exists AND stay rejected if manifest
+    #    is subsequently removed.
+    rows = [json.loads(line) for line in orig_ledger.splitlines() if line.strip()]
+    rows[2]["exit_ns"] = (start_s + 300) * SECOND
+    ledger_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    with pytest.raises(ValueError, match="pinned dataset segments"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+
+    manifest_path.unlink()
+    with pytest.raises(FileNotFoundError, match="Pinned dataset manifest not found"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+
+    # 3. Restore valid ledger, but replace manifest in-place with altered content -> inner
+    #    second_data.manifest() cache must detect replacement and reject fingerprint mismatch.
+    ledger_path.write_text(orig_ledger)
+    bad_manifest = json.loads(orig_manifest)
+    bad_manifest["edition"] = "tampered-edition"
+    manifest_path.write_text(json.dumps(bad_manifest))
+    with pytest.raises(ValueError, match="Invalid decision dataset"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+
+    # 4. Only restoring the original manifest allows both endpoints to succeed again.
+    manifest_path.write_text(orig_manifest)
+    assert [
+        r["id"]
+        for r in second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)[
+            "runs"
+        ]
+    ] == [run_id]
+    assert (
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)[
+            "total_trades"
+        ]
+        == 3
+    )
+
+
+def test_truncated_or_mismatched_ledger_rejected_and_recovers(tmp_path):
+    runs_root = tmp_path / "runs"
+    run_id, _, _ = _publish_bracket_replay(tmp_path, runs_root, product="GC", side=1)
+    store = tmp_path / "store_GC_1"
+    ledger_path = runs_root / run_id / "trades.jsonl"
+    orig_lines = ledger_path.read_text().splitlines()
+    assert len(orig_lines) == 3
+
+    # Drop final complete trade line -> both discovery and trades must reject the discrepancy.
+    ledger_path.write_text("\n".join(orig_lines[:2]) + "\n")
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+    with pytest.raises(ValueError, match="Trade ledger count does not match"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
+    # Keep 3 rows but alter verified net_ticks -> rejected by net-ticks reconciliation.
+    rows = [json.loads(line) for line in orig_lines]
+    rows[0]["net_ticks"] += 5.0
+    ledger_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    with pytest.raises(ValueError, match="Verified net ticks do not match"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
+    # Restore original ledger -> both endpoints succeed again.
+    ledger_path.write_text("\n".join(orig_lines) + "\n")
+    assert [
+        r["id"]
+        for r in second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)[
+            "runs"
+        ]
+    ] == [run_id]
+    assert (
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)[
+            "total_trades"
+        ]
+        == 3
+    )
+
+
+def test_non_bracket_roll_recovery_preserves_unknown_exit_reason(tmp_path):
+    tick = int(0.1 * PX)
+    n = 10
+    day1_s = int(datetime(2021, 11, 22, 23, 5, 0, tzinfo=UTC).timestamp())
+    raw1 = np.zeros((n, 6), dtype=np.int64)
+    raw1[3, :4] = int(1000.0 * PX)
+    raw1[3, 4] = 1
+    gate1 = np.zeros(n, dtype=np.float64)
+    gate1[2] = 1.0
+
+    day2_s = int(datetime(2021, 11, 24, 14, 0, 0, tzinfo=UTC).timestamp())
+    raw2 = np.zeros((n, 6), dtype=np.int64)
+    raw2[:, :4] = int(2000.0 * PX)
+    raw2[:, 4] = 1
+    gate2 = np.zeros(n, dtype=np.float64)
+
+    store = tmp_path / "store_nb_roll"
+    pin = _make_dataset(
+        store,
+        "GC",
+        [
+            dict(
+                day="2021-11-23",
+                start_s=day1_s,
+                raw=raw1,
+                cols=dict(gate=gate1),
+                symbol="GCZ1",
+                delivery="2021-12",
+            ),
+            dict(
+                day="2021-11-24",
+                start_s=day2_s,
+                raw=raw2,
+                cols=dict(gate=gate2),
+                symbol="GCG2",
+                delivery="2022-02",
+                first_other_opens={"2021-12": [1, int(1003.0 * PX)]},
+            ),
+        ],
+        ("gate",),
+        tick=tick,
+    )
+    cfg = tmp_path / "nb_roll.json"
+    cfg.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin},
+                condition="gate = 1",
+                inputs=["gate"],
+                start="2021-11-23",
+                end="2021-11-24",
+                horizon_seconds=6,
+                side=1,
+                round_trip_ticks=0.0,
+            )
+        )
+    )
+    runs_root = tmp_path / "runs_nb"
+    run_path = second_study.run(store, cfg, runs_root, replay=True)
+    run_id = run_path.parent.name
+
+    loaded = second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+    assert loaded["total_trades"] == 1
+    tr = loaded["trades"][0]
+    assert tr["symbol"] == "GCZ1"
+    assert tr["entry_price"] == pytest.approx(1000.0)
+    assert tr["exit_price"] == pytest.approx(1003.0)
+    assert tr["exit_reason"] is None

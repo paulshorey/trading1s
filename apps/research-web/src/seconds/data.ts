@@ -194,7 +194,7 @@ export type ReplayTrade = {
   target_price: number | null;
   net_ticks: number | null;
   gross_ticks: number | null;
-  exit_reason: string;
+  exit_reason: string | null;
   ambiguous: boolean;
   crossed_unknown: boolean;
   symbol: string | null;

@@ -122,6 +122,7 @@ export function pivotOverlayLayers(
         y1: p.level,
         color: PIVOT_COLOR + "99",
         dash: [2, 2],
+        knownAt: p.confirmed_t,
       });
     }
     if (confirmedOk) {
@@ -133,6 +134,7 @@ export function pivotOverlayLayers(
         color: PIVOT_COLOR,
         hollow: true,
         text: extremeOk ? undefined : label,
+        knownAt: p.confirmed_t,
       });
     }
     if (extremeOk) {
@@ -143,6 +145,7 @@ export function pivotOverlayLayers(
         color: PIVOT_COLOR,
         size: 4.5,
         text: label,
+        knownAt: p.confirmed_t,
       });
     }
   }

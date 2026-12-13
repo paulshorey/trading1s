@@ -232,6 +232,10 @@ export class TimeChartEngine {
     this.animation = requestAnimationFrame(tick);
   }
 
+  private rightEdgeT(): number {
+    return Math.floor(this.axis.toT(Math.min(this.axis.total, this.view.u1)));
+  }
+
   private clamp(view: View): View {
     const total = Math.max(1, this.axis.total);
     const least = Math.min(total, this.options.minSpan ?? 30);
@@ -367,7 +371,14 @@ export class TimeChartEngine {
       } else if (layer.type === "markers" && layer.scale) {
         const t0 = this.axis.toT(this.view.u0);
         const t1 = this.axis.toT(this.view.u1);
-        for (const m of layer.items) if (m.t >= t0 && m.t <= t1) add(m.y);
+        const edgeT = this.rightEdgeT();
+        for (const m of layer.items)
+          if (
+            m.t >= t0 &&
+            m.t <= t1 &&
+            (m.knownAt === undefined || m.knownAt <= edgeT)
+          )
+            add(m.y);
       }
     }
     if (min > max) return [0, 1];
@@ -720,8 +731,10 @@ export class TimeChartEngine {
           }
         }
         break;
-      case "segments":
+      case "segments": {
+        const edgeT = this.rightEdgeT();
         for (const s of layer.items) {
+          if (s.knownAt !== undefined && s.knownAt > edgeT) continue;
           const x0 = this.xt(s.t0);
           const x1 = this.xt(s.t1);
           if (Math.max(x0, x1) < 0 || Math.min(x0, x1) > rect.width) continue;
@@ -735,13 +748,17 @@ export class TimeChartEngine {
           ctx.setLineDash([]);
         }
         break;
-      case "markers":
+      }
+      case "markers": {
+        const edgeT = this.rightEdgeT();
         for (const m of layer.items) {
+          if (m.knownAt !== undefined && m.knownAt > edgeT) continue;
           const x = this.xt(m.t);
           if (x < -12 || x > rect.width + 12) continue;
           this.marker(ctx, m, x, this.y(laid, m.y));
         }
         break;
+      }
       case "hlines":
         for (const line of layer.items) {
           const y = Math.round(this.y(laid, line.y)) + 0.5;
@@ -1007,8 +1024,10 @@ export class TimeChartEngine {
             (laid.max - laid.min);
       for (const layer of laid.pane.layers) {
         if (layer.type === "markers") {
+          const edgeT = this.rightEdgeT();
           for (const m of layer.items) {
             if (m.data === undefined) continue;
+            if (m.knownAt !== undefined && m.knownAt > edgeT) continue;
             const x = this.xt(m.t);
             if (Math.abs(x - p.x) > HIT + (m.size ?? 5)) continue;
             const y = this.y(laid, m.y);

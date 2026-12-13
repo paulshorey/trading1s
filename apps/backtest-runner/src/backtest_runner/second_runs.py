@@ -378,6 +378,10 @@ def _load_validated_run_cached(
             symbol_raw = raw.get("symbol")
             if symbol_raw is not None and not isinstance(symbol_raw, str):
                 raise ValueError("Trade entry has invalid symbol")
+            raw_exit_reason = raw.get("exit_reason")
+            if raw_exit_reason is not None and not isinstance(raw_exit_reason, str):
+                raise ValueError("Trade entry has invalid exit_reason")
+            exit_reason = raw_exit_reason if raw_exit_reason else None
             all_trades.append(
                 dict(
                     decision_t=decision_ns // SECOND,
@@ -390,7 +394,7 @@ def _load_validated_run_cached(
                     target_price=_px_to_float(raw.get("target_price"), "target_price"),
                     net_ticks=net_ticks,
                     gross_ticks=gross_ticks,
-                    exit_reason=str(raw.get("exit_reason", "time")),
+                    exit_reason=exit_reason,
                     ambiguous=bool(raw.get("ambiguous", False)),
                     crossed_unknown=crossed_unknown,
                     symbol=symbol_raw,
@@ -405,14 +409,31 @@ def _load_validated_run_cached(
     trade_exit_t: list[int] = []
     trade_symbols: list[str | None] = []
     cum_net = 0.0
+    verified_count = 0
     for trade in all_trades:
         trade_entry_t.append(trade["entry_t"])
         trade_exit_t.append(trade["exit_t"])
         trade_symbols.append(trade["symbol"])
-        if not trade["crossed_unknown"] and trade["net_ticks"] is not None:
+        if not trade["crossed_unknown"]:
+            verified_count += 1
+            if trade["net_ticks"] is None:
+                raise ValueError("Verified trade entry is missing net_ticks")
             cum_net += trade["net_ticks"]
             equity_t.append(trade["exit_t"])
             equity_net_ticks.append(round(cum_net, 6))
+
+    if len(all_trades) != summary["total_trades"]:
+        raise ValueError("Trade ledger count does not match replay report")
+    if verified_count != summary["trades"]:
+        raise ValueError("Verified trade count does not match replay report")
+    if "verified_trades" in report:
+        reported_verified = _strict_int(report["verified_trades"], "verified_trades", minimum=0)
+        if verified_count != reported_verified:
+            raise ValueError("Verified trade count does not match replay report")
+    if summary["net_ticks"] is not None and not math.isclose(
+        cum_net, summary["net_ticks"], rel_tol=1e-6, abs_tol=1e-4
+    ):
+        raise ValueError("Verified net ticks do not match replay report")
 
     return _ValidatedRun(
         summary=summary,
@@ -436,7 +457,12 @@ def _run_product_and_pin(
     return product, pins[product]
 
 
-def _load_validated_run(run_dir: Path, *, store_root: Path | str | None = None) -> _ValidatedRun:
+def _load_validated_run(
+    run_dir: Path,
+    *,
+    store_root: Path | str | None = None,
+    cal_edition: str | None = None,
+) -> _ValidatedRun:
     run_file = run_dir / "run.json"
     trades_file = run_dir / "trades.jsonl"
     if not run_file.is_file() or not trades_file.is_file():
@@ -450,9 +476,10 @@ def _load_validated_run(run_dir: Path, *, store_root: Path | str | None = None) 
         product, pin = _run_product_and_pin(str(run_dir), run_file_id)
         store_path = Path(store_root).resolve()
         candidate = store_path / product / f"{pin}.json"
-        if candidate.is_file():
-            manifest_store_str = str(store_path)
-            manifest_file_id = _file_identity(candidate)
+        if not candidate.is_file():
+            raise FileNotFoundError(f"Pinned dataset manifest not found: {product}/{pin}")
+        manifest_store_str = str(store_path)
+        manifest_file_id = _file_identity(candidate)
 
     return _load_validated_run_cached(
         str(run_dir),
@@ -460,7 +487,7 @@ def _load_validated_run(run_dir: Path, *, store_root: Path | str | None = None) 
         trades_file_id,
         manifest_store_str,
         manifest_file_id,
-        rc.edition(),
+        cal_edition if cal_edition is not None else rc.edition(),
     )
 
 
@@ -489,6 +516,7 @@ def list_runs(
     if not root.is_dir():
         return dict(product=product, runs=[])
     resolved_root = root.resolve()
+    cal_edition = rc.edition()
     found: list[tuple[int, str, dict]] = []
     for entry in root.iterdir():
         if not entry.is_dir() or entry.name.startswith("."):
@@ -506,7 +534,9 @@ def list_runs(
             run_product, _ = _run_product_and_pin(str(resolved_entry), run_file_id)
             if run_product != product:
                 continue
-            validated = _load_validated_run(resolved_entry, store_root=store_root)
+            validated = _load_validated_run(
+                resolved_entry, store_root=store_root, cal_edition=cal_edition
+            )
             mtime_ns = run_file_id[1]
             summary = dict(validated.summary)
             summary["pins"] = dict(summary["pins"])

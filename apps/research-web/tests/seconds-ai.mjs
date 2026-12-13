@@ -47,14 +47,25 @@ try {
   //     its extreme (+35) stays on-screen, then drag forward across +45 again.
   await page.evaluate(() => {
     window.__pivotTexts = [];
+    window.__pivotFrames = [];
     const origFill = CanvasRenderingContext2D.prototype.fillText;
+    const origFillRect = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+      if (x === 0 && y === 0 && w >= 400 && h >= 200) {
+        window.__pivotFrames.push({ at: performance.now(), texts: [] });
+      }
+      return origFillRect.call(this, x, y, w, h);
+    };
     CanvasRenderingContext2D.prototype.fillText = function (
       text,
       x,
       y,
       ...rest
     ) {
-      window.__pivotTexts.push(String(text));
+      const s = String(text);
+      window.__pivotTexts.push(s);
+      const cur = window.__pivotFrames[window.__pivotFrames.length - 1];
+      if (cur) cur.texts.push(s);
       return origFill.call(this, text, x, y, ...rest);
     };
   });
@@ -153,6 +164,54 @@ try {
     }
     await page.mouse.up();
     await page.waitForTimeout(200);
+
+    // Shift-drag animated range zoom from ~+10 to ~+40 (220ms animation): inspect intermediate
+    // animation frames BEFORE settle and verify HL (confirmed +45) never paints once the animated
+    // right edge crosses below +45.
+    const plotW = pivotPlotBox.width - 72;
+    const selStartX = pivotPlotBox.x + plotW * 0.02;
+    const selEndX = pivotPlotBox.x + plotW * 0.72;
+    await page.keyboard.down("Shift");
+    await page.mouse.move(selStartX, midY);
+    await page.mouse.down();
+    await page.mouse.move(selEndX, midY, { steps: 3 });
+    const animStart = await page.evaluate(() => {
+      window.__pivotFrames = [];
+      return performance.now();
+    });
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+    await page.waitForTimeout(320);
+    const animCheck = await page.evaluate((t0) => {
+      const frames = window.__pivotFrames;
+      const pastCutoffIntermediate = frames.filter(
+        (f) =>
+          f.at - t0 < 205 &&
+          f.texts.includes("14:00:35") &&
+          !f.texts.includes("14:00:45"),
+      );
+      return {
+        totalFrames: frames.length,
+        intermediateCount: pastCutoffIntermediate.length,
+        leakedHL: pastCutoffIntermediate.some((f) => f.texts.includes("HL")),
+        keptHH: pastCutoffIntermediate.every((f) => f.texts.includes("HH")),
+      };
+    }, animStart);
+    if (animCheck.intermediateCount < 1) {
+      failures.push(
+        `Shift-drag animation did not capture an intermediate frame past +45 (${JSON.stringify(animCheck)})`,
+      );
+    }
+    if (animCheck.leakedHL) {
+      failures.push(
+        `Shift-drag animation leaked unconfirmed HL on an intermediate frame (${JSON.stringify(animCheck)})`,
+      );
+    }
+    if (!animCheck.keptHH) {
+      failures.push(
+        `Shift-drag animation dropped earlier confirmed HH on an intermediate frame (${JSON.stringify(animCheck)})`,
+      );
+    }
   }
   await pivotSelect.selectOption("0");
   await page.waitForFunction(
