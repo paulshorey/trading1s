@@ -604,6 +604,7 @@ def list_runs(
             )
             mtime_ns = run_file_id[1]
             summary = dict(validated.summary)
+            summary["version"] = validated.version
             summary["pins"] = dict(summary["pins"])
             if summary["exit_reasons"] is not None:
                 summary["exit_reasons"] = dict(summary["exit_reasons"])
@@ -660,6 +661,8 @@ def load_trades(
         version=validated.version,
         product=summary["product"],
         condition=summary["condition"],
+        run_start=summary["start"],
+        run_end=summary["end"],
         start=start_i,
         end=end_i,
         side=summary["side"],

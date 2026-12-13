@@ -241,8 +241,27 @@ export function replayTradeLayers(
   const layers: Layer[] = [];
   if (boxes.length) layers.push({ type: "boxes", items: boxes });
   if (paths.length) layers.push({ type: "segments", items: paths });
-  if (marks.length) layers.push({ type: "markers", items: marks });
+  if (marks.length) layers.push({ type: "markers", items: marks, scale: true });
   return layers;
+}
+
+/** Resolve UTC second bounds covering a replay run's declared clearing dates `[runStart, runEnd]`. */
+export function replayRunBounds(
+  sessions: readonly Pick<Session, "day" | "segments">[],
+  runStart?: string,
+  runEnd?: string,
+): { start: number; end: number } | undefined {
+  if (!runStart || !runEnd) return undefined;
+  let start = Infinity;
+  let end = -Infinity;
+  for (const s of sessions) {
+    if (s.day < runStart || s.day > runEnd) continue;
+    for (const [segStart, segEnd] of s.segments) {
+      if (segStart < start) start = segStart;
+      if (segEnd > end) end = segEnd;
+    }
+  }
+  return start <= end ? { start, end } : undefined;
 }
 
 function upperBound(values: ArrayLike<number>, target: number): number {
@@ -292,7 +311,7 @@ export function replayEquityPane(
     legend: (_index, cursorT) => {
       if (cursorT === null || cursorT === undefined) {
         return [
-          { label: "trades", value: String(data.equity_t.length) },
+          { label: "verified", value: String(data.equity_t.length) },
           {
             label: "net",
             value: `${prev >= 0 ? "+" : ""}${prev.toFixed(1)}t`,
@@ -300,10 +319,13 @@ export function replayEquityPane(
           },
         ];
       }
+      if (bounds && (cursorT < bounds.start || cursorT > bounds.end)) {
+        return [{ label: "replay", value: "outside run dates" }];
+      }
       const k = upperBound(data.equity_t, cursorT) - 1;
       const cum = k < 0 ? 0 : (data.equity_net_ticks[k] ?? 0);
       return [
-        { label: "closed", value: String(k + 1) },
+        { label: "verified", value: String(k + 1) },
         {
           label: "cumulative",
           value: `${cum >= 0 ? "+" : ""}${cum.toFixed(1)}t`,

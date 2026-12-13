@@ -163,6 +163,7 @@ export type PivotsResponse = {
 };
 export type ReplayRunSummary = {
   id: string;
+  version?: string;
   product: string;
   condition: string;
   start: string;
@@ -205,6 +206,8 @@ export type ReplayTradesResponse = {
   version?: string;
   product: string;
   condition: string;
+  run_start?: string;
+  run_end?: string;
   start: number | null;
   end: number | null;
   side: number;

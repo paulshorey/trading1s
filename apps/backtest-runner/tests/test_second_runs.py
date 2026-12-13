@@ -565,6 +565,9 @@ def test_overnight_entry_cross_session_roll_recovery_and_overlay_delivery_identi
     loaded = second_runs.load_trades(runs_root, run_id, store_root=store)
     assert loaded["total_trades"] == 1
     assert loaded["trade_symbols"] == ["GCZ1"]
+    assert loaded["version"] == listed[0]["version"]
+    assert loaded["run_start"] == "2021-11-23"
+    assert loaded["run_end"] == "2021-11-24"
     tr = loaded["trades"][0]
     assert tr["day"] == "2021-11-23"
     assert tr["symbol"] == "GCZ1"
@@ -619,10 +622,27 @@ def test_overnight_entry_cross_session_roll_recovery_and_overlay_delivery_identi
     overlays_ts = repo_root / "apps/research-web/src/seconds/overlays.ts"
     payload = dict(
         sessions=[
-            dict(symbol="GCZ1", segments=[[day1_s, day1_s + n]]),
-            dict(symbol="GCG2", segments=[[day2_s, day2_s + n]]),
+            dict(day="2021-11-23", symbol="GCZ1", segments=[[day1_s, day1_s + n]]),
+            dict(day="2021-11-24", symbol="GCG2", segments=[[day2_s, day2_s + n]]),
         ],
         trade=tr,
+        same_delivery_trade=dict(
+            decision_t=day2_s + 2,
+            entry_t=day2_s + 2,
+            exit_t=day2_s + 5,
+            side=1,
+            entry_price=2050.0,
+            exit_price=2060.0,
+            stop_price=2045.0,
+            target_price=2060.0,
+            net_ticks=99.5,
+            gross_ticks=100.0,
+            exit_reason="target",
+            ambiguous=False,
+            crossed_unknown=False,
+            symbol="GCG2",
+            day="2021-11-24",
+        ),
         incoming_pivot=dict(
             side="high",
             day="2021-11-24",
@@ -670,10 +690,21 @@ assert.equal(tradeLayers.some((l) => l.type === "boxes"), false, "boxes leaked a
 assert.equal(tradeLayers.some((l) => l.type === "segments"), false, "path leaked across roll");
 const markLayer = tradeLayers.find((l) => l.type === "markers");
 assert.ok(markLayer, "missing entry marker layer");
+assert.equal(markLayer.scale, true, "replay fill markers must participate in y-scale");
 assert.equal(markLayer.items.length, 1, "expected only entry marker, not mismatched GCG2 exit");
 assert.equal(markLayer.items[0].t, payload.trade.entry_t);
 assert.equal(markLayer.items[0].y, payload.trade.entry_price);
 assert.equal(markLayer.items[0].text, "GCZ1→");
+
+// 1b. Same-delivery trade with fills outside sampled candle range keeps both fills in a
+//     scale-enabled marker layer so TimeChart never clips them out of the Price pane.
+const sameLayers = mod.replayTradeLayers([payload.same_delivery_trade], spans);
+const sameMarks = sameLayers.find((l) => l.type === "markers");
+assert.ok(sameMarks, "missing same-delivery marker layer");
+assert.equal(sameMarks.scale, true, "same-delivery fill markers must set scale: true");
+assert.equal(sameMarks.items.length, 2, "expected both entry and exit fill markers");
+assert.equal(sameMarks.items[0].y, 2050.0);
+assert.equal(sameMarks.items[1].y, 2060.0);
 
 // 2. Incoming delivery pivot: extreme occurred on GCZ1, confirmed on GCG2.
 //    Extreme and lead must not leak onto GCZ1; confirmation marker + HH label stay on GCG2.
@@ -733,17 +764,31 @@ assert.equal(
   false,
 );
 
-// 5. Single-trade equity curve carries 0 before entry/exit and final balance across timeline end.
+// 5. Single-day replay equity curve is bounded to its declared clearing dates (day 1 only)
+//    on a multi-day timeline, carrying flat balance within day 1 and showing no balance on day 2.
+const runBounds = mod.replayRunBounds(payload.sessions, "2021-11-23", "2021-11-23");
+assert.deepEqual(runBounds, { start: spans[0].start, end: spans[0].end });
+const day1Exit = spans[0].start + 4;
 const eqPane = mod.replayEquityPane(
-  { equity_t: [payload.trade.exit_t], equity_net_ticks: [3.5] },
-  { start: spans[0].start, end: spans[spans.length - 1].end },
+  { equity_t: [day1Exit], equity_net_ticks: [3.5] },
+  runBounds,
 );
 assert.ok(eqPane, "expected equity pane");
 const eqLine = eqPane.layers.find((l) => l.type === "line");
 assert.equal(eqLine.t[0], spans[0].start);
 assert.equal(eqLine.y[0], 0);
-assert.equal(eqLine.t[eqLine.t.length - 1], spans[spans.length - 1].end);
+assert.equal(eqLine.t[eqLine.t.length - 1], spans[0].end);
 assert.equal(eqLine.y[eqLine.y.length - 1], 3.5);
+const insideLegend = eqPane.legend(null, spans[0].end - 1);
+assert.deepEqual(
+  insideLegend.map((item) => [item.label, item.value]),
+  [["verified", "1"], ["cumulative", "+3.5t"]],
+);
+const outsideLegend = eqPane.legend(null, spans[1].start + 2);
+assert.deepEqual(
+  outsideLegend.map((item) => [item.label, item.value]),
+  [["replay", "outside run dates"]],
+);
 """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script, str(overlays_ts), json.dumps(payload)],

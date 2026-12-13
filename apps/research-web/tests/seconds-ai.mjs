@@ -1825,6 +1825,8 @@ try {
           version: replacedVersion,
           product: "GC",
           condition: "rsi_low_class_15 = 1",
+          run_start: "2021-11-22",
+          run_end: "2021-11-22",
           start: isMeta ? null : day1Start,
           end: isMeta ? null : day1Start + 60,
           side: 1,
@@ -1856,6 +1858,7 @@ try {
           runs: [
             {
               id: replayRunId,
+              version: replacedVersion,
               product: "GC",
               condition: "rsi_low_class_15 = 1",
               start: "2021-11-22",
@@ -1910,6 +1913,140 @@ try {
     await page.getByText(/Trade \d+ of 3 · GCZ1/).waitFor();
     await page.unroute("**/api/seconds/trades*", serveReplacedTrades);
     await page.unroute("**/api/seconds/runs*", serveReplacedRuns);
+
+    await page.getByLabel("Replay run").selectOption("");
+    await page.waitForFunction(
+      () => !new URLSearchParams(location.hash.slice(1)).has("run"),
+    );
+
+    // Off -> replace -> reselect same run: picker currently shows 3t · +4.5t (v2). Replace the
+    // server payload with 4t · +6.0t (v3, with an out-of-range fill at 1830.0) while Replay is
+    // Off, then reselect. Explorer must sync `/runs` on catalog version mismatch AND scale Price
+    // to include the out-of-range fill.
+    const replacedV3 = "replaced-ledger-v3";
+    const v3Trades = [
+      ...replacedTradeList,
+      {
+        decision_t: day1Start + 50,
+        entry_t: day1Start + 50,
+        exit_t: day1Start + 58,
+        side: 1,
+        entry_price: 1830.0,
+        exit_price: 1831.5,
+        stop_price: 1829.0,
+        target_price: 1831.5,
+        net_ticks: 1.5,
+        gross_ticks: 2.0,
+        exit_reason: "target",
+        ambiguous: false,
+        crossed_unknown: false,
+        symbol: "GCZ1",
+        day: "2021-11-22",
+      },
+    ];
+    const serveV3Trades = async (route) => {
+      const url = new URL(route.request().url());
+      const isMeta = url.searchParams.get("meta") === "1";
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          run_id: replayRunId,
+          version: replacedV3,
+          product: "GC",
+          condition: "rsi_low_class_15 = 1",
+          run_start: "2021-11-22",
+          run_end: "2021-11-22",
+          start: isMeta ? null : day1Start,
+          end: isMeta ? null : day1Start + 60,
+          side: 1,
+          horizon_seconds: 10,
+          pins: { GC: revB },
+          total_trades: 4,
+          truncated: false,
+          trades: isMeta ? [] : v3Trades,
+          equity_t: isMeta
+            ? [day1Start + 20, day1Start + 40, day1Start + 55, day1Start + 58]
+            : [],
+          equity_net_ticks: isMeta ? [3.5, 1.0, 4.5, 6.0] : [],
+          trade_entry_t: isMeta
+            ? [day1Start + 10, day1Start + 30, day1Start + 45, day1Start + 50]
+            : [],
+          trade_exit_t: isMeta
+            ? [day1Start + 20, day1Start + 40, day1Start + 55, day1Start + 58]
+            : [],
+          trade_symbols: isMeta ? ["GCZ1", "GCZ1", "GCZ1", "GCZ1"] : [],
+        }),
+      });
+    };
+    const serveV3Runs = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          product: "GC",
+          runs: [
+            {
+              id: replayRunId,
+              version: replacedV3,
+              product: "GC",
+              condition: "rsi_low_class_15 = 1",
+              start: "2021-11-22",
+              end: "2021-11-22",
+              horizon_seconds: 10,
+              side: 1,
+              trades: 4,
+              total_trades: 4,
+              net_ticks: 6.0,
+              gross_ticks: 8.0,
+              win_rate: 0.75,
+              exit_reasons: { target: 3, stop: 1, time: 0 },
+              stop_vol: 1.0,
+              target_vol: 2.0,
+              pins: { GC: revB },
+            },
+          ],
+        }),
+      });
+    };
+    await page.route("**/api/seconds/trades*", serveV3Trades);
+    await page.route("**/api/seconds/runs*", serveV3Runs);
+    const v3RunsResp = page.waitForResponse(
+      (r) => r.url().includes("/api/seconds/runs") && r.status() === 200,
+    );
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await page.getByLabel("Replay run").selectOption(replayRunId);
+    await v3RunsResp;
+    await page.waitForFunction((rid) => {
+      const sel = document.querySelector('select[aria-label="Replay run"]');
+      const opt = sel
+        ? Array.from(sel.options).find((o) => o.value === rid)
+        : null;
+      return Boolean(
+        opt &&
+          opt.textContent?.includes("4t") &&
+          opt.textContent?.includes("+6.0t"),
+      );
+    }, replayRunId);
+    await nextTradeBtn.waitFor();
+    await page.waitForTimeout(150);
+    const fillScaledYAxis = await page.evaluate(() =>
+      window.__vlineTexts.some((e) => {
+        const n = Number(e.text);
+        return Number.isFinite(n) && n >= 1825 && n <= 1840;
+      }),
+    );
+    if (!fillScaledYAxis) {
+      failures.push(
+        "Out-of-range same-delivery replay fill (1830.0) did not expand Price y-axis scale",
+      );
+    }
+    await nextTradeBtn.click();
+    await page.getByText(/Trade \d+ of 4 · GCZ1/).waitFor();
+    await page.unroute("**/api/seconds/trades*", serveV3Trades);
+    await page.unroute("**/api/seconds/runs*", serveV3Runs);
 
     await page.getByLabel("Replay run").selectOption("");
     await page.waitForFunction(

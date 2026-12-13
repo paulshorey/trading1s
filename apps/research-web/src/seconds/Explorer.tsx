@@ -51,6 +51,7 @@ import {
   isReplayCompatible,
   pivotOverlayLayers,
   replayEquityPane,
+  replayRunBounds,
   replayTradeLayers,
   symbolMatchesAt,
   type SymbolSpan,
@@ -271,12 +272,11 @@ function content(
   }
 
   if (replayTradesData) {
-    const eqBounds = symbolSpans.length
-      ? {
-          start: symbolSpans[0].start,
-          end: symbolSpans[symbolSpans.length - 1].end,
-        }
-      : undefined;
+    const eqBounds = replayRunBounds(
+      sessions,
+      replayTradesData.run_start,
+      replayTradesData.run_end,
+    );
     const eqPane = replayEquityPane(replayTradesData, eqBounds);
     if (eqPane) panes.push(eqPane);
   }
@@ -433,6 +433,7 @@ export function Explorer({
   const [replayNonce, setReplayNonce] = useState(1);
   const [runsNonce, setRunsNonce] = useState(0);
   const lastReplacedVersionRef = useRef<string | null>(null);
+  const lastRunsSyncedVersionRef = useRef<string | null>(null);
   const [drawer, setDrawer] = useState<
     | { kind: "snapshot"; initial?: InspectResponse }
     | { kind: "casebook" }
@@ -693,6 +694,25 @@ export function Explorer({
       setRunsNonce((n) => n + 1);
     }
   }, [replayVersionChanged, replayWindow?.version]);
+
+  const selectedRunSummary = replayRun
+    ? (runs.find((r) => r.id === replayRun) ?? null)
+    : null;
+  const catalogVersionMismatch = Boolean(
+    replayMeta?.version &&
+      selectedRunSummary?.version &&
+      selectedRunSummary.version !== replayMeta.version,
+  );
+  useEffect(() => {
+    if (
+      catalogVersionMismatch &&
+      replayMeta?.version &&
+      lastRunsSyncedVersionRef.current !== replayMeta.version
+    ) {
+      lastRunsSyncedVersionRef.current = replayMeta.version;
+      setRunsNonce((n) => n + 1);
+    }
+  }, [catalogVersionMismatch, replayMeta?.version]);
 
   const replayActive =
     replayMetaCompatible &&
