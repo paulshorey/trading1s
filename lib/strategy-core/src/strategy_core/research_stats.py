@@ -212,21 +212,29 @@ def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
         )
     rng = np.random.default_rng(seed)
     draws = rng.integers(0, len(order), size=(resamples, len(order)))
+    distinct_compositions = len({tuple(np.sort(row).tolist()) for row in draws})
     sampled = correlation(total[:, draws].sum(axis=2))
     finite_draws = int(np.isfinite(sampled).sum())
     se = _finite_float(np.nanstd(sampled)) if finite_draws >= 2 else None
-    insufficient_bootstrap = finite_draws < resamples
-    if se is not None and se == 0.0:
-        # Distinguish genuine zero uncertainty (per-date sufficient statistics invariant under
-        # any date reweighting) from a chance zero SE caused by repeated draw compositions on
-        # heterogeneous or Simpson's-paradox dates.
-        counts = total[0]
-        if (counts > 0.0).all():
-            norm = total[1:] / counts
-            invariant = bool(np.isfinite(norm).all() and float(np.ptp(norm, axis=1).max()) <= 1e-12)
+    insufficient_bootstrap = finite_draws < resamples or distinct_compositions < 2
+    if distinct_compositions < 2:
+        se = None
+    elif se is not None and se <= 1e-12:
+        # Distinguish genuine zero uncertainty (correlation invariant across every single-date
+        # and leave-one-date-out subset) from a chance constant/near-constant bootstrap draw
+        # (including floating-point rounding noise or Simpson's-paradox dates).
+        per_date = correlation(total)
+        loo = correlation(total.sum(axis=1, keepdims=True) - total)
+        invariant = bool(
+            ic is not None
+            and np.isfinite(per_date).all()
+            and np.isfinite(loo).all()
+            and float(np.max(np.abs(per_date - ic))) <= 1e-12
+            and float(np.max(np.abs(loo - ic))) <= 1e-12
+        )
+        if invariant:
+            se = 0.0
         else:
-            invariant = False
-        if not invariant:
             se = None
             insufficient_bootstrap = True
     t_stat = _finite_float(ic / se) if ic is not None and se is not None and se > 0.0 else None

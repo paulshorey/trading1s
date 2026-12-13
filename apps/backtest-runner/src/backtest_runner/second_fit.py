@@ -46,91 +46,17 @@ def _concat_days(loaded, days, width, is_bracket):
     return x_all, y_all, extra_all
 
 
-def _fit_and_score(
-    model_type,
-    target,
-    x_train,
-    y_train,
-    extra_train,
-    x_test,
+def _bracket_score_payload(
+    model_summary,
+    proba,
     y_test,
     extra_test,
-    feature_names,
+    prevalence,
+    hit_payoff_per_vol,
+    miss_payoff_per_vol,
     cost,
-    seed,
 ):
-    if target == "ticks":
-        train_mean = float(np.mean(y_train))
-        if model_type == "ridge":
-            _, fitted = second_model.fit([(x_train, y_train)], x_train.shape[1])
-            pred = second_model.predict(fitted, x_test)
-            model_summary = fitted
-        else:
-            fitted = second_model.fit_gbdt_regressor(x_train, y_train, seed=seed)
-            pred = second_model.predict_gbdt_regressor(fitted, x_test)
-            model_summary = dict(
-                type="gbdt_regressor",
-                params=fitted.params,
-                features=feature_names,
-                active_features=[
-                    name
-                    for name, active in zip(feature_names, fitted.active_columns, strict=True)
-                    if active
-                ],
-                training_mean=train_mean,
-                constant_fallback=fitted.constant_value,
-            )
-        metrics = second_model.regression_metrics(y_test, pred, train_mean)
-        test_block = dict(
-            mae_ticks=metrics["mae"],
-            rmse_ticks=metrics["rmse"],
-            spearman=metrics["spearman"],
-            r2=metrics["r2"],
-        )
-        base_block = dict(
-            description="mean training target",
-            mae_ticks=metrics["baseline_mae"],
-            rmse_ticks=metrics["baseline_rmse"],
-        )
-        return dict(
-            model=model_summary,
-            pred=pred,
-            baseline_pred=np.full(len(y_test), train_mean, dtype=np.float64),
-            expected_gross=None,
-            test=test_block,
-            baseline=base_block,
-            bracket=None,
-        )
-
-    prevalence = float(np.mean(y_train > 0.5))
-    if model_type == "gbdt":
-        fitted = second_model.fit_gbdt_classifier(x_train, y_train, seed=seed)
-        proba = second_model.predict_gbdt_proba(fitted, x_test)
-        model_summary = dict(
-            type="gbdt_classifier",
-            params=fitted.params,
-            features=feature_names,
-            active_features=[
-                name
-                for name, active in zip(feature_names, fitted.active_columns, strict=True)
-                if active
-            ],
-            training_prevalence=prevalence,
-            constant_fallback=fitted.constant_value,
-        )
-    else:
-        _, fitted = second_model.fit([(x_train, y_train)], x_train.shape[1])
-        proba = np.clip(second_model.predict(fitted, x_test), 0.0, 1.0)
-        model_summary = dict(**fitted, clipped_probability=True, training_prevalence=prevalence)
-
     cm = second_model.classification_metrics(y_test, proba, prevalence)
-    hit_payoff_per_vol, miss_payoff_per_vol = second_model.bracket_payoff_params(
-        y_train,
-        extra_train["pnl_ticks"],
-        extra_train["scale"],
-        extra_train["stop_dist"],
-        extra_train["target_dist"],
-    )
     expected_gross = second_model.bracket_expected_gross(
         proba, extra_test["scale"], hit_payoff_per_vol, miss_payoff_per_vol
     )
@@ -169,6 +95,88 @@ def _fit_and_score(
         test=test_block,
         baseline=base_block,
         bracket=payoff,
+    )
+
+
+def _fit_and_score_gbdt(
+    target,
+    x_train,
+    y_train,
+    extra_train,
+    x_test,
+    y_test,
+    extra_test,
+    feature_names,
+    cost,
+    seed,
+):
+    if target == "ticks":
+        train_mean = float(np.mean(y_train))
+        fitted = second_model.fit_gbdt_regressor(x_train, y_train, seed=seed)
+        pred = second_model.predict_gbdt_regressor(fitted, x_test)
+        model_summary = dict(
+            type="gbdt_regressor",
+            params=fitted.params,
+            features=feature_names,
+            active_features=[
+                name
+                for name, active in zip(feature_names, fitted.active_columns, strict=True)
+                if active
+            ],
+            training_mean=train_mean,
+            constant_fallback=fitted.constant_value,
+        )
+        metrics = second_model.regression_metrics(y_test, pred, train_mean)
+        return dict(
+            model=model_summary,
+            pred=pred,
+            baseline_pred=np.full(len(y_test), train_mean, dtype=np.float64),
+            expected_gross=None,
+            test=dict(
+                mae_ticks=metrics["mae"],
+                rmse_ticks=metrics["rmse"],
+                spearman=metrics["spearman"],
+                r2=metrics["r2"],
+            ),
+            baseline=dict(
+                description="mean training target",
+                mae_ticks=metrics["baseline_mae"],
+                rmse_ticks=metrics["baseline_rmse"],
+            ),
+            bracket=None,
+        )
+
+    prevalence = float(np.mean(y_train > 0.5))
+    fitted = second_model.fit_gbdt_classifier(x_train, y_train, seed=seed)
+    proba = second_model.predict_gbdt_proba(fitted, x_test)
+    model_summary = dict(
+        type="gbdt_classifier",
+        params=fitted.params,
+        features=feature_names,
+        active_features=[
+            name
+            for name, active in zip(feature_names, fitted.active_columns, strict=True)
+            if active
+        ],
+        training_prevalence=prevalence,
+        constant_fallback=fitted.constant_value,
+    )
+    hit_payoff_per_vol, miss_payoff_per_vol = second_model.bracket_payoff_params(
+        y_train,
+        extra_train["pnl_ticks"],
+        extra_train["scale"],
+        extra_train["stop_dist"],
+        extra_train["target_dist"],
+    )
+    return _bracket_score_payload(
+        model_summary,
+        proba,
+        y_test,
+        extra_test,
+        prevalence,
+        hit_payoff_per_vol,
+        miss_payoff_per_vol,
+        cost,
     )
 
 
@@ -498,43 +506,16 @@ def run(
         prevalence = float(hc / tn)
         hit_payoff_per_vol = float(hs / hc) if hc > 0 else float(tr / tn)
         miss_payoff_per_vol = float(ms / mc) if mc > 0 else float(-sr / tn)
-        cm = second_model.classification_metrics(y_test, pred, prevalence)
-        expected_gross = second_model.bracket_expected_gross(
-            pred, extra_test["scale"], hit_payoff_per_vol, miss_payoff_per_vol
-        )
-        payoff = second_model.bracket_payoff_summary(
-            expected_gross,
+        model_summary = dict(**fitted, clipped_probability=True, training_prevalence=prevalence)
+        scored = _bracket_score_payload(
+            model_summary,
+            pred,
             y_test,
-            extra_test["pnl_ticks"],
-            extra_test["exit_reason"],
-            extra_test["ambiguous"],
+            extra_test,
+            prevalence,
+            hit_payoff_per_vol,
+            miss_payoff_per_vol,
             strategy.cost,
-            hit_payoff_per_vol=hit_payoff_per_vol,
-            miss_payoff_per_vol=miss_payoff_per_vol,
-        )
-        scored = dict(
-            model=dict(**fitted, clipped_probability=True, training_prevalence=prevalence),
-            pred=pred,
-            baseline_pred=np.full(len(y_test), prevalence, dtype=np.float64),
-            expected_gross=expected_gross,
-            test=dict(
-                brier=cm["brier"],
-                log_loss=cm["log_loss"],
-                brier_skill=cm["brier_skill"],
-                log_loss_skill=cm["log_loss_skill"],
-                actual_rate=cm["actual_rate"],
-                mean_predicted=cm["mean_predicted"],
-                calibration_bins=cm["calibration_bins"],
-                expected_net_ticks_mean=payoff["expected_net_ticks_mean"],
-                realized_net_ticks_mean=payoff["realized_net_ticks_mean"],
-            ),
-            baseline=dict(
-                description="training target prevalence",
-                prevalence=cm["prevalence"],
-                brier=cm["baseline_brier"],
-                log_loss=cm["baseline_log_loss"],
-            ),
-            bracket=payoff,
         )
         return train_count, len(y_test), scored, y_test, extra_test
 
@@ -604,8 +585,7 @@ def run(
                 raise ValueError(
                     "Evaluation needs at least one eligible example on or after test start"
                 )
-            scored = _fit_and_score(
-                model_type,
+            scored = _fit_and_score_gbdt(
                 target,
                 x_train,
                 y_train,
@@ -652,8 +632,7 @@ def run(
             x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
             train_count, test_count = len(y_train), len(y_test)
             scored = (
-                _fit_and_score(
-                    model_type,
+                _fit_and_score_gbdt(
                     target,
                     x_train,
                     y_train,

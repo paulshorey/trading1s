@@ -81,12 +81,36 @@ def _normalize_horizons(horizons):
     return tuple(out)
 
 
+def _parse_iso_bound(value, label):
+    if value is None:
+        return None
+    if isinstance(value, date):
+        return value.isoformat()
+    raw = str(value).strip()
+    try:
+        parsed = date.fromisoformat(raw)
+    except ValueError:
+        raise ValueError(f"{label} must be a valid YYYY-MM-DD date, got {value!r}") from None
+    if parsed.isoformat() != raw:
+        raise ValueError(f"{label} must be formatted as YYYY-MM-DD, got {value!r}")
+    return raw
+
+
+def _validate_date_bounds(start, end):
+    start_iso = _parse_iso_bound(start, "start")
+    end_iso = _parse_iso_bound(end, "end")
+    if start_iso is not None and end_iso is not None and start_iso > end_iso:
+        raise ValueError(f"start {start_iso} must be on or before end {end_iso}")
+    return start_iso, end_iso
+
+
 def _development_days(dataset, start=None, end=None):
+    start_iso, end_iso = _validate_date_bounds(start, end)
     days = sorted(dataset.spec["days"])
-    if start is not None:
-        days = [d for d in days if d >= start]
-    if end is not None:
-        days = [d for d in days if d <= end]
+    if start_iso is not None:
+        days = [d for d in days if d >= start_iso]
+    if end_iso is not None:
+        days = [d for d in days if d <= end_iso]
     if not days:
         raise ValueError(f"No clearing dates in range for {dataset.product}")
     periods.research_dates("development", date.fromisoformat(days[0]), date.fromisoformat(days[-1]))
@@ -181,6 +205,7 @@ def what_followed(
     horizon_list = _normalize_horizons(horizons)
     sample_seconds = _validate_positive_int(sample_seconds, "sample_seconds")
     resamples = _validate_positive_int(resamples, "resamples")
+    start, end = _validate_date_bounds(start, end)
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
         raise ValueError("seed must be an integer")
     seed = int(seed)
@@ -475,6 +500,7 @@ def screen_features(
     horizon_list = _normalize_horizons(horizons)
     sample_seconds = _validate_positive_int(sample_seconds, "sample_seconds")
     resamples = _validate_positive_int(resamples, "resamples")
+    start, end = _validate_date_bounds(start, end)
     if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
         raise ValueError("seed must be an integer")
     seed = int(seed)
@@ -626,20 +652,30 @@ def screen_features(
             else []
         )
         all_empty_culprits.update(empty_feats_h)
+        pooled_products_h = (
+            joint_pool_products
+            if use_common_rows
+            else [
+                prod
+                for prod in product_list
+                if any(part_by_feat[name][prod] is not None for name in feature_names)
+            ]
+        )
+        pooled_rows_h = (
+            sum(
+                int(part_by_feat[feature_names[0]][prod][1][0].sum())
+                for prod in joint_pool_products
+            )
+            if use_common_rows
+            else None
+        )
         horizon_coverage[h_key] = dict(
             target_rows=target_rows_by_h[h],
             joint_rows=joint_rows_by_h[h] if use_common_rows else None,
+            pooled_rows=pooled_rows_h,
             empty_joint_intersection=empty_h,
             empty_intersection_features=empty_feats_h,
-            pooled_products=(
-                joint_pool_products
-                if use_common_rows
-                else [
-                    prod
-                    for prod in product_list
-                    if any(part_by_feat[name][prod] is not None for name in feature_names)
-                ]
-            ),
+            pooled_products=pooled_products_h,
         )
 
         for name in feature_names:

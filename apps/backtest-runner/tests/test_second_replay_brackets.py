@@ -1338,6 +1338,52 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_simp["insufficient_bootstrap"] is True
     assert row_simp["passed"] is False
 
+    # Genuine invariant correlation across different-mean dates (`x=y` on [0,0,0,1] vs [0,1,1,1]):
+    # every single-date, leave-one-out, and bootstrap resample has IC=1.0 -> must pass.
+    store_inv = tmp_path / "seconds_inv_diff_mean"
+    raw_i1 = np.zeros((6, 6), dtype=np.int64)
+    raw_i1[:, :4] = np.array([1_000, 1_000, 1_000, 1_000, 1_000, 1_001])[:, None]
+    raw_i1[:, 4] = 1
+    raw_i2 = np.zeros((6, 6), dtype=np.int64)
+    raw_i2[:, :4] = np.array([1_000, 1_000, 1_000, 1_001, 1_001, 1_002])[:, None]
+    raw_i2[:, 4] = 1
+    _make_dataset(
+        store_inv,
+        "GC",
+        [
+            dict(
+                day="2021-10-01",
+                raw=raw_i1,
+                cols=dict(
+                    alpha=np.array([0.0, 0.0, 0.0, 1.0, 0.0, 0.0]), vol_ticks=np.full(6, 2.0)
+                ),
+            ),
+            dict(
+                day="2021-10-04",
+                raw=raw_i2,
+                cols=dict(
+                    alpha=np.array([0.0, 1.0, 1.0, 1.0, 0.0, 0.0]), vol_ticks=np.full(6, 2.0)
+                ),
+            ),
+        ],
+        ("alpha", "vol_ticks"),
+    )
+    rep_inv = second_screen.screen_features(
+        store_inv,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=2,
+        resamples=40,
+        looks=looks_path,
+    )
+    row_inv = rep_inv["rows"][0]
+    assert row_inv["ic"] == pytest.approx(1.0)
+    assert row_inv["se"] == pytest.approx(0.0)
+    assert row_inv["insufficient_bootstrap"] is False
+    assert row_inv["passed"] is True
+
     # what_followed with resamples=1 must NOT report bogus 0.0 SE on multi-date means.
     card_one_draw = second_screen.what_followed(
         store,
@@ -1550,6 +1596,69 @@ def test_screen_catalog_default_handles_all_nan_column_and_joint_uses_common_pro
     assert j5["feat_a"]["ic"] == pytest.approx(j5["feat_b"]["ic"])
     assert j5["feat_a"]["products"]["ES"] is None
     assert j5["feat_b"]["products"]["ES"] is not None
+    # Persisted look record distinguishes pre-exclusion joint_rows from pooled_rows.
+    j5_rec = json.loads(looks_path.read_text().splitlines()[-1])
+    hc = j5_rec["horizon_coverage"]["2"]
+    assert hc["joint_rows"] == 5 * 3 * (n - 2)
+    assert hc["pooled_rows"] == j5["feat_a"]["rows"] == 4 * 3 * (n - 2)
+    assert hc["pooled_products"] == expected_pool
+
+    # 4. Malformed date bound (e.g. `--end 2021-2-01`) must be rejected before reading or logging.
+    import sys
+
+    from backtest_runner.bar_cli import main
+
+    looks_count_before = len(looks_path.read_text().splitlines())
+    orig_argv = sys.argv
+    try:
+        sys.argv = [
+            "research",
+            "second-screen",
+            "GC",
+            "--features",
+            "feat_b",
+            "--horizons",
+            "2",
+            "--sample-seconds",
+            "1",
+            "--end",
+            "2021-2-01",
+            "--store",
+            str(store),
+            "--looks",
+            str(looks_path),
+        ]
+        with pytest.raises(SystemExit):
+            main()
+        assert len(looks_path.read_text().splitlines()) == looks_count_before
+
+        # Valid YYYY-MM-DD bound succeeds and logs the bounded end date.
+        sys.argv = [
+            "research",
+            "second-screen",
+            "GC",
+            "--features",
+            "feat_b",
+            "--horizons",
+            "2",
+            "--sample-seconds",
+            "1",
+            "--min-rows",
+            "10",
+            "--resamples",
+            "20",
+            "--end",
+            "2021-10-04",
+            "--store",
+            str(store),
+            "--looks",
+            str(looks_path),
+        ]
+        main()
+        bounded_rec = json.loads(looks_path.read_text().splitlines()[-1])
+        assert bounded_rec["end"] == "2021-10-04"
+    finally:
+        sys.argv = orig_argv
 
 
 def test_temporal_condition_rejects_degraded_source_second_across_study_fit_replay_and_summary(
