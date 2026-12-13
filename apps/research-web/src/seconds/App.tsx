@@ -28,20 +28,52 @@ function App({ inventory }: { inventory: boolean }) {
   const [annWriteBusy, setAnnWriteBusy] = useState(false);
   const [annWriteError, setAnnWriteError] = useState<string | null>(null);
   const annWriteLockRef = useRef(false);
-  const pendingSaveRef = useRef<{ key: string; id: string } | null>(null);
+  const pendingSaveIdsRef = useRef<
+    Map<string, { id: string; unresolved: boolean }>
+  >(new Map());
 
   function getPendingSaveId(draftKey: string): string {
-    if (pendingSaveRef.current?.key === draftKey) {
-      return pendingSaveRef.current.id;
-    }
+    const map = pendingSaveIdsRef.current;
+    const existing = map.get(draftKey);
+    if (existing) return existing.id;
     const id = newAnnotationId();
-    pendingSaveRef.current = { key: draftKey, id };
+    map.set(draftKey, { id, unresolved: false });
     return id;
   }
 
-  function clearPendingSaveId(draftKey: string) {
-    if (pendingSaveRef.current?.key === draftKey) {
-      pendingSaveRef.current = null;
+  function markPendingSaveUnresolved(draftKey: string) {
+    const entry = pendingSaveIdsRef.current.get(draftKey);
+    if (entry) entry.unresolved = true;
+  }
+
+  function clearPendingSaveId(draftKey: string, force = true) {
+    const entry = pendingSaveIdsRef.current.get(draftKey);
+    if (!entry) return;
+    if (force || !entry.unresolved) {
+      pendingSaveIdsRef.current.delete(draftKey);
+    }
+  }
+
+  function clearPendingSaveById(
+    annotationId: string,
+  ): [string, { id: string; unresolved: boolean }][] {
+    const map = pendingSaveIdsRef.current;
+    const removed: [string, { id: string; unresolved: boolean }][] = [];
+    for (const [key, entry] of map.entries()) {
+      if (entry.id === annotationId) {
+        removed.push([key, entry]);
+        map.delete(key);
+      }
+    }
+    return removed;
+  }
+
+  function restorePendingSaves(
+    entries: [string, { id: string; unresolved: boolean }][],
+  ) {
+    const map = pendingSaveIdsRef.current;
+    for (const [key, entry] of entries) {
+      if (!map.has(key)) map.set(key, entry);
     }
   }
 
@@ -170,7 +202,10 @@ function App({ inventory }: { inventory: boolean }) {
         onReloadAnnotations={() => setAnnVersion((v) => v + 1)}
         onAnnotationWrite={runAnnotationWrite}
         getPendingSaveId={getPendingSaveId}
+        markPendingSaveUnresolved={markPendingSaveUnresolved}
         clearPendingSaveId={clearPendingSaveId}
+        clearPendingSaveById={clearPendingSaveById}
+        restorePendingSaves={restorePendingSaves}
       />
     );
   }

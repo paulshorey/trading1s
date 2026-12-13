@@ -47,7 +47,7 @@ It changes no recorded decision. Four proposals need Paul's decision
    two price changes ahead for stocks ([Kolm et al., 2023](https://onlinelibrary.wiley.com/doi/10.1111/mafi.12413)),
    and an information coefficient of 0.004 on 10-second bars in a 2026 replication
    ([S E, 2026](https://papers.ssrn.com/sol3/papers.cfm?abstract_id=7053198)). Our simulated
-   fills are uncertain by 1–2 ticks in GC and SI ([engine](../../project/engine.md#data-limits-mbp-1)).
+   fills are uncertain by 1–2 ticks in GC and SI ([engine](../../project/archive/engine.md#data-limits-mbp-1)).
    Flow metrics are therefore model inputs at decision points (a pivot candidate, a level
    test) that predict moves of an ATR or more over minutes. They are not standalone
    tick-scalping signals.
@@ -69,7 +69,7 @@ On the indicators you named:
   features comparable across volatility regimes and products. It predicts how far, not which
   way.
 - **RSI** is a bounded recent return: layer 1. It is already stored, and RSI structure and
-  divergence are planned ([contract](../../project/pivot-structure-design.md)). Treat it as one
+  divergence are planned ([contract](../../project/archive/pivot-structure-design.md)). Treat it as one
   input, not a source of new information.
 - **CVD and volume** are layer 2: genuinely new information. Their value is mostly in
   comparisons: CVD against price (divergence, absorption), volume against the move it
@@ -122,7 +122,7 @@ The same flow means different things in different places. Heavy selling with lit
 progress at a prior low, a session low, or a round number is a defended level. The same
 selling in the middle of a range means little. A sweep beyond the level followed by a
 reclaim is the stop-run the contract already plans
-([failed breaks](../../project/pivot-structure-design.md)). So the metrics below are meant to be
+([failed breaks](../../project/archive/pivot-structure-design.md)). So the metrics below are meant to be
 read at **events**: a pivot candidate reaching a progress stage, or price coming within a
 fraction of an ATR of a known level.
 
@@ -155,7 +155,7 @@ session of NQ, single author). MBP-1 is unconflated but covers the best level on
 where absorption at an extreme happens. So MBP-1 should be enough for refills and pulling at
 the touch. MBO is needed for single-order icebergs and queue position. BBO-1s is too coarse.
 
-The [November 1 decision](../../project/engine.md#data-limits-mbp-1) is TBBO only, under
+The [November 1 decision](../../project/archive/engine.md#data-limits-mbp-1) is TBBO only, under
 identical rules for every product. Adding MBP-1 for all seven products keeps the rules
 identical, and live MBP-1 is available on the same feed. It is still a change to a recorded
 decision, so it is Paul's call.
@@ -181,7 +181,7 @@ flag saying why, never NaN, infinity, or an invented zero.
 
 Conventions: "Have" means the ingredient is already stored in `bar_1s`/`bar_1m` or a tier-1
 stage (names as in `metrics.py` and `indicators.py`). "Planned" means it is in the
-[pivot/structure contract](../../project/pivot-structure-design.md) or the
+[pivot/structure contract](../../project/archive/pivot-structure-design.md) or the
 [early-confirmation update](../../archive/research/2026-11-05-early-confirmation-update.md). "New" means not yet designed.
 Every metric is a ratio, a log ratio, a distance in ATR or basis points, a count, or a time,
 and follows the row-window rules: rolling windows over rows `o − 59 … o`, same-phase
@@ -252,7 +252,7 @@ same phase, fitted causally.
 | #   | Metric                  | How to calculate                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | How it may contribute                                                                                                                                                                                                                                                                                 | Data           | Status                            |
 | --- | ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------- | --------------------------------- |
 | F1  | Non-confirmation        | Evaluated on the row where the target set its new N-row extreme: the paired product's (SI, PL) distance from its own N-row extreme on that row, in its ATR; mirrored for SI. A later decision (such as a pivot candidate at progress 0.25) reads this as-of snapshot from the row that set the candidate's extreme, never the partner's current value. For ES and NQ (a pair), whether the partner was also at a new extreme on that row (a flag). A count over all four index products needs a multi-product stage, which is not designed yet | A low that the related market refuses to confirm is more likely to hold. Independent information, not a reworking of GC's own prices                                                                                                                                                                  | TBBO of pairs  | New (needs a cross-product stage) |
-| F2  | Lead–lag residual       | GC return over the last k rows minus β × SI return, β rolling over the same trailing window (no fitted parameter), in ATR; as `beta_resid_atr` in the [pair design](../../project/pair-design.md)                                                                                                                                                                                                                                                                                                                                              | One market often moves a little ahead of the other; lagger forecasts reach about 60% accuracy for the next midpoint change in equities, but not after the spread ([Huth and Abergel, 2014](https://www.sciencedirect.com/science/article/pii/S0927539814000048)). Useful only as minute-scale context | TBBO of pairs  | New                               |
+| F2  | Lead–lag residual       | GC return over the last k rows minus β × SI return, β rolling over the same trailing window (no fitted parameter), in ATR; as `beta_resid_atr` in the [pair design](../../project/archive/pair-design.md)                                                                                                                                                                                                                                                                                                                                              | One market often moves a little ahead of the other; lagger forecasts reach about 60% accuracy for the next midpoint change in equities, but not after the spread ([Huth and Abergel, 2014](https://www.sciencedirect.com/science/article/pii/S0927539814000048)). Useful only as minute-scale context | TBBO of pairs  | New                               |
 | F3  | Cross-market flow       | Partner's (buy − sell) ÷ (buy + sell) over the target's current swing leg (from its last confirmed pivot), needing the target's pivots: P3 after PR D. The rolling-window version is `partner_delta_ratio` in `pair_1m`, a separate, earlier proxy                                                                                                                                                                                                                                                                                             | Selling exhausted in GC while still heavy in SI, or the reverse                                                                                                                                                                                                                                       | TBBO of pairs  | New                               |
 | F4  | Dollar and rates shocks | 6E and ZN returns over the last 1–5 minutes, in their ATR                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Gold reacts to the dollar and yields; a shock there before GC moves is advance notice. US futures lead global gold price discovery ([Edinburgh](https://www.pure.ed.ac.uk/ws/files/82358957/GoldILS_JFutMkt_Forthcoming.pdf))                                                                         | TBBO of 6E, ZN | New (new data)                    |
 
@@ -343,11 +343,11 @@ Paul decided on November 6, 2026:
    definition jobs (`catalog.SCHEMAS`), so MBP-1 folders do not affect `research` until a PR
    adds MBP-1 as a source. The included history window rolls, so its oldest days cost a
    little more each week. The download is approved; reading MBP-1 is not yet. The binding
-   rule in `AGENTS.md` and the [engine](../../project/engine.md#data-limits-mbp-1) stays
+   rule in `AGENTS.md` and the [engine](../../project/archive/engine.md#data-limits-mbp-1) stays
    "TBBO only" until the PR that adds MBP-1 as a source changes it with Paul's approval
    ([second scale and MBP-1](2026-11-06-second-scale-and-mbp1.md)).
 2. **Paired products: yes**, starting with GC + SI and ES + NQ. The design is
-   [pair-design.md](../../project/pair-design.md).
+   [pair-design.md](../../project/archive/pair-design.md).
 3. **Round numbers:** open. The scale-invariance test multiplies every price by a factor,
    and the nearest round level moves when prices are multiplied, so E4 cannot pass it as
    written. The proposal is an explicit exception for features defined on a product's price

@@ -153,7 +153,7 @@ is a step lag, so it must not feed standard indicators.
 - The threshold sets reversal magnitude; the publication cadence sets availability. Neither defines a guaranteed swing duration. Compare each confirmed
   high/low with its previous confirmed same-kind pivot to derive HH/HL/LH/LL.
   Provisional relations remain distinct from confirmed structure. The
-  [pivot contract](../project/pivot-structure-design.md) defines the fixed scales,
+  [pivot contract](../project/archive/pivot-structure-design.md) defines the fixed scales,
   comparisons, state, and storage-before-benchmark sequence.
 - Fixed-left/right fractals may run on one explicitly named phase as a benchmark,
   confirmed N same-phase periods later. A base-bar neighborhood extremum is a

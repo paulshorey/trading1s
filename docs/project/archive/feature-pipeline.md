@@ -1,6 +1,6 @@
 # Feature pipeline: tiers, stages, and database rules
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 This is the frame every stored value fits into: calculations run in tiers, each tier is

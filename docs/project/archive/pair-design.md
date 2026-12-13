@@ -1,12 +1,12 @@
 # Paired products: reading two markets at once
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 Not built. This is a design: no pair stage, pair table, or partner setting exists in the code.
 On November 6, 2026, Paul decided that stages may read two products at once, starting with
 the pairs GC + SI and ES + NQ
-([research, section 8](../research/pivots/2026-11-05-order-flow-predictors.md#8-decisions)).
+([research, section 8](../../research/pivots/2026-11-05-order-flow-predictors.md#8-decisions)).
 The details below follow from that decision and from the pipeline rules
 ([feature pipeline](feature-pipeline.md)). Only GC and SI data are on this machine.
 
@@ -15,7 +15,7 @@ The details below follow from that decision and from the pipeline rules
 Every stage today reads one contract. Gold's own prices cannot tell whether silver confirms
 a new low, whether gold is moving ahead of or behind silver, or whether silver's sellers
 are still active. Those are separate information, not reworkings of gold's prices
-([inventory F1–F3](../research/pivots/2026-11-05-order-flow-predictors.md#f-other-markets)).
+([inventory F1–F3](../../research/pivots/2026-11-05-order-flow-predictors.md#f-other-markets)).
 A **pair stage** computes such features from both products' stored rows, for the same
 scheduled second or minute, without changing any single-product stage.
 
@@ -38,7 +38,7 @@ No row is ever matched by clock time.
 Pair rows describe the **partner** relative to the **target**, the product being traded:
 `GC|SI`, `SI|GC`, `ES|NQ`, and `NQ|ES`. A model that trades GC reads GC's own stages plus
 the `GC|SI` rows. Storing both directions doubles the rows, which is small next to the second
-tables ([decision 5](../archive/plan-1h-and-pivots-original.md#6-decisions)), and gives every feature one meaning
+tables ([decision 5](../../archive/plan-1h-and-pivots-original.md#6-decisions)), and gives every feature one meaning
 from the trader's side.
 
 ## Rolls and warm-up

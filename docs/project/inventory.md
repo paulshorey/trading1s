@@ -28,15 +28,15 @@ The archived engine and research panel exposed different input sets.
 | Purpose | Certified, replayable features with a fill simulator | Fast exploration with no fills |
 | Row | Every scheduled second of each delivery | Every scheduled minute of the front contract |
 | Timeframes | `fast` 1m@1s, `middle` 10m@10s, `slow` 1h@1m | Lookbacks of 1 minute to 20 dates |
-| Published | GC 2021 (252 dates) and January 3, 2022. CL April 20, 2020, RTY July 10 and 11, 2017, and ZN November 5 and 8, 2021 as fixtures. GC 2020 and 2022 were prepared for the [continuous comparison](continuous-comparison.md), which computes five inputs | ES, NQ, CL, GC, ZN and 6E, June 7, 2010 to December 31, 2022 |
+| Published | GC 2021 (252 dates) and January 3, 2022. CL April 20, 2020, RTY July 10 and 11, 2017, and ZN November 5 and 8, 2021 as fixtures. GC 2020 and 2022 were prepared for the [continuous comparison](archive/continuous-comparison.md), which computes five inputs | ES, NQ, CL, GC, ZN and 6E, June 7, 2010 to December 31, 2022 |
 | Drawn in the [signal explorer](../../apps/research-web/README.md#historical-signal-explorer) | Yes | No |
-| Guide | [Delivery features](delivery-features.md), [structure](structure-training.md) | [Research loop](research-loop.md) |
+| Guide | [Delivery features](archive/delivery-features.md), [structure](archive/structure-training.md) | [Research loop](research-loop.md) |
 
 The other nine products (6B, 6J, 6L, 6S, NG, PL, RTY, SI, YM) have verified source data and no inputs in either layer, apart from the RTY fixture.
 
 ## Engine inputs and signals
 
-Each of the three timeframes publishes these twelve, on each delivery ([definitions](delivery-features.md#what-each-column-measures)):
+Each of the three timeframes publishes these twelve, on each delivery ([definitions](archive/delivery-features.md#what-each-column-measures)):
 
 | Name | Kind | Measures |
 | --- | --- | --- |
@@ -50,9 +50,9 @@ Each of the three timeframes publishes these twelve, on each delivery ([definiti
 | `relative_volume` | input | Window volume over the previous session's at the same scheduled offset |
 | `volume_confirmed_direction` | signal | +1 for higher highs and lows, −1 for lower highs and lows, each only with relative volume above one; 0 when known and not confirmed; missing when either price pivot class or relative volume is unavailable |
 
-Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event (`EVENT.since`, `EVENT.until`), each with a flag for an approximate time. The [continuous comparison](continuous-comparison.md) reads five inputs on GC 2020 and 2022: `fast_return` and `slow_return` (the fast and slow `ret_atr`), and the middle frame's `price_trend`, `support_distance` and `rsi_change`.
+Four clocks are shared: `since_segment_open`, `until_segment_close`, `since_fomc`, `until_fomc`. The [reference clocks](archive/calendar-engine.md#decision-clocks-step-3) add seconds since and until every applicable calendar event (`EVENT.since`, `EVENT.until`), each with a flag for an approximate time. The [continuous comparison](archive/continuous-comparison.md) reads five inputs on GC 2020 and 2022: `fast_return` and `slow_return` (the fast and slow `ret_atr`), and the middle frame's `price_trend`, `support_distance` and `rsi_change`.
 
-The decision structure adds eleven per timeframe; its published dataset covers the front delivery of GC 2021 ([definitions](structure-training.md#training-columns)):
+The decision structure adds eleven per timeframe; its published dataset covers the front delivery of GC 2021 ([definitions](archive/structure-training.md#training-columns)):
 
 | Name | Kind | Measures |
 | --- | --- | --- |
@@ -60,13 +60,13 @@ The decision structure adds eleven per timeframe; its published dataset covers t
 | `agree_rsi_fast`, `agree_rsi_middle`, `agree_rsi_slow` | signal | This timeframe's price trend against each timeframe's RSI trend |
 | `close_above_high`, `close_below_low` | signal | The current close against the last confirmed level |
 | `opposing_breach` | signal | The close is beyond the level that supports the trend |
-| `trend_invalidated` | signal | A breach has happened and both sides have not yet confirmed again. A new opposite trend starts fresh, and unknown coverage clears it ([rules](structure-training.md#training-columns)) |
+| `trend_invalidated` | signal | A breach has happened and both sides have not yet confirmed again. A new opposite trend starts fresh, and unknown coverage clears it ([rules](archive/structure-training.md#training-columns)) |
 | `support_distance_atr` | input | Distance from the close to the supporting level, in ATR |
 | `rsi_change_points` | input | RSI now less RSI 60 steps earlier |
 
 Kept for audit and drawn in the explorer, but not model inputs: raw ATR, each pivot's extreme and confirmation time, and the confirmed levels.
 
-**What is known about them.** They have been tested only as fixed rules on GC 2020 to 2022, listed below, in one [15-minute diagnostic](structure-training.md#forward-direction-at-15-minutes), and in the continuous comparison's [five-minute score ranking](continuous-comparison.md#gc-development-results), where no setting's pooled rank correlation reached 0.02. No model has been fitted on them, and they have not been screened across products or years, because they exist in full only for GC 2021, with GC 2020 and 2022 prepared for one comparison.
+**What is known about them.** They have been tested only as fixed rules on GC 2020 to 2022, listed below, in one [15-minute diagnostic](archive/structure-training.md#forward-direction-at-15-minutes), and in the continuous comparison's [five-minute score ranking](archive/continuous-comparison.md#gc-development-results), where no setting's pooled rank correlation reached 0.02. No model has been fitted on them, and they have not been screened across products or years, because they exist in full only for GC 2021, with GC 2020 and 2022 prepared for one comparison.
 
 ## Panel inputs
 
@@ -217,12 +217,12 @@ One GC contract, an entry on the next observed second, a ten-tick stop, a twenty
 
 | Comparison | Variant | Condition added to its control | Trades | Net a trade |
 | --- | --- | --- | ---: | ---: |
-| [Simulator](gc-bar-simulator.md), GC 2021 | `price` | Control: 1h and 1m close changes share a sign, and the 10m price pivots show a higher high and low (or lower for a short) | 22,603 | −$27.72 |
+| [Simulator](archive/gc-bar-simulator.md), GC 2021 | `price` | Control: 1h and 1m close changes share a sign, and the 10m price pivots show a higher high and low (or lower for a short) | 22,603 | −$27.72 |
 | | `price_rsi` | The 10m RSI pivots show the same structure | 10,892 | −$27.69 |
 | | `price_volume` | 1m relative volume above one | 15,707 | −$27.51 |
 | | `price_rsi_volume` | Both | 7,593 | −$27.48 |
-| [Calendar](calendar-engine.md#frozen-gc-comparison-step-5), GC 2021 | `price_rsi_volume_calendar` | `price_rsi_volume` with no entry in the last 300 seconds of a segment or within 300 seconds of an FOMC statement, CPI or employment report | 7,555 | −$27.43 |
-| [Structure](structure-training.md#gc-2021-results), GC 2021 | `price` | Control: 10m price trend with 1m and 1h close changes of its sign | 13,168 | −$26.83 |
+| [Calendar](archive/calendar-engine.md#frozen-gc-comparison-step-5), GC 2021 | `price_rsi_volume_calendar` | `price_rsi_volume` with no entry in the last 300 seconds of a segment or within 300 seconds of an FOMC statement, CPI or employment report | 7,555 | −$27.43 |
+| [Structure](archive/structure-training.md#gc-2021-results), GC 2021 | `price` | Control: 10m price trend with 1m and 1h close changes of its sign | 13,168 | −$26.83 |
 | | `no_breach` | No current breach of the supporting level | 12,962 | −$26.97 |
 | | `valid_structure` | Trend not invalidated | 12,409 | −$27.31 |
 | | `rsi_fast`, `rsi_middle`, `rsi_slow` | That timeframe's RSI trend agrees | 4,363 / 6,217 / 3,913 | −$25.65 / −$26.77 / −$27.35 |
@@ -230,7 +230,7 @@ One GC contract, an entry on the next observed second, a ten-tick stop, a twenty
 | | `rsi_all_no_breach`, `rsi_all_valid` | `rsi_all` with each veto | 572 / 560 | −$27.03 / −$27.21 |
 | | `price_all` | All three price trends agree | 1,976 | −$25.48 |
 | | `price_rsi_all` | All three price and RSI trends agree | 231 | −$31.58 |
-| [Continuous](continuous-comparison.md#gc-development-results), GC 2020 and 2022 | `control` | The structure control's signal on those years | 18,517 / 14,027 | −$26.60 / −$27.05 |
+| [Continuous](archive/continuous-comparison.md#gc-development-results), GC 2020 and 2022 | `control` | The structure control's signal on those years | 18,517 / 14,027 | −$26.60 / −$27.05 |
 | | `distance` | At least one ATR from the supporting level | 15,515 / 11,897 | −$26.97 / −$27.84 |
 | | `rsi_change` | RSI change in the trade's direction | 13,557 / 10,351 | −$26.77 / −$27.98 |
 | | `both` | Both | 12,217 / 9,438 | −$27.10 / −$28.77 |

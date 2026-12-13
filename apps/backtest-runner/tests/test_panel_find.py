@@ -4,7 +4,7 @@ import json
 
 import numpy as np
 import pytest
-from backtest_runner import bar_cli, panel_find
+from backtest_runner import api_server, bar_cli, panel_find
 from backtest_runner import panel as research
 from backtest_runner.panel_chart import PanelCharts
 from strategy_core.market import SECOND
@@ -188,7 +188,7 @@ def test_the_routes_serve_find_on_get_and_outcomes_on_post_only(tmp_path, monkey
     base = outcome_panel(tmp_path / "panel")
     ends = (base["end_ns"] // SECOND).tolist()
     charts = PanelCharts(tmp_path / "panel")
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
     found = bar_cli.panel_route(
         "find", dict(product=["ES"], where=["mom_60 < 0"], after=[str(ends[0])])
     )
@@ -225,7 +225,7 @@ def test_the_routes_serve_find_on_get_and_outcomes_on_post_only(tmp_path, monkey
 def test_a_retry_after_a_lost_answer_is_the_same_look(tmp_path, monkeypatch):
     outcome_panel(tmp_path / "panel")
     charts = PanelCharts(tmp_path / "panel")
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
     looks = tmp_path / "looks.jsonl"
     revision = charts._load("ES").revision
     params = dict(
@@ -308,7 +308,7 @@ def test_the_server_records_a_look_only_from_the_page(tmp_path, monkeypatch):
 
     outcome_panel(tmp_path / "panel")
     charts = PanelCharts(tmp_path / "panel")
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
     server = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     revision = charts._load("ES").revision
@@ -380,7 +380,7 @@ def test_flat_moves_from_the_next_open_count_as_flat_and_serve_as_json(tmp_path,
     for h in research.HORIZONS:
         np.save(folder / "labels" / f"fwd_{h}.npy", np.full(n, 1 / 3 / np.sqrt(h), np.float32))
     charts = PanelCharts(tmp_path / "panel")
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
     params = dict(products=["ES"], where=["mom_60 > 0"], span=["check"], read=["flat-read-1"])
     with pytest.raises(ValueError, match="rebuilt"):
         bar_cli.panel_route("outcomes", params | dict(revision=["old"]), "POST")

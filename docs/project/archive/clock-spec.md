@@ -1,6 +1,6 @@
 # The clock and session inputs: spec
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 The [dated venue clocks](#dated-venue-clocks) are the inputs used by training and
@@ -95,7 +95,7 @@ the earlier one on a tie. An absent, inapplicable or unpublished event yields a 
 value. The engine and the minute-end training dataset call the same function with UTC
 row ends. The sparse stage and its historical database rows retain their original identity.
 
-[Rules](../../lib/strategy-core/src/strategy_core/schedules/rules.csv) give the venue,
+[Rules](../../../lib/strategy-core/src/strategy_core/schedules/rules.csv) give the venue,
 instrument group, IANA zone, normal local time, effective dates and source. GC, SI, PL
 and MGC share the named metals events, including **separate** settlement windows for gold,
 silver and platinum. ES, NQ, RTY and YM read equity-index settlement, cash-market
@@ -104,7 +104,7 @@ boundaries and common macro events. The edition has 46 shared event clocks,
 Floor and London participation references are conventions. Settlement and benchmark
 windows describe scheduled calculation times.
 
-[Published dates](../../lib/strategy-core/src/strategy_core/schedules/published.csv)
+[Published dates](../../../lib/strategy-core/src/strategy_core/schedules/published.csv)
 are versioned inputs. Each date carries its scheduled local time, source and earliest
 verified availability (`known_at`). For a current publisher page without a historical
 publication stamp, the snapshot uses its retrieval date. This deliberately leaves gaps in

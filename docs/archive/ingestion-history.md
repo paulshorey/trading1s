@@ -4,7 +4,7 @@ Archived November 27, 2026 from `docs/project/ingestion.md` and `docs/project/da
 are dated measurements and decisions from building the stored rows and downloading the data.
 They are kept for reference; the current rules are in [ingestion](../project/ingestion.md).
 Names such as "run 3" or "PR B1" are the labels these notes used then. The build log
-(`docs/project/build-log.md`) holds the evidence for most of them.
+(`docs/project/archive/build-log.md`) holds the evidence for most of them.
 
 ## Early ingest runs (TBBO-built rows, November 1 to 5, 2026)
 

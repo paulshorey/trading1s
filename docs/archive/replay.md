@@ -2,7 +2,7 @@
 
 **Archived November 23, 2026.** This is the record of a design that was withdrawn
 ([decision 29](../project/roadmap.md#decisions)): its code and tables were removed
-([build log](../project/build-log.md#the-withdrawn-design-removed-november-23-2026)). The
+([build log](../project/archive/build-log.md#the-withdrawn-design-removed-november-23-2026)). The
 commands named below no longer exist; the last commit that has them is `df5a907`.
 
 `uv run research replay GC SI` answers one question before any model with new inputs is

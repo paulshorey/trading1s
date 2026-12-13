@@ -1,12 +1,12 @@
 # Design notes that the code cites
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 The code points to this file by section and finding number, so the numbers below keep
 the numbering of the original plan. The plan itself (the proposal, its decisions, the
 step-by-step work and its results) is finished and archived in
-[plan-1h-and-pivots-original.md](../archive/plan-1h-and-pivots-original.md). What stays
+[plan-1h-and-pivots-original.md](../../archive/plan-1h-and-pivots-original.md). What stays
 here is the reasoning that the code still relies on. Other documents describe the
 current system: the [feature pipeline](feature-pipeline.md) (tiers, stages, database
 rules) and the [swing and structure contract](pivot-structure-design.md).
