@@ -12,9 +12,10 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
-from strategy_core import conditions, research_stats
+from strategy_core import calendar_features, conditions, research_stats
+from strategy_core import reference_calendar as rc
 
-from . import periods, second_data, second_study
+from . import decision_view, periods, second_archive, second_data, second_study
 from .session_pilot import digest
 
 DEFAULT_HORIZONS = (60, 300, 900, 3600)
@@ -39,8 +40,12 @@ def _calculation_provenance():
                 __file__,
                 second_data.__file__,
                 second_study.__file__,
+                decision_view.__file__,
+                second_archive.__file__,
                 conditions.__file__,
                 research_stats.__file__,
+                calendar_features.__file__,
+                rc.__file__,
             )
         },
     )
@@ -464,6 +469,13 @@ def what_followed(
         request=request,
         provenance=provenance,
         rows=int((match_all & np.isfinite(outcomes[detail_h]["move"])).sum()),
+        horizon_rows={
+            str(h): dict(
+                match=horizons_summary[str(h)]["match"]["rows"],
+                base=horizons_summary[str(h)]["base"]["rows"],
+            )
+            for h in horizon_list
+        },
         digest=digest_hex,
     )
     card["look"] = log_look(looks or root.parent / "looks.jsonl", record)

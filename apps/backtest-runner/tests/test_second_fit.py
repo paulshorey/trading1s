@@ -307,6 +307,38 @@ def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, mo
     assert report["bracket_spec"] == {"stop_vol": 1.0, "target_vol": 2.5}
     assert report["test_start"] == day_list[2]
     assert report["folds_evaluated"] == 2
+    assert report["seed"] == 2026
+
+    # Explicit --seed is accepted and recorded; negative --seed is rejected cleanly.
+    seeded_out = invoke(
+        monkeypatch,
+        capsys,
+        "second-fit",
+        config,
+        tmp_path / "cli_fit_seed",
+        "--model",
+        "gbdt",
+        "--target",
+        "ticks",
+        "--test-start",
+        day_list[2],
+        "--seed",
+        "42",
+    )
+    assert json.loads(seeded_out.read_text())["seed"] == 42
+    with pytest.raises(SystemExit):
+        invoke(
+            monkeypatch,
+            capsys,
+            "second-fit",
+            config,
+            tmp_path / "cli_bad_seed",
+            "--test-start",
+            day_list[2],
+            "--seed",
+            "-1",
+        )
+    assert "non-negative" in capsys.readouterr().err
 
     # Omitting both --test-start and --walk-forward-days exits cleanly with an error.
     with pytest.raises(SystemExit):

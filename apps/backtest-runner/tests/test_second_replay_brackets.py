@@ -1136,8 +1136,13 @@ def test_screen_and_what_followed_record_and_replay_peer_pins(tmp_path, monkeypa
     assert logged[0]["pins"] == {"GC": pin_gc, "ZN": pin_zn_v1}
     assert logged[1]["pins"] == {"ES": pin_es_v1, "GC": pin_gc, "ZN": pin_zn_v1}
     assert logged[0]["provenance"]["code"]["research_stats.py"]
+    assert logged[0]["provenance"]["code"]["decision_view.py"]
+    assert logged[0]["provenance"]["code"]["second_archive.py"]
+    assert logged[0]["provenance"]["code"]["calendar_features.py"]
     assert logged[0]["provenance"]["uv_lock_sha"]
     assert logged[1]["provenance"]["code"]["conditions.py"]
+    assert logged[1]["horizon_rows"]["5"]["match"] > 0
+    assert logged[1]["horizon_rows"]["5"]["base"] > 0
     assert logged[2]["digest"] == logged[0]["digest"]
     assert logged[3]["digest"] == logged[1]["digest"]
 
@@ -1384,6 +1389,51 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_inv["insufficient_bootstrap"] is False
     assert row_inv["passed"] is True
     assert "2019-2022" in row_inv["eras"]
+
+    # Unequal-size constant-date fixture (Date A has [0,1,1,1], Date B has six 1s, x = y):
+    # Date B alone is constant, so resampling [B, B] has undefined correlation even though
+    # float64 rounding in sum(x^2) - sum(x)^2/n can leave a tiny positive residual. Exact
+    # per-date min/max tracking must flag [B, B] draws as NaN and withhold pass.
+    store_const_b = tmp_path / "seconds_unequal_const_b"
+    raw_cb1 = np.zeros((6, 6), dtype=np.int64)
+    raw_cb1[:, :4] = np.array([1_000, 1_000, 1_000, 1_001, 1_001, 1_002])[:, None]
+    raw_cb1[:, 4] = 1
+    raw_cb2 = np.zeros((8, 6), dtype=np.int64)
+    raw_cb2[:, :4] = np.array([1_000, 1_000, 1_001, 1_001, 1_002, 1_002, 1_003, 1_003])[:, None]
+    raw_cb2[:, 4] = 1
+    _make_dataset(
+        store_const_b,
+        "GC",
+        [
+            dict(
+                day="2021-10-01",
+                raw=raw_cb1,
+                cols=dict(
+                    alpha=np.array([0.0, 1.0, 1.0, 1.0, 0.0, 0.0]), vol_ticks=np.full(6, 2.0)
+                ),
+            ),
+            dict(
+                day="2021-10-04",
+                raw=raw_cb2,
+                cols=dict(alpha=np.ones(8, dtype=np.float64), vol_ticks=np.full(8, 2.0)),
+            ),
+        ],
+        ("alpha", "vol_ticks"),
+    )
+    rep_cb = second_screen.screen_features(
+        store_const_b,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=2,
+        resamples=50,
+        looks=looks_path,
+    )
+    row_cb = rep_cb["rows"][0]
+    assert row_cb["finite_bootstrap_draws"] < 50
+    assert row_cb["insufficient_bootstrap"] is True
+    assert row_cb["passed"] is False
 
     # Four-date zero-correlation counterexample: every single-date, pooled, and leave-one-out
     # correlation is 0, yet mixed pairs like (d0, d2) have correlation -1/15. Two distinct draws

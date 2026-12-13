@@ -412,55 +412,61 @@ def run(
                 extra = {k: v[lag_ok] for k, v in extra.items()}
         return x, y, extra
 
-    # Ridge streams one clearing date at a time and caches only compact O(width^2) daily
-    # sufficient statistics so expanding walk-forward keeps bounded memory. GBDT requires
+    # Ridge streams one clearing date at a time into ONE expanding O(width^2) accumulator so
+    # training memory and merge cost stay O(width^2) and O(days), respectively. GBDT requires
     # contiguous training arrays and caches daily loaded examples for walk-forward reuse.
-    ridge_stats_cache = {}
-    ridge_bracket_cache = {}
+    ridge_acc = second_model.RidgeAccumulator(width) if model_type == "ridge" else None
+    ridge_bracket_acc = [0, 0.0, 0, 0.0, 0.0, 0.0, 0]
+    absorbed_days = set()
     loaded = {}
     if model_type == "gbdt":
         for day in all_days:
             loaded[day] = _load_day(day)
 
-    def _cache_ridge_day(day, x_d, y_d, extra_d):
-        if day not in ridge_stats_cache:
-            ridge_stats_cache[day] = second_model.ridge_batch_stats(x_d, y_d, width)
-            if is_bracket:
-                ridge_bracket_cache[day] = second_model.bracket_payoff_day_stats(
-                    y_d,
-                    extra_d["pnl_ticks"],
-                    extra_d["scale"],
-                    extra_d["stop_dist"],
-                    extra_d["target_dist"],
-                )
-
-    def _ensure_ridge_day_stats(day):
-        if day not in ridge_stats_cache:
-            x_d, y_d, extra_d = _load_day(day)
-            _cache_ridge_day(day, x_d, y_d, extra_d)
+    def _absorb_ridge_day(day, x_d, y_d, extra_d):
+        if day in absorbed_days:
+            return
+        ridge_acc.add(x_d, y_d)
+        if is_bracket:
+            st = second_model.bracket_payoff_day_stats(
+                y_d,
+                extra_d["pnl_ticks"],
+                extra_d["scale"],
+                extra_d["stop_dist"],
+                extra_d["target_dist"],
+            )
+            for idx_s, val_s in enumerate(st):
+                ridge_bracket_acc[idx_s] += val_s
+        absorbed_days.add(day)
 
     def _score_ridge_fold(train_days, test_days):
         for d in train_days:
-            _ensure_ridge_day_stats(d)
-        train_stats = [ridge_stats_cache[d] for d in train_days]
-        train_count = sum(s[0] for s in train_stats)
+            if d not in absorbed_days:
+                x_d, y_d, extra_d = _load_day(d)
+                _absorb_ridge_day(d, x_d, y_d, extra_d)
+        train_count = ridge_acc.count
         if train_count < 2:
             test_count = 0
             for d in test_days:
-                _ensure_ridge_day_stats(d)
-                test_count += ridge_stats_cache[d][0]
+                x_d, y_d, extra_d = _load_day(d)
+                test_count += len(y_d)
+                _absorb_ridge_day(d, x_d, y_d, extra_d)
             return train_count, test_count, None, None, None
-        _, fitted = second_model.solve_ridge_stats(train_stats, width)
+        _, fitted = ridge_acc.solve()
+        if is_bracket:
+            prevalence, hit_payoff_per_vol, miss_payoff_per_vol = (
+                second_model.bracket_payoff_params_from_stats([tuple(ridge_bracket_acc)])
+            )
         ys, preds, extras = [], [], []
         for d in test_days:
             x_d, y_d, extra_d = _load_day(d)
-            _cache_ridge_day(d, x_d, y_d, extra_d)
             if len(y_d):
                 ys.append(y_d)
                 raw_pred = second_model.predict(fitted, x_d)
                 preds.append(np.clip(raw_pred, 0.0, 1.0) if is_bracket else raw_pred)
                 if is_bracket:
                     extras.append(extra_d)
+            _absorb_ridge_day(d, x_d, y_d, extra_d)
         if not ys:
             return train_count, 0, None, None, None
         y_test = np.concatenate(ys)
@@ -489,11 +495,6 @@ def run(
             return train_count, len(y_test), scored, y_test, None
 
         extra_test = {k: np.concatenate([e[k] for e in extras]) for k in _EXTRA_KEYS}
-        prevalence, hit_payoff_per_vol, miss_payoff_per_vol = (
-            second_model.bracket_payoff_params_from_stats(
-                [ridge_bracket_cache[d] for d in train_days]
-            )
-        )
         model_summary = dict(**fitted, clipped_probability=True, training_prevalence=prevalence)
         scored = _bracket_score_payload(
             model_summary,

@@ -153,7 +153,7 @@ def forward_log_vol(raw, eligible, horizon, vol_ticks, tick):
 
 
 def ranked_date_sums(x, y, dates, min_rows):
-    """Per-date sums of standardized ranks over jointly finite rows, or None if under-defined."""
+    """Per-date sums of standardized ranks plus exact per-date min/max for constant detection."""
     ok = np.isfinite(x) & np.isfinite(y)
     if int(ok.sum()) < min_rows:
         return None
@@ -164,7 +164,19 @@ def ranked_date_sums(x, y, dates, min_rows):
         return None
     rx = (rx - rx.mean()) / sx
     ry = (ry - ry.mean()) / sy
-    return date_sums(rx, ry, dates[ok])
+    d = dates[ok]
+    order, sums = date_sums(rx, ry, d)
+    row = np.searchsorted(order, d)
+    n_dates = len(order)
+    x_min = np.full(n_dates, np.inf, dtype=np.float64)
+    x_max = np.full(n_dates, -np.inf, dtype=np.float64)
+    y_min = np.full(n_dates, np.inf, dtype=np.float64)
+    y_max = np.full(n_dates, -np.inf, dtype=np.float64)
+    np.minimum.at(x_min, row, rx)
+    np.maximum.at(x_max, row, rx)
+    np.minimum.at(y_min, row, ry)
+    np.maximum.at(y_max, row, ry)
+    return order, sums, x_min, x_max, y_min, y_max
 
 
 def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
@@ -184,38 +196,61 @@ def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
     order = np.unique(np.concatenate([p[0] for p in valid]))
     if keep is not None:
         order = order[keep(order)]
-    total = np.zeros((6, len(order)), dtype=np.float64)
-    for dates, sums in valid:
+    n_dates = len(order)
+    total = np.zeros((6, n_dates), dtype=np.float64)
+    has_bounds = all(len(p) == 6 for p in valid)
+    d_xmin = np.full(n_dates, np.inf, dtype=np.float64)
+    d_xmax = np.full(n_dates, -np.inf, dtype=np.float64)
+    d_ymin = np.full(n_dates, np.inf, dtype=np.float64)
+    d_ymax = np.full(n_dates, -np.inf, dtype=np.float64)
+    for part in valid:
+        dates, sums = part[0], part[1]
         inside = np.isin(dates, order)
-        total[:, np.searchsorted(order, dates[inside])] += sums[:, inside]
+        pos = np.searchsorted(order, dates[inside])
+        total[:, pos] += sums[:, inside]
+        if has_bounds:
+            np.minimum.at(d_xmin, pos, part[2][inside])
+            np.maximum.at(d_xmax, pos, part[3][inside])
+            np.minimum.at(d_ymin, pos, part[4][inside])
+            np.maximum.at(d_ymax, pos, part[5][inside])
     n_rows = int(total[0].sum())
-    if not len(order) or n_rows < min_rows:
+    if not n_dates or n_rows < min_rows:
         return dict(
             ic=None,
             se=None,
             t_stat=None,
             rows=n_rows,
-            dates=len(order),
+            dates=n_dates,
             bootstrap_draws=0,
             finite_bootstrap_draws=0,
             insufficient_bootstrap=True,
         )
-    ic = _finite_float(correlation(total.sum(axis=1)))
-    if len(order) < 2 or resamples < 2:
+    if has_bounds and (not (d_xmax.max() > d_xmin.min()) or not (d_ymax.max() > d_ymin.min())):
+        ic = None
+    else:
+        ic = _finite_float(correlation(total.sum(axis=1)))
+    if n_dates < 2 or resamples < 2:
         return dict(
             ic=ic,
             se=None,
             t_stat=None,
             rows=n_rows,
-            dates=len(order),
+            dates=n_dates,
             bootstrap_draws=0,
             finite_bootstrap_draws=0,
             insufficient_bootstrap=True,
         )
     rng = np.random.default_rng(seed)
-    draws = rng.integers(0, len(order), size=(resamples, len(order)))
+    draws = rng.integers(0, n_dates, size=(resamples, n_dates))
     distinct_compositions = len({tuple(np.sort(row).tolist()) for row in draws})
     sampled = correlation(total[:, draws].sum(axis=2))
+    if has_bounds:
+        # Exact constant-series detection prevents floating-point rounding in sum(x^2)-sum(x)^2/n
+        # from turning a constant-rank draw into a spurious finite correlation.
+        draw_nonconst = (d_xmax[draws].max(axis=1) > d_xmin[draws].min(axis=1)) & (
+            d_ymax[draws].max(axis=1) > d_ymin[draws].min(axis=1)
+        )
+        sampled = np.where(draw_nonconst, sampled, np.nan)
     finite_draws = int(np.isfinite(sampled).sum())
     se = _finite_float(np.nanstd(sampled)) if finite_draws >= 2 else None
     insufficient_bootstrap = finite_draws < resamples or distinct_compositions < 2
@@ -223,10 +258,14 @@ def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
         se = None
     elif se is not None and se <= 1e-12:
         # Accept zero SE only when invariance across ALL possible date reweightings is proven:
-        # (1) perfect global collinearity (|ic| == 1) with every individual date also at ic, OR
+        # (1) perfect global collinearity (|ic| == 1) with every individual date non-constant
+        #     and also at ic, OR
         # (2) all five normalized per-date moments agree across every clearing date.
         counts = total[0]
         per_date = correlation(total)
+        if has_bounds:
+            date_nonconst = (d_xmax > d_xmin) & (d_ymax > d_ymin)
+            per_date = np.where(date_nonconst, per_date, np.nan)
         collinear_invariant = bool(
             ic is not None
             and abs(ic) >= 1.0 - 1e-12
@@ -251,7 +290,7 @@ def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
         se=se,
         t_stat=t_stat,
         rows=n_rows,
-        dates=len(order),
+        dates=n_dates,
         bootstrap_draws=int(resamples),
         finite_bootstrap_draws=finite_draws,
         insufficient_bootstrap=insufficient_bootstrap,

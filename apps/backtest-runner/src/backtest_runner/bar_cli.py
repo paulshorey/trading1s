@@ -101,6 +101,7 @@ def main() -> None:
             run.add_argument(
                 "--target-vol", type=float, help="Bracket target distance in horizon vol units"
             )
+            run.add_argument("--seed", type=int, default=2026, help="Random seed (>= 0)")
     screen_cmd = sub.add_parser(
         "second-screen",
         help="Screen one-second development features by date-resampled rank correlation",
@@ -425,6 +426,7 @@ def main() -> None:
                     walk_forward_days=args.walk_forward_days,
                     stop_vol=args.stop_vol,
                     target_vol=args.target_vol,
+                    seed=args.seed,
                 )
             )
             return
