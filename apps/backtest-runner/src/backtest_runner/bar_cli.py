@@ -289,7 +289,8 @@ def main() -> None:
     prune_cmd.add_argument(
         "--apply",
         action="store_true",
-        help="Delete verified duplicate seconds-* archives only; panels stay report-only",
+        help="Delete verified duplicate seconds-* archives only (run with no active seconds "
+        "publishers); panels stay report-only",
     )
     serve = sub.add_parser("serve", help="Serve the local bar catalog")
     serve.add_argument("--port", type=int, default=8001)

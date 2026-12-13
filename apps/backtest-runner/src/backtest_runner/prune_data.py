@@ -309,23 +309,27 @@ def _scan_advisory_panels(
         latest_rel = str(latest_dir.relative_to(root_resolved))
         product, period, start, end, *_ = key
         items.sort(key=lambda row: (row[0], row[1]))
-        for _, _, old_dir, old_id, _, _ in items:
+        for _, _, old_dir, old_id, _, is_complete in items:
             if old_id == latest_id:
                 continue
             rel = str(old_dir.relative_to(root_resolved))
             if old_id in protected_ids:
                 protected_rels.append(rel)
                 continue
+            desc = (
+                f"Same-scope older {product} {period} ({start}..{end}) panel beside "
+                f"newer {latest_rel} (report-only; verify before removing manually)"
+                if is_complete
+                else f"Incomplete {product} {period} ({start}..{end}) panel directory beside "
+                f"{latest_rel} (report-only; verify before removing manually)"
+            )
             advisory.append(
                 dict(
                     path=str(old_dir),
                     relative_path=rel,
                     category="advisory_superseded_panel",
                     report_only=True,
-                    reason=(
-                        f"Same-scope older {product} {period} ({start}..{end}) panel beside "
-                        f"newer {latest_rel} (report-only; verify before removing manually)"
-                    ),
+                    reason=desc,
                     bytes=_dir_bytes(old_dir),
                     kept=latest_rel,
                 )
@@ -355,44 +359,31 @@ def _load_verified_seconds_manifest(
     return data
 
 
-def _active_seconds_symlink_targets(active_resolved: Path) -> tuple[set[Path], bool]:
-    """Collect resolved targets of every symlink inside `active_seconds`.
+def _active_seconds_unsafe_reason(active_resolved: Path) -> str | None:
+    """Return a reason string if `active_seconds` contains any symlink or unreadable dir.
 
-    Returns `(targets, has_unresolvable)`. If any symlink inside `active_seconds` points
-    into a deletion candidate (or cannot be resolved safely), callers preserve the candidate.
+    A symlink anywhere inside `active_seconds` can traverse through a backup directory
+    (e.g. `../../seconds-951a835/../preserved/...`), so fail closed and skip seconds
+    deletion whenever any symlink or unreadable directory exists in `active_seconds`.
     """
-    targets: set[Path] = set()
-    has_unresolvable = False
-    for dirpath, dirnames, filenames in os.walk(active_resolved, followlinks=False):
+    error_reason: str | None = None
+
+    def _on_error(exc: OSError) -> None:
+        nonlocal error_reason
+        if error_reason is None:
+            error_reason = f"Unreadable path under active seconds/: {exc}"
+
+    for dirpath, dirnames, filenames in os.walk(
+        active_resolved, followlinks=False, onerror=_on_error
+    ):
+        if error_reason is not None:
+            return error_reason
         base = Path(dirpath)
         for name in list(dirnames) + list(filenames):
             entry = base / name
-            if not entry.is_symlink():
-                continue
-            try:
-                raw_target = os.readlink(entry)
-                target_path = Path(raw_target)
-                if not target_path.is_absolute():
-                    target_path = entry.parent / target_path
-                targets.add(target_path.resolve(strict=False))
-            except OSError:
-                has_unresolvable = True
-            if name in dirnames:
-                # Do not guess what lies beneath a symlinked directory inside active seconds/.
-                has_unresolvable = True
-                dirnames.remove(name)
-    return targets, has_unresolvable
-
-
-def _active_depends_on_candidate(
-    candidate_resolved: Path, active_symlink_targets: set[Path], has_unresolvable: bool
-) -> bool:
-    if has_unresolvable:
-        return True
-    for target in active_symlink_targets:
-        if target == candidate_resolved or target.is_relative_to(candidate_resolved):
-            return True
-    return False
+            if entry.is_symlink():
+                return f"Symlink inside active seconds/ ({entry}); skipping seconds pruning"
+    return error_reason
 
 
 def _seconds_product_verified_in_active(
@@ -561,19 +552,9 @@ def _verify_seconds_candidate_dir(
     entry: Path,
     active_seconds: Path,
     active_resolved: Path,
-    active_symlink_targets: set[Path],
-    has_unresolvable_links: bool,
-    *,
-    original_resolved: Path | None = None,
 ) -> list[str] | None:
     """Return sorted product names if `entry` is a verified duplicate of `active_seconds`."""
     entry_resolved = entry.resolve()
-    if _active_depends_on_candidate(entry_resolved, active_symlink_targets, has_unresolvable_links):
-        return None
-    if original_resolved is not None and _active_depends_on_candidate(
-        original_resolved, active_symlink_targets, has_unresolvable_links
-    ):
-        return None
     dup_products: list[str] = []
     for child in sorted(entry.iterdir(), key=lambda p: p.name):
         if child.name.startswith("."):
@@ -590,12 +571,14 @@ def _verify_seconds_candidate_dir(
     return dup_products or None
 
 
-def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | None]:
+def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | None, list[str]]:
     active_seconds = root_resolved / "seconds"
     if not _is_safe_child(active_seconds, root_resolved):
-        return [], None
+        return [], None, []
     active_resolved = active_seconds.resolve()
-    active_symlink_targets, has_unresolvable = _active_seconds_symlink_targets(active_resolved)
+    unsafe_reason = _active_seconds_unsafe_reason(active_resolved)
+    if unsafe_reason is not None:
+        return [], "seconds", [unsafe_reason]
 
     candidates: list[dict] = []
     for entry in sorted(root_resolved.iterdir(), key=lambda p: p.name):
@@ -603,9 +586,7 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
             continue
         if not SECONDS_DUP_RE.fullmatch(entry.name):
             continue
-        dup_products = _verify_seconds_candidate_dir(
-            entry, active_seconds, active_resolved, active_symlink_targets, has_unresolvable
-        )
+        dup_products = _verify_seconds_candidate_dir(entry, active_seconds, active_resolved)
         if not dup_products:
             continue
         rel = str(entry.relative_to(root_resolved))
@@ -622,7 +603,7 @@ def _scan_superseded_seconds(root_resolved: Path) -> tuple[list[dict], str | Non
                 kept="seconds",
             )
         )
-    return candidates, "seconds"
+    return candidates, "seconds", []
 
 
 def _delete_verified_seconds_candidate(
@@ -630,15 +611,16 @@ def _delete_verified_seconds_candidate(
 ) -> tuple[bool, str | None]:
     """Acquire non-blocking `.writer` locks, quarantine, re-verify, and delete a candidate.
 
-    Acquiring locks before renaming ensures an active `research seconds --output <candidate>`
-    writer is skipped without moving its directory. If contents change before quarantine, the
-    directory is restored (or its staging path is explicitly reported if `path` was recreated).
+    Requires publisher quiescence (no concurrent `research seconds` jobs targeting `root`).
+    Acquiring locks before renaming skips any active writer without moving its directory.
+    Pre-deletion verification failures restore `path`; if removal itself fails mid-way,
+    the partial tree stays quarantined at `staged` and its path is reported explicitly.
     """
     if not _is_safe_child(path, root_resolved):
         raise RuntimeError(f"Refusing to delete unsafe path: {path}")
-    original_resolved = path.resolve()
     staged = root_resolved / f".prune-staging-{path.name}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     renamed = False
+    removing = False
 
     def _restore() -> str | None:
         nonlocal renamed
@@ -707,25 +689,33 @@ def _delete_verified_seconds_candidate(
                 return False, f"{msg}; {restore_err}" if restore_err else msg
 
             active_resolved = active_seconds.resolve()
-            active_links, has_unresolvable = _active_seconds_symlink_targets(active_resolved)
-            verified = _verify_seconds_candidate_dir(
-                staged,
-                active_seconds,
-                active_resolved,
-                active_links,
-                has_unresolvable,
-                original_resolved=original_resolved,
-            )
+            unsafe_reason = _active_seconds_unsafe_reason(active_resolved)
+            if unsafe_reason is not None:
+                restore_err = _restore()
+                return False, f"{unsafe_reason}; {restore_err}" if restore_err else unsafe_reason
+
+            verified = _verify_seconds_candidate_dir(staged, active_seconds, active_resolved)
             if not verified:
                 restore_err = _restore()
                 msg = f"Skipped {path.name}: contents changed before deletion"
                 return False, f"{msg}; {restore_err}" if restore_err else msg
 
+            removing = True
             shutil.rmtree(staged)
             renamed = False
             return True, None
-        except Exception:
+        except OSError as exc:
+            if removing:
+                return (
+                    False,
+                    f"Partial deletion of {path.name} failed ({exc}); "
+                    f"damaged tree left quarantined at {staged}",
+                )
             _restore()
+            raise
+        except Exception:
+            if not removing:
+                _restore()
             raise
 
 
@@ -754,12 +744,12 @@ def prune_research_data(root: Path | None = None, *, apply: bool = False) -> dic
         raise ValueError("Refusing to run prune-data on a databento directory")
 
     advisory_panels, kept_panels, protected_panels, warnings = _scan_advisory_panels(root_resolved)
-    candidates, kept_seconds = _scan_superseded_seconds(root_resolved)
+    candidates, kept_seconds, sec_warnings = _scan_superseded_seconds(root_resolved)
     reclaimable_bytes = sum(item["bytes"] for item in candidates)
 
     deleted: list[str] = []
     reclaimed_bytes = 0
-    apply_warnings: list[str] = list(warnings)
+    apply_warnings: list[str] = [*warnings, *sec_warnings]
     if apply:
         active_seconds = root_resolved / "seconds"
         for item in candidates:

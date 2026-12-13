@@ -598,8 +598,11 @@ try {
   let lostPostCOnce = true;
   let lostDeleteCOnce = true;
   let failListAfterDeleteC = false;
+  let lostPostDOnce = true;
+  let rejectDeleteDWith400Once = true;
   const seenLostPostIds = [];
   const seenDraftCIds = [];
+  const seenDraftDIds = [];
   await page.route("**/api/seconds/annotations*", async (route) => {
     const req = route.request();
     if (req.method() === "GET" && failListAfterDeleteC) {
@@ -638,14 +641,39 @@ try {
           await route.abort("failed"); // lost response
           return;
         }
+      } else if (body?.note === "Lost post then 400 delete") {
+        seenDraftDIds.push(body.id);
+        if (lostPostDOnce) {
+          lostPostDOnce = false;
+          await route.fetch(); // committed on server
+          await route.abort("failed"); // lost response
+          return;
+        }
       }
-    } else if (req.method() === "DELETE" && lostDeleteCOnce) {
+    } else if (req.method() === "DELETE") {
       const url = new URL(req.url());
-      if (seenDraftCIds[0] && url.searchParams.get("id") === seenDraftCIds[0]) {
+      if (
+        lostDeleteCOnce &&
+        seenDraftCIds[0] &&
+        url.searchParams.get("id") === seenDraftCIds[0]
+      ) {
         lostDeleteCOnce = false;
         failListAfterDeleteC = true;
         await route.fetch(); // committed delete on server
         await route.abort("failed"); // lost response
+        return;
+      }
+      if (
+        rejectDeleteDWith400Once &&
+        seenDraftDIds[0] &&
+        url.searchParams.get("id") === seenDraftDIds[0]
+      ) {
+        rejectDeleteDWith400Once = false;
+        await route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "Simulated pre-delete 400 rejection" }),
+        });
         return;
       }
     }
@@ -767,6 +795,48 @@ try {
   }
   await jumpedDrawer
     .getByRole("button", { name: `Delete annotation ${seenDraftCIds[1]}` })
+    .click();
+  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+
+  // (iii) Lost POST for Draft D -> pre-delete 400 rejection -> retry Save must STILL reuse
+  //       Draft D's original ID and leave exactly 1 row on the server (no duplicate).
+  expectCompareError = true;
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer
+    .getByLabel("Pattern note")
+    .fill("Lost post then 400 delete");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenDraftDIds[0]}` })
+    .click();
+  await jumpedDrawer.getByText(/Simulated pre-delete 400 rejection/i).waitFor();
+  expectCompareError = false;
+
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer
+    .getByLabel("Pattern note")
+    .fill("Lost post then 400 delete");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await jumpedDrawer
+    .getByText(/Saved positive example under #rsi_hl/)
+    .waitFor();
+  if (
+    seenDraftDIds.length !== 2 ||
+    !seenDraftDIds[0] ||
+    seenDraftDIds[0] !== seenDraftDIds[1]
+  ) {
+    failures.push(
+      `pre-delete 400 rejection did not restore pending id: ${JSON.stringify(seenDraftDIds)}`,
+    );
+  }
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenDraftDIds[0]}` })
     .click();
   await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
 

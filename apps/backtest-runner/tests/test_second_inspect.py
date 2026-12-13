@@ -1692,7 +1692,12 @@ def test_delete_method_scoped_to_bar_handler_only():
     bar_srv = ThreadingHTTPServer(("127.0.0.1", 0), api_server.BarHandler)
     threading.Thread(target=bar_srv.serve_forever, daemon=True).start()
     try:
-        for forbidden_path in ("/api/panel/catalog", "/api/seconds/catalog", "/api/catalog"):
+        for forbidden_path in (
+            "/api/panel/catalog",
+            "/api/seconds/catalog",
+            "/api/catalog",
+            "/api/seconds/annotations;extra?id=abcdef012345",
+        ):
             req = urllib.request.Request(
                 f"http://127.0.0.1:{bar_srv.server_port}{forbidden_path}", method="DELETE"
             )

@@ -287,18 +287,23 @@ def test_prune_data_seconds_preserves_active_symlinks_unknown_dotfiles_and_corru
     assert prune_data.prune_research_data(cur_sym_root, apply=True)["deleted_count"] == 0
     assert dup_cur.exists()
 
-    # 1c. Two-hop symlink: active seconds/GC/linked-part -> outside_dir whose rows.npz links
-    #     into seconds-951a835 -> symlinked dir inside active seconds preserves candidates!
+    # 1c. Traversal symlink (seconds/ZN/current -> ../../seconds-951a835/../preserved):
+    #     ANY symlink inside active seconds/ preserves candidates and keeps the link usable!
     two_hop_root = tmp_path / "research_two_hop"
     dup_two = two_hop_root / "seconds-951a835"
     _make_seconds_revision(dup_two, "GC", day="2021-11-22", rows_value=10)
     _make_seconds_revision(two_hop_root / "seconds", "GC", day="2021-11-22", rows_value=10)
-    shared = tmp_path / "shared_part"
-    shared.mkdir()
-    (shared / "rows.npz").symlink_to(dup_two / "GC" / "2021-11-22" / "rows.npz")
-    (two_hop_root / "seconds" / "GC" / "linked-part").symlink_to(shared)
-    assert prune_data.prune_research_data(two_hop_root, apply=True)["deleted_count"] == 0
+    preserved = two_hop_root / "preserved" / "ZN"
+    preserved.mkdir(parents=True)
+    (preserved / "current").write_text("b" * 64)
+    (two_hop_root / "seconds" / "ZN").mkdir(parents=True)
+    zn_link = two_hop_root / "seconds" / "ZN" / "current"
+    zn_link.symlink_to("../../seconds-951a835/../preserved/ZN/current")
+    res_two = prune_data.prune_research_data(two_hop_root, apply=True)
+    assert res_two["deleted_count"] == 0
+    assert res_two["warnings"]
     assert dup_two.exists()
+    assert zn_link.read_text() == "b" * 64
 
     # 2. Missing active partition file.
     bad_active_root = tmp_path / "research_missing_part"
@@ -474,3 +479,21 @@ def test_prune_data_apply_aborts_when_candidate_changes_or_writer_active(tmp_pat
     assert any("active writer" in w for w in res2["warnings"])
     assert dup2.exists()
     assert not list(root2.glob(".prune-staging-*"))
+
+    # 3. Partial deletion failure leaves the damaged tree quarantined (never restored to dup3).
+    root3 = tmp_path / "research_partial_fail"
+    _make_seconds_revision(root3 / "seconds", "GC", day="2021-11-22", rows_value=10)
+    dup3 = root3 / "seconds-951a835"
+    _make_seconds_revision(dup3, "GC", day="2021-11-22", rows_value=10)
+
+    def failing_rmtree(staged_path):
+        # Remove one file then fail mid-way.
+        (Path(staged_path) / "GC" / "current").unlink()
+        raise PermissionError("simulated unlink failure")
+
+    monkeypatch.setattr(prune_data.shutil, "rmtree", failing_rmtree)
+    res3 = prune_data.prune_research_data(root3, apply=True)
+    assert res3["deleted_count"] == 0
+    assert any("quarantined at" in w for w in res3["warnings"])
+    assert not dup3.exists()
+    assert len(list(root3.glob(".prune-staging-seconds-951a835-*"))) == 1

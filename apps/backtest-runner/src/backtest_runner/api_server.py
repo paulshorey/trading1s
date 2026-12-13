@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from functools import cache
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlsplit
 
 from .bar_archive import jobs
 from .databento_common import ROOT
@@ -157,7 +157,7 @@ class BarHandler(JsonHandler):
     do_DELETE = JsonHandler.dispatch
 
     def route(self):
-        url = urlparse(self.path)
+        url = urlsplit(self.path)
         path = url.path
         if self.command == "DELETE" and path != "/api/seconds/annotations":
             raise FileNotFoundError("Unknown OHLCV route")
