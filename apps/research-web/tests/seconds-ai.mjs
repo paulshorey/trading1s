@@ -880,6 +880,50 @@ try {
           );
         }
 
+        // Pinch expand from restored [-7, 3] then reverse back past minimum span: must expand
+        // during pinch-in and cleanly restore [-7, 3] (hiding T+4 LL again) when reversed.
+        await fracPage.evaluate(() => {
+          const canvases = document.querySelectorAll(".plot canvas");
+          const top = canvases[canvases.length - 1];
+          const rect = top.getBoundingClientRect();
+          const y = rect.top + rect.height * 0.3;
+          const cx = rect.left + (rect.width - 64) * 0.5;
+          const fire = (type, id, x) =>
+            top.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                pointerId: id,
+                pointerType: "touch",
+                clientX: x,
+                clientY: y,
+                button: 0,
+              }),
+            );
+          fire("pointerdown", 101, cx - 100);
+          fire("pointerdown", 102, cx + 100);
+          // Pinch fingers closer together (distance 200 -> 100 => factor 2.0, expands span).
+          fire("pointermove", 101, cx - 50);
+          fire("pointermove", 102, cx + 50);
+          // Reverse fingers wider than start (distance 100 -> 250 => factor 0.8, hits minSpan).
+          window.__pivotTexts = [];
+          fire("pointermove", 101, cx - 125);
+          fire("pointermove", 102, cx + 125);
+          fire("pointerup", 101, cx - 125);
+          fire("pointerup", 102, cx + 125);
+        });
+        await fracPage.waitForTimeout(260);
+        const postPinchB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const postPinchTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (postPinchB !== day1Start + 3 || postPinchTexts.includes("LL")) {
+          failures.push(
+            `pinch expand-and-reverse on [-7, 3] stuck or leaked T+4 LL (b=${postPinchB}, texts=${JSON.stringify(postPinchTexts)})`,
+          );
+        }
+
         // Snapshot at [T, T+3] -> reopen -> stays at T+3 and hides LL.
         await fracPage
           .getByRole("button", { name: "Snapshot", exact: true })
@@ -3343,6 +3387,75 @@ try {
         );
       }
     }
+
+    // 4) Forward Trade ▶ jump during a pending wheel-settle timer + delayed window fetch +
+    //    mid-animation chart resize: the destination trade pin (+10) must survive animation
+    //    settle and a second Trade ▶ step must advance to Trade 2 (+30).
+    await page.goto("about:blank");
+    await page.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start),
+        b: String(day1Start + 9),
+        c: "rsi_15",
+        run: replayRunId,
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await nextTradeBtn.waitFor();
+    let holdJumpWindow = true;
+    let releaseJumpWindow;
+    const delayTradeJump = async (route) => {
+      if (holdJumpWindow && route.request().url().includes("meta=0")) {
+        holdJumpWindow = false;
+        await new Promise((resolve) => {
+          releaseJumpWindow = resolve;
+        });
+      }
+      await route.continue();
+    };
+    await page.route("**/api/seconds/trades*", delayTradeJump);
+    const jumpPlotBox = await page.locator(".plot").boundingBox();
+    if (jumpPlotBox) {
+      // Trigger a pending 140ms wheel-settle timer immediately before clicking Trade ▶.
+      await page.mouse.move(
+        jumpPlotBox.x + jumpPlotBox.width * 0.4,
+        jumpPlotBox.y + jumpPlotBox.height * 0.3,
+      );
+      await page.mouse.wheel(0, 120);
+    }
+    await nextTradeBtn.click();
+    // Resize the chart mid-animation (~60ms into the 220ms transition) while window fetch is held.
+    await page.waitForTimeout(60);
+    await page.setViewportSize({ width: 1340, height: 840 });
+    await page.waitForTimeout(100);
+    releaseJumpWindow?.();
+    await page.unroute("**/api/seconds/trades*", delayTradeJump);
+    await nextTradeBtn.waitFor();
+    await page.waitForTimeout(220);
+    const jump1At = await page.evaluate(() =>
+      Number(new URLSearchParams(location.hash.slice(1)).get("at")),
+    );
+    if (jump1At !== day1Start + 10) {
+      failures.push(
+        `mid-animation resize or pending wheel timer cleared Trade 1 pin (at=${jump1At}, expected ${day1Start + 10})`,
+      );
+    }
+    await page.locator(".decision-readout").getByText("14:00:10").waitFor();
+    // Second Trade ▶ must advance to Trade 2 (+30), not re-select Trade 1.
+    await nextTradeBtn.click();
+    await page.getByText(/Trade 2 of 2 · GCZ1/).waitFor();
+    await page.waitForTimeout(280);
+    const jump2At = await page.evaluate(() =>
+      Number(new URLSearchParams(location.hash.slice(1)).get("at")),
+    );
+    if (jump2At !== day1Start + 30) {
+      failures.push(
+        `second Trade ▶ after resize did not advance to Trade 2 (at=${jump2At}, expected ${day1Start + 30})`,
+      );
+    }
+    await page.setViewportSize({ width: 1400, height: 900 });
 
     await page.getByLabel("Pivot overlay").selectOption("0");
     await page.getByLabel("Replay run").selectOption("");

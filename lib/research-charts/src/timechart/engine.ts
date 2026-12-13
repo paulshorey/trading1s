@@ -210,6 +210,9 @@ export class TimeChartEngine {
 
   setView(view: View, animate = false) {
     cancelAnimationFrame(this.animation);
+    this.animation = 0;
+    clearTimeout(this.settle);
+    this.settle = 0;
     const target = this.clamp(view, true);
     if (!animate) {
       this.view = target;
@@ -227,7 +230,10 @@ export class TimeChartEngine {
       };
       this.invalidate(true);
       if (k < 1) this.animation = requestAnimationFrame(tick);
-      else this.options.onView?.(this.getView(), true);
+      else {
+        this.animation = 0;
+        this.options.onView?.(this.getView(), true);
+      }
     };
     this.animation = requestAnimationFrame(tick);
   }
@@ -260,14 +266,15 @@ export class TimeChartEngine {
 
   private userView(view: View, preserveRight = false) {
     cancelAnimationFrame(this.animation);
+    this.animation = 0;
     this.view = this.clamp(view, preserveRight);
     this.invalidate(true);
     this.options.onView?.(this.getView(), false);
     clearTimeout(this.settle);
-    this.settle = window.setTimeout(
-      () => this.options.onView?.(this.getView(), true),
-      140,
-    );
+    this.settle = window.setTimeout(() => {
+      this.settle = 0;
+      this.options.onView?.(this.getView(), true);
+    }, 140);
   }
 
   resize() {
@@ -280,7 +287,8 @@ export class TimeChartEngine {
       canvas.height = Math.round(this.height * ratio);
     }
     this.invalidate(true);
-    if (this.axis.spans.length) this.options.onView?.(this.getView(), true);
+    if (this.axis.spans.length && !this.animation && !this.settle)
+      this.options.onView?.(this.getView(), true);
   }
 
   private invalidate(base: boolean) {
@@ -1110,12 +1118,21 @@ export class TimeChartEngine {
     const span = from.u1 - from.u0;
     const allowed = this.clamp({ u0: 0, u1: span * factor });
     const k = (allowed.u1 - allowed.u0) / span;
-    if (Math.abs(k - 1) < 1e-9) return;
     const next = {
       u0: anchor - (anchor - from.u0) * k,
       u1: anchor + (from.u1 - anchor) * k,
     };
-    this.userView(next, factor < 1 && next.u1 <= from.u1 + 1e-9);
+    if (
+      Math.abs(next.u0 - this.view.u0) < 1e-9 &&
+      Math.abs(next.u1 - this.view.u1) < 1e-9
+    )
+      return;
+    this.userView(
+      next,
+      factor <= 1 &&
+        next.u1 <= from.u1 + 1e-9 &&
+        next.u1 <= this.view.u1 + 1e-9,
+    );
   }
 
   private onDown = (event: PointerEvent) => {
