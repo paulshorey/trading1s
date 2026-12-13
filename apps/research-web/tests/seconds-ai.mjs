@@ -233,6 +233,237 @@ try {
         `Shift-drag animation dropped earlier confirmed HH on an intermediate frame (${JSON.stringify(animCheck)})`,
       );
     }
+
+    // Fractional right edge before HL confirmation (+45): settle view right edge at ~+44.6
+    // (where display window end rounds up to +45, while causal edge floors to +44). Verify:
+    //   1. Original chart hides HL.
+    //   2. Saving an unpinned Tag (`Tag view end`) focuses <= +44 and reopening still hides HL.
+    //   3. Reloading the current address-bar hash still hides HL.
+    //   4. Reopening the Snapshot link still hides HL.
+    //   5. Advancing to +45 reveals HL again.
+    const fracPage = await browser.newPage({
+      viewport: { width: 1400, height: 900 },
+    });
+    fracPage.on("pageerror", (error) =>
+      failures.push(`fracPage error: ${error.message}`),
+    );
+    fracPage.on("console", (message) => {
+      if (message.type() === "error")
+        failures.push(`fracPage console: ${message.text()}`);
+    });
+    await fracPage.addInitScript(() => {
+      window.__pivotTexts = [];
+      const origFill = CanvasRenderingContext2D.prototype.fillText;
+      CanvasRenderingContext2D.prototype.fillText = function (
+        text,
+        x,
+        y,
+        ...rest
+      ) {
+        window.__pivotTexts.push(String(text));
+        return origFill.call(this, text, x, y, ...rest);
+      };
+    });
+    try {
+      const basePivotUrl = `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start),
+        b: String(day1Start + 50),
+        c: "rsi_15",
+        pv: "15",
+        pins: JSON.stringify({ GC: revB }),
+      })}`;
+      await fracPage.goto(basePivotUrl, { waitUntil: "domcontentloaded" });
+      await fracPage.waitForFunction(() =>
+        (window.__pivotTexts || []).includes("HL"),
+      );
+      const fracBox = await fracPage.locator(".plot").boundingBox();
+      if (!fracBox) {
+        failures.push("fracPage plot boundingBox unavailable");
+      } else {
+        const fPlotW = fracBox.width - 72;
+        const fMidY = fracBox.y + fracBox.height * 0.25;
+        const fracWinResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/window") &&
+            r.url().includes(`end=${day1Start + 45}`) &&
+            r.status() === 200,
+        );
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + 1, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * (44.6 / 50), fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await fracWinResp;
+        await fracPage.waitForTimeout(320);
+
+        // 1) Original fractional view hides HL and persists b = day1Start + 44 (not +45).
+        const fracHash = await fracPage.evaluate(() => {
+          const h = new URLSearchParams(location.hash.slice(1));
+          return {
+            a: Number(h.get("a")),
+            b: Number(h.get("b")),
+            url: location.href,
+          };
+        });
+        if (fracHash.b !== day1Start + 44) {
+          failures.push(
+            `fractional right edge persisted rounded-up b=${fracHash.b} instead of ${day1Start + 44}`,
+          );
+        }
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + 20, fMidY);
+        await fracPage.waitForTimeout(150);
+        const fracOrigTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (fracOrigTexts.includes("HL")) {
+          failures.push(
+            `fractional right edge (~+44.6) leaked unconfirmed HL (${JSON.stringify(fracOrigTexts)})`,
+          );
+        }
+
+        // Build Snapshot link at this fractional view BEFORE navigating away.
+        await fracPage
+          .getByRole("button", { name: "Snapshot", exact: true })
+          .click();
+        await fracPage
+          .getByRole("button", { name: "Build & Copy Markdown" })
+          .click();
+        const fracSnapPreview = fracPage.getByLabel(
+          "Snapshot Markdown preview",
+        );
+        await fracSnapPreview.waitFor();
+        const fracSnapMd = await fracSnapPreview.inputValue();
+        const fracSnapMatch = fracSnapMd.match(/\*\*Explorer URL:\*\*\s*(\S+)/);
+        const fracSnapUrl = fracSnapMatch ? fracSnapMatch[1] : "";
+        if (!fracSnapUrl) {
+          failures.push("fractional-edge Snapshot missing Explorer URL");
+        } else {
+          const snapB = Number(
+            new URLSearchParams(fracSnapUrl.split("#")[1] || "").get("b"),
+          );
+          if (snapB !== day1Start + 44) {
+            failures.push(
+              `fractional-edge Snapshot URL leaked b=${snapB} instead of ${day1Start + 44}`,
+            );
+          }
+        }
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // Save an unpinned Tag (`Tag view end`) at this fractional view: at <= +44, end === +44.
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("frac_cutoff");
+        await fracPage
+          .getByLabel("Pattern note")
+          .fill("Before HL confirmation");
+        const saveFracAnnResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const fracAnn = await saveFracAnnResp.then((r) => r.json());
+        if (fracAnn.end !== day1Start + 44 || fracAnn.at > day1Start + 44) {
+          failures.push(
+            `unpinned fractional Tag leaked future cutoff (end=${fracAnn.end}, at=${fracAnn.at}, expected <= ${day1Start + 44})`,
+          );
+        }
+
+        // 2) Reopen saved Tag via Casebook jump -> HL must remain hidden.
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage
+          .locator(".ai-ann-jump", { hasText: "Before HL confirmation" })
+          .click();
+        await fracPage.waitForTimeout(250);
+        const fracTagTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (fracTagTexts.includes("HL")) {
+          failures.push(
+            `reopening fractional-edge Tag revealed unconfirmed HL (${JSON.stringify(fracTagTexts)})`,
+          );
+        }
+        // Clean up temporary Tag so later casebook count assertions stay exact.
+        const delFracResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Before HL confirmation" })
+          .locator(".ai-ann-del")
+          .click();
+        await delFracResp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // 3) Reload current address-bar hash -> HL must remain hidden.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(fracHash.url, { waitUntil: "domcontentloaded" });
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HH"),
+        );
+        await fracPage.waitForTimeout(200);
+        const reloadedHashTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (reloadedHashTexts.includes("HL")) {
+          failures.push(
+            `reloading fractional-edge hash revealed unconfirmed HL (${JSON.stringify(reloadedHashTexts)})`,
+          );
+        }
+
+        // 4) Reopen Snapshot link -> HL must remain hidden.
+        if (fracSnapUrl) {
+          await fracPage.goto("about:blank");
+          await fracPage.goto(fracSnapUrl, { waitUntil: "domcontentloaded" });
+          await fracPage.waitForFunction(() =>
+            (window.__pivotTexts || []).includes("HH"),
+          );
+          await fracPage.waitForTimeout(200);
+          const reopenedSnapTexts = await fracPage.evaluate(() => [
+            ...window.__pivotTexts,
+          ]);
+          if (reopenedSnapTexts.includes("HL")) {
+            failures.push(
+              `reopening fractional-edge Snapshot link revealed unconfirmed HL (${JSON.stringify(reopenedSnapTexts)})`,
+            );
+          }
+        }
+
+        // 5) Advance to the actual confirmation second (+45) -> HL appears!
+        const confirmedUrl = `${base}/signals/#${new URLSearchParams({
+          p: "GC",
+          a: String(day1Start),
+          b: String(day1Start + 45),
+          c: "rsi_15",
+          pv: "15",
+          pins: JSON.stringify({ GC: revB }),
+        })}`;
+        await fracPage.goto("about:blank");
+        await fracPage.goto(confirmedUrl, { waitUntil: "domcontentloaded" });
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HL"),
+        );
+      }
+    } finally {
+      await fracPage.close();
+    }
   }
   await pivotSelect.selectOption("0");
   await page.waitForFunction(

@@ -1983,24 +1983,20 @@ def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
     (run_dir / "trades.jsonl").write_text("")
 
     # Snapshot route with pv=15 and run=peer-replay-1 keeps both overlays AND the peer ES pin.
-    insp = second_data.route(
-        "inspect",
-        {
-            "product": ["GC"],
-            "start": [str(day1_start)],
-            "end": [str(day1_start + n)],
-            "step": ["5"],
-            "candle": ["1m"],
-            "columns": ["rsi_15"],
-            "at": [str(day1_start + 30)],
-            "pv": ["15"],
-            "run": [run_id],
-            "pins": [json.dumps(all_pins)],
-            "origin": ["http://localhost:4400"],
-        },
-        root=root,
-        runs_root=runs_root,
-    )
+    inspect_query = {
+        "product": ["GC"],
+        "start": [str(day1_start)],
+        "end": [str(day1_start + n)],
+        "step": ["5"],
+        "candle": ["1m"],
+        "columns": ["rsi_15"],
+        "at": [str(day1_start + 30)],
+        "pv": ["15"],
+        "run": [run_id],
+        "pins": [json.dumps(all_pins)],
+        "origin": ["http://localhost:4400"],
+    }
+    insp = second_data.route("inspect", inspect_query, root=root, runs_root=runs_root)
     assert insp["meta"]["pivots"] == 15
     assert insp["meta"]["run"] == run_id
     assert insp["meta"]["pins"] == all_pins
@@ -2011,7 +2007,7 @@ def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
     assert "pv=15" in insp["meta"]["inspect_command"]
     assert f"run={run_id}" in insp["meta"]["inspect_command"]
 
-    # Casebook POST preserves pv, run, and peer ES pin required by the replay run.
+    # Casebook POST preserves pv, run, and peer ES pin deterministically from submitted pins.
     ann_path = tmp_path / "annotations.jsonl"
     body = dict(
         id="abcdef012345",
@@ -2046,8 +2042,15 @@ def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
     assert parsed_ann["run"] == run_id
     assert parsed_ann["pins"] == all_pins
 
-    # Idempotent retry with identical overlays succeeds; different overlay on same id conflicts.
-    again = second_data.route(
+    # Corrupt the replay ledger on disk: retrying the identical annotation id must remain
+    # idempotent (returning the original record, no 409 Conflict and no duplicate), Snapshot
+    # must still preserve all submitted pins, and a first save while unavailable must commit
+    # deterministically with the same pins.
+    saved_run_json = (run_dir / "run.json").read_text()
+    (run_dir / "run.json").write_text("{corrupt")
+    (run_dir / "trades.jsonl").write_text("{corrupt\n")
+
+    retry_during_outage = second_data.route(
         "annotations",
         {},
         root=root,
@@ -2056,17 +2059,73 @@ def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
         annotations_path=ann_path,
         runs_root=runs_root,
     )
-    assert again["id"] == saved["id"]
-    with pytest.raises(Conflict):
+    assert retry_during_outage == saved
+    assert len(second_inspect.list_annotations(ann_path)) == 1
+
+    insp_during_outage = second_data.route("inspect", inspect_query, root=root, runs_root=runs_root)
+    assert insp_during_outage["meta"]["pins"] == all_pins
+    assert insp_during_outage["meta"]["explorer_url"] == insp["meta"]["explorer_url"]
+
+    outage_body = {**body, "id": "abcdef012349", "note": "First save while ledger corrupt"}
+    saved_during_outage = second_data.route(
+        "annotations",
+        {},
+        root=root,
+        method="POST",
+        body=outage_body,
+        annotations_path=ann_path,
+        runs_root=runs_root,
+    )
+    assert saved_during_outage["pins"] == all_pins
+    assert saved_during_outage["pivots"] == 15
+    assert saved_during_outage["run"] == run_id
+
+    # Restore the replay ledger and retry both ids: both remain idempotent with 2 records total.
+    (run_dir / "run.json").write_text(saved_run_json)
+    (run_dir / "trades.jsonl").write_text("")
+    assert (
         second_data.route(
             "annotations",
             {},
             root=root,
             method="POST",
-            body={**body, "pivots": 60},
+            body=body,
             annotations_path=ann_path,
             runs_root=runs_root,
         )
+        == saved
+    )
+    assert (
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body=outage_body,
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+        == saved_during_outage
+    )
+    assert len(second_inspect.list_annotations(ann_path)) == 2
+
+    # Actual changes to pivots, run, or submitted pins on an existing id still raise Conflict.
+    for mutated in (
+        {**body, "pivots": 60},
+        {**body, "run": "other-replay-2"},
+        {**body, "pins": {"GC": pins_gc["GC"]}},
+        {**body, "pins": {"GC": pins_gc["GC"], "ES": "f" * 64}},
+    ):
+        with pytest.raises(Conflict):
+            second_data.route(
+                "annotations",
+                {},
+                root=root,
+                method="POST",
+                body=mutated,
+                annotations_path=ann_path,
+                runs_root=runs_root,
+            )
     with pytest.raises(ValueError, match="Pivot overlay frame"):
         second_data.route(
             "annotations",
@@ -2084,6 +2143,16 @@ def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
             root=root,
             method="POST",
             body={**body, "id": "abcdef012347", "run": "../bad"},
+            annotations_path=ann_path,
+            runs_root=runs_root,
+        )
+    with pytest.raises(ValueError, match="Invalid dataset pins"):
+        second_data.route(
+            "annotations",
+            {},
+            root=root,
+            method="POST",
+            body={**body, "id": "abcdef012348", "pins": {"GC": pins_gc["GC"], "ES": "not-a-sha"}},
             annotations_path=ann_path,
             runs_root=runs_root,
         )

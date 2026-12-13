@@ -37,7 +37,7 @@ from .second_urls import (
     _fmt_num,
     _pick_pins,
     _price_digits,
-    _run_pin_products,
+    _select_pins,
     _subset_pins,
     build_explorer_url,
     fmt_utc,
@@ -499,7 +499,6 @@ def inspect_window(
     where: str | None = None,
     pivots: int | None = None,
     run: str | None = None,
-    runs_root: Path | None = None,
     include_events: bool = True,
     include_series: bool = False,
     max_rows: int = 120,
@@ -754,8 +753,7 @@ def inspect_window(
                 )
         series_rows = rows_out[-max_rows:]
 
-    run_pin_products = _run_pin_products(runs_root, run_val, product, root)
-    minimal_pins = _subset_pins(resolved_pins, product, required, extra_products=run_pin_products)
+    minimal_pins = _select_pins(resolved_pins, product, required, preserve_all=run_val is not None)
     explorer_url = build_explorer_url(
         product=product,
         start=start,

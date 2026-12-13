@@ -21,7 +21,7 @@ from .second_data import LEVELS, Dataset
 from .second_urls import (
     _fmt_num,
     _pick_pins,
-    _run_pin_products,
+    _select_pins,
     _subset_pins,
     build_explorer_url,
     fmt_utc,
@@ -81,13 +81,7 @@ def list_annotations(
     return items
 
 
-def save_annotation(
-    payload: dict,
-    *,
-    path: Path | None = None,
-    root: Path | None = None,
-    runs_root: Path | None = None,
-) -> dict:
+def save_annotation(payload: dict, *, path: Path | None = None, root: Path | None = None) -> dict:
     """Validate and append one developer pattern annotation on development data."""
     from .second_inspect import _locate_second, _read_single_point
 
@@ -160,8 +154,7 @@ def save_annotation(
                 if peer not in resolved_pins:
                     raise ValueError(f"Missing dataset pin for peer product {peer!r}")
                 Dataset(root, peer, resolved_pins)
-    run_pin_products = _run_pin_products(runs_root, run_val, product, root)
-    minimal_pins = _subset_pins(resolved_pins, product, all_cols, extra_products=run_pin_products)
+    minimal_pins = _select_pins(resolved_pins, product, all_cols, preserve_all=run_val is not None)
     point = _read_single_point(dataset, resolved_t, columns, candle, clauses, snap="none")
     if point is None:
         raise ValueError(

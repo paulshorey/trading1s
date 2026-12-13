@@ -1320,3 +1320,48 @@ def test_non_bracket_roll_recovery_preserves_unknown_exit_reason(tmp_path):
     assert tr["entry_price"] == pytest.approx(1000.0)
     assert tr["exit_price"] == pytest.approx(1003.0)
     assert tr["exit_reason"] is None
+
+
+def test_causal_view_end_fractional_and_session_boundaries():
+    """Verify causalViewEnd across fractional intraday edges and compressed session closures."""
+    repo_root = Path(__file__).resolve().parents[3]
+    overlays_ts = repo_root / "apps/research-web/src/seconds/overlays.ts"
+    axis_ts = repo_root / "lib/research-charts/src/timechart/axis.ts"
+    script = """
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const [overlaysPath, axisPath] = process.argv.slice(1);
+const loadTs = async (p) => {
+  const js = ts.transpileModule(readFileSync(p, "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return import("data:text/javascript;base64," + Buffer.from(js, "utf8").toString("base64"));
+};
+const [{ causalViewEnd }, { TradingAxis }] = await Promise.all([
+  loadTs(overlaysPath),
+  loadTs(axisPath),
+]);
+const axis = new TradingAxis([
+  { start: 1000, end: 1060, label: "day1" },
+  { start: 2000, end: 2060, label: "day2" },
+]);
+assert.equal(causalViewEnd(axis, { u1: 44.6 }), 1044);
+assert.equal(causalViewEnd(axis, { u1: 45.0 }), 1045);
+assert.equal(causalViewEnd(axis, { u1: 59.9 }), 1059);
+assert.equal(causalViewEnd(axis, { u1: 60.0 }), 1060);
+assert.equal(causalViewEnd(axis, { u1: 60.6 }), 1060);
+assert.equal(causalViewEnd(axis, { u1: 61.0 }), 2001);
+assert.equal(causalViewEnd(axis, { u1: 61.8 }), 2001);
+assert.equal(causalViewEnd(axis, { u1: 120.0 }), 2060);
+assert.equal(causalViewEnd(axis, { u1: 125.0 }), 2060);
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(overlays_ts), str(axis_ts)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"causalViewEnd check failed:\n{proc.stdout}\n{proc.stderr}"

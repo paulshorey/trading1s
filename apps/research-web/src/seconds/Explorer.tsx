@@ -47,6 +47,7 @@ import {
 } from "@/seconds/data";
 import {
   buildSymbolSpans,
+  causalViewEnd,
   formatRunOption,
   isReplayCompatible,
   pivotOverlayLayers,
@@ -167,6 +168,7 @@ function content(
 ): Content {
   const snap = blocks.flatMap((b) => b.t);
   const snapStarts = blocks.flatMap((b) => b.start);
+  const replayLayers = replayTradeLayers(replayTrades, symbolSpans);
   const prices: Layer[] = [
     ...blocks.map(
       (b): Layer => ({
@@ -184,7 +186,7 @@ function content(
     ...(pivotFrame
       ? pivotOverlayLayers(pricePivots, pivotEdge, symbolSpans)
       : []),
-    ...replayTradeLayers(replayTrades, symbolSpans),
+    ...replayLayers,
   ];
 
   const discrete: string[] = [];
@@ -207,8 +209,8 @@ function content(
       )
     : [];
 
-  const hasInitialBrackets = replayTrades.some(
-    (tr) => tr.stop_price !== null || tr.target_price !== null,
+  const hasRenderedBracketBoxes = replayLayers.some(
+    (layer) => layer.type === "boxes" && layer.items.length > 0,
   );
   const panes: Pane[] = [
     {
@@ -216,7 +218,7 @@ function content(
       title: "Price",
       weight: 3,
       layers: prices,
-      legend: hasInitialBrackets
+      legend: hasRenderedBracketBoxes
         ? () => [
             {
               label: "boxes",
@@ -600,7 +602,8 @@ export function Explorer({
   );
 
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
-  const pivotEnd = Math.floor(axis.toT(Math.min(axis.total, view.u1)));
+  const causalEnd = Math.max(start + 1, causalViewEnd(axis, view));
+  const pivotEnd = causalViewEnd(axis, view);
 
   const pricePivotsResult = useData<PivotsResponse>(
     pivotFrame && pivotEnd > start
@@ -831,7 +834,7 @@ export function Explorer({
   useLocation({
     product,
     start,
-    end,
+    end: causalEnd,
     selected,
     candle,
     step: manual,
@@ -867,10 +870,12 @@ export function Explorer({
   const lastVisibleT = useMemo(() => {
     for (let i = blocks.length - 1; i >= 0; i--) {
       const ts = blocks[i].t;
-      if (ts.length > 0) return ts[ts.length - 1];
+      for (let j = ts.length - 1; j >= 0; j--) {
+        if (ts[j] <= pivotEnd) return ts[j];
+      }
     }
     return null;
-  }, [blocks]);
+  }, [blocks, pivotEnd]);
   const hoverPoint =
     pinned === null && cursor !== null ? lookup[cursor] : undefined;
 
@@ -949,7 +954,7 @@ export function Explorer({
       const q = buildInspectQuery({
         product,
         start,
-        end,
+        end: causalEnd,
         step,
         candle,
         selected,
@@ -1036,7 +1041,7 @@ export function Explorer({
     });
     if (sameProduct) {
       q.set("a", String(start));
-      q.set("b", String(end));
+      q.set("b", String(causalEnd));
       q.set("c", selected.join(","));
       if (candle) q.set("candle", candle);
       if (manual > 0) q.set("s", String(manual));
@@ -1557,7 +1562,7 @@ export function Explorer({
         <SnapshotDrawer
           product={product}
           start={start}
-          end={end}
+          end={causalEnd}
           step={step}
           candle={candle}
           selected={selected}
@@ -1578,7 +1583,7 @@ export function Explorer({
         <CasebookDrawer
           product={product}
           start={start}
-          end={end}
+          end={causalEnd}
           step={step}
           candle={candle}
           selected={selected}

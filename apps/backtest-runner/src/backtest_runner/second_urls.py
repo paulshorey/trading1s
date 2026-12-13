@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -14,6 +13,8 @@ import numpy as np
 from .second_data import LEVELS, revisions
 
 PIVOT_FRAMES = (1, 15, 60)
+_PRODUCT_RE = re.compile(r"^[A-Z0-9]{1,8}$")
+_REVISION_RE = re.compile(r"^[a-f0-9]{64}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 
@@ -201,14 +202,8 @@ def _pick_pins(root: Path, product: str, pins: dict[str, str] | None) -> dict[st
     return resolved
 
 
-def _subset_pins(
-    pins: dict[str, str],
-    product: str,
-    columns: list[str],
-    *,
-    extra_products: Iterable[str] = (),
-) -> dict[str, str]:
-    needed = {product, *extra_products}
+def _subset_pins(pins: dict[str, str], product: str, columns: list[str]) -> dict[str, str]:
+    needed = {product}
     for col in columns:
         if col.startswith("peer_"):
             parts = col.split("_", 2)
@@ -217,30 +212,34 @@ def _subset_pins(
     return {k: pins[k] for k in sorted(needed) if k in pins}
 
 
-def _run_pin_products(
-    runs_root: Path | None,
-    run_id: str | None,
+def _select_pins(
+    pins: dict[str, str],
     product: str,
-    store_root: Path,
-) -> tuple[str, ...]:
-    """Return dataset pin products required by `run_id` when it is a valid run for `product`."""
-    if not run_id:
-        return ()
-    from . import second_runs
+    columns: list[str],
+    *,
+    preserve_all: bool = False,
+) -> dict[str, str]:
+    """Select canonical dataset pins deterministically from the request.
 
-    try:
-        meta = second_runs.load_trades(
-            second_runs.RUNS if runs_root is None else runs_root,
-            run_id,
-            include_trades=False,
-            include_summary=True,
-            store_root=store_root,
-        )
-    except (FileNotFoundError, ValueError, OSError):
-        return ()
-    if meta.get("product") != product:
-        return ()
-    return tuple(meta.get("pins", {}).keys())
+    Ordinary links subset to `product` plus peer products referenced by `columns`.
+    When a replay `run` is active (`preserve_all=True`), preserve all submitted
+    timeline pins deterministically so links and lost-response retries never
+    depend on external replay ledger availability.
+    """
+    if not preserve_all:
+        return _subset_pins(pins, product, columns)
+    out: dict[str, str] = {}
+    for key in sorted(pins):
+        rev = pins[key]
+        if (
+            not isinstance(key, str)
+            or not _PRODUCT_RE.fullmatch(key)
+            or not isinstance(rev, str)
+            or not _REVISION_RE.fullmatch(rev)
+        ):
+            raise ValueError("Invalid dataset pins")
+        out[key] = rev
+    return out
 
 
 def _clean_float(value) -> float | None:
