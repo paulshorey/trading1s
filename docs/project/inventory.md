@@ -6,7 +6,10 @@ The explorer's input list comes from the active feature definitions described in
 
 | Canonical model | Goal and state |
 | --- | --- |
-| [Standardized ridge](one-second-decisions.md#freeze-a-strategy) | Forecast side-adjusted close-to-close ticks from the ordered strategy inputs. Available for development-period evaluation against the training-mean baseline. |
+| [Standardized ridge](one-second-decisions.md#freeze-a-strategy) | Forecast side-adjusted close-to-close ticks (or clipped bracket probability) from ordered or causally lagged strategy inputs. Supports single-split or expanding-window walk-forward evaluation on development dates against the training-mean baseline. |
+| [Regularized HistGBDT](one-second-decisions.md#freeze-a-strategy) | Non-linear `HistGradientBoostingRegressor` (side-adjusted ticks) and `HistGradientBoostingClassifier` (volatility-scaled bracket target-hit probability) over ordered or causally lagged inputs (`--lags`) with single-split or expanding-window walk-forward evaluation (`--walk-forward-days`), reporting Brier score, log loss, calibration bins, prevalence baselines, and expected net ticks after costs. |
+| [Volatility-scaled bracket replay](one-second-decisions.md#freeze-a-strategy) | Optional `stop_vol`, `target_vol`, and `breakeven_vol` exits in `second-replay` scaled by `vol_ticks * sqrt(horizon / 60)` (1-tick floor) with conservative adverse resolution on ambiguous bars and exit-reason breakdown in `run.json`. |
+| [One-second screens](one-second-decisions.md#freeze-a-strategy) | Development-only `second-screen` (date-resampled Spearman rank correlation across products) and `second-what-followed` (condition outcome cards via `conditions.summary`), logging every outcome read to `data/research/looks.jsonl`. |
 
 ### One-second pivot divergence, recency and delta inputs
 

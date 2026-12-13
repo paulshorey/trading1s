@@ -332,8 +332,8 @@ def run(
     loaded = {}
     for day in all_days:
         rows = strategy.data.day(day, fetch_required)
-        ready = rows.ready(fetch_required)
-        match, _ = conditions.evaluate(strategy.clauses, rows.values.__getitem__)
+        match, defined = conditions.evaluate(strategy.clauses, rows.values.__getitem__)
+        ready = rows.ready(fetch_required) & defined
         ordinal = strategy.days[day]["first"] + np.arange(len(ready))
         signal = ready & match & (ordinal % strategy.stride == 0)
         tick = strategy.days[day]["tick"]

@@ -337,10 +337,27 @@ def test_second_screen_and_what_followed_log_looks_and_enforce_development(tmp_p
         looks=looks_path,
     )
     assert card2["look"] == {"number": 3, "condition_looks": 2}
+
+    # Temporal clauses evaluate on full clearing-date arrays before sampling.
+    card_temporal = second_screen.what_followed(
+        store,
+        ["GC"],
+        "was_true(alpha > 0.5, 3)",
+        horizons=(5,),
+        sample_seconds=5,
+        cost_ticks=0.5,
+        resamples=50,
+        looks=looks_path,
+    )
+    assert card_temporal["decisions"] > 0
+    assert card_temporal["matches"] > 0
+    assert card_temporal["look"] == {"number": 4, "condition_looks": 1}
+
     logged = [json.loads(line) for line in looks_path.read_text().splitlines()]
-    assert len(logged) == 3
+    assert len(logged) == 4
     assert [r["kind"] for r in logged] == [
         "second_screen",
+        "second_what_followed",
         "second_what_followed",
         "second_what_followed",
     ]
@@ -365,7 +382,7 @@ def test_second_screen_and_what_followed_log_looks_and_enforce_development(tmp_p
             bad_store, ["GC"], "alpha > 0", horizons=(5,), sample_seconds=1, looks=looks_path
         )
     # Refused confirmation reads did NOT append to looks.jsonl.
-    assert len(looks_path.read_text().splitlines()) == 3
+    assert len(looks_path.read_text().splitlines()) == 4
 
 
 def test_second_screen_and_what_followed_cli(tmp_path, monkeypatch, capsys):
