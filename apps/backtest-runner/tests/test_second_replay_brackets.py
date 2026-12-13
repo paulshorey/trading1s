@@ -366,3 +366,93 @@ def test_second_screen_and_what_followed_log_looks_and_enforce_development(tmp_p
         )
     # Refused confirmation reads did NOT append to looks.jsonl.
     assert len(looks_path.read_text().splitlines()) == 3
+
+
+def test_second_screen_and_what_followed_cli(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from backtest_runner.bar_cli import main
+
+    store = tmp_path / "seconds"
+    looks_path = tmp_path / "looks.jsonl"
+    rng = np.random.default_rng(99)
+    specs = []
+    cur = date(2021, 10, 1)
+    while len(specs) < 3:
+        if cur.weekday() < 5:
+            n = 80
+            alpha = rng.normal(0.0, 1.0, size=n)
+            close = np.full(n, 2_000, dtype=np.int64)
+            for i in range(n - 5):
+                close[i + 5] = close[i] + round(3.0 * float(alpha[i]))
+            raw = np.zeros((n, 6), dtype=np.int64)
+            raw[:, :4] = close[:, None]
+            raw[:, 4] = 1
+            specs.append(
+                dict(
+                    day=cur.isoformat(),
+                    raw=raw,
+                    cols=dict(alpha=alpha, vol_ticks=np.full(n, 2.0)),
+                )
+            )
+        cur += timedelta(days=1)
+    _make_dataset(store, "GC", specs, ("alpha", "vol_ticks"))
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-screen",
+            "GC",
+            "--features",
+            "alpha",
+            "--horizons",
+            "5",
+            "--sample-seconds",
+            "1",
+            "--min-rows",
+            "20",
+            "--resamples",
+            "50",
+            "--store",
+            str(store),
+            "--looks",
+            str(looks_path),
+        ],
+    )
+    main()
+    screen_out = json.loads(capsys.readouterr().out)
+    assert screen_out["kind"] == "second_screen"
+    assert screen_out["rows"][0]["feature"] == "alpha"
+    assert screen_out["look"]["number"] == 1
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-what-followed",
+            "GC",
+            "--where",
+            "alpha > 0.5",
+            "--horizons",
+            "5",
+            "--sample-seconds",
+            "1",
+            "--cost-ticks",
+            "0.25",
+            "--resamples",
+            "50",
+            "--store",
+            str(store),
+            "--looks",
+            str(looks_path),
+        ],
+    )
+    main()
+    followed_out = json.loads(capsys.readouterr().out)
+    assert followed_out["kind"] == "second_what_followed"
+    assert followed_out["horizons"]["5"]["match"]["mean"] > 0
+    assert followed_out["look"] == {"number": 2, "condition_looks": 1}
+    assert len(looks_path.read_text().splitlines()) == 2

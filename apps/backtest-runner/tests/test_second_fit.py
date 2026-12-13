@@ -276,3 +276,39 @@ def test_second_fit_gbdt_lags_bracket_and_walk_forward(tmp_path):
     assert wf["folds"][1]["train_examples"] > wf["folds"][0]["train_examples"]
     assert wf["test_examples"] == sum(f["test_examples"] for f in wf["folds"])
     assert "brier" in wf["test"] and "expected_net_ticks_mean" in wf["bracket"]
+
+
+def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, monkeypatch, capsys):
+    config, day_list = _build_nonlinear_dataset(tmp_path)
+    out = invoke(
+        monkeypatch,
+        capsys,
+        "second-fit",
+        config,
+        tmp_path / "cli_fit",
+        "--model",
+        "gbdt",
+        "--target",
+        "bracket",
+        "--lags",
+        "0,2",
+        "--walk-forward-days",
+        "2",
+        "--stop-vol",
+        "1.0",
+        "--target-vol",
+        "2.5",
+    )
+    report = json.loads(out.read_text())
+    assert report["model_type"] == "gbdt"
+    assert report["target_kind"] == "bracket"
+    assert report["lags"] == [0, 2]
+    assert report["walk_forward_days"] == 2
+    assert report["bracket_spec"] == {"stop_vol": 1.0, "target_vol": 2.5}
+    assert report["test_start"] == day_list[2]
+    assert report["folds_evaluated"] == 2
+
+    # Omitting both --test-start and --walk-forward-days exits cleanly with an error.
+    with pytest.raises(SystemExit):
+        invoke(monkeypatch, capsys, "second-fit", config, tmp_path / "cli_fail")
+    assert "test_start" in capsys.readouterr().err

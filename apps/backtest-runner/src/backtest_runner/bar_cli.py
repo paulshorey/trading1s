@@ -35,6 +35,16 @@ __all__ = [
 ]
 
 
+def _parse_int_csv(text, label):
+    parts = [p.strip() for p in str(text).split(",") if p.strip()]
+    if not parts:
+        raise ValueError(f"{label} must contain at least one integer")
+    try:
+        return tuple(int(p) for p in parts)
+    except ValueError:
+        raise ValueError(f"{label} must be comma-separated integers, got {text!r}") from None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(prog="research", description="Databento OHLCV-1s research")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -54,7 +64,68 @@ def main() -> None:
         run.add_argument("output", type=Path)
         run.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
         if name == "second-fit":
-            run.add_argument("--test-start", type=date.fromisoformat, required=True)
+            run.add_argument("--test-start", type=date.fromisoformat)
+            run.add_argument("--model", choices=("ridge", "gbdt"), default="ridge")
+            run.add_argument("--target", choices=("ticks", "bracket"), default="ticks")
+            run.add_argument(
+                "--lags",
+                default="0",
+                help="Comma-separated non-negative integer lags in seconds (default: 0)",
+            )
+            run.add_argument(
+                "--walk-forward-days",
+                type=int,
+                help="Expanding-window fold width in clearing dates",
+            )
+            run.add_argument(
+                "--stop-vol", type=float, help="Bracket stop distance in horizon vol units"
+            )
+            run.add_argument(
+                "--target-vol", type=float, help="Bracket target distance in horizon vol units"
+            )
+    screen_cmd = sub.add_parser(
+        "second-screen",
+        help="Screen one-second development features by date-resampled rank correlation",
+    )
+    screen_cmd.add_argument("products", nargs="+", help="One or more product symbols, e.g. GC ES")
+    screen_cmd.add_argument(
+        "--features", help="Comma-separated feature names (default: all common)"
+    )
+    screen_cmd.add_argument(
+        "--horizons",
+        default="60,300,900,3600",
+        help="Comma-separated positive integer horizons in seconds",
+    )
+    screen_cmd.add_argument("--sample-seconds", type=int, default=60)
+    screen_cmd.add_argument("--start", help="First clearing date YYYY-MM-DD (development only)")
+    screen_cmd.add_argument("--end", help="Last clearing date YYYY-MM-DD (development only)")
+    screen_cmd.add_argument("--min-rows", type=int, default=30)
+    screen_cmd.add_argument("--resamples", type=int, default=300)
+    screen_cmd.add_argument("--seed", type=int, default=2026)
+    screen_cmd.add_argument("--looks", type=Path, help="Path to looks.jsonl log")
+    screen_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
+
+    followed_cmd = sub.add_parser(
+        "second-what-followed",
+        help="Summarize forward outcomes where a condition held on one-second development data",
+    )
+    followed_cmd.add_argument("products", nargs="+", help="One or more product symbols, e.g. GC ES")
+    followed_cmd.add_argument(
+        "--where", required=True, help="Condition clauses, e.g. 'rsi_15 < 35'"
+    )
+    followed_cmd.add_argument(
+        "--horizons",
+        default="60,300,900,3600",
+        help="Comma-separated positive integer horizons in seconds",
+    )
+    followed_cmd.add_argument("--sample-seconds", type=int, default=60)
+    followed_cmd.add_argument("--start", help="First clearing date YYYY-MM-DD (development only)")
+    followed_cmd.add_argument("--end", help="Last clearing date YYYY-MM-DD (development only)")
+    followed_cmd.add_argument("--cost-ticks", type=float, default=0.0)
+    followed_cmd.add_argument("--resamples", type=int, default=500)
+    followed_cmd.add_argument("--seed", type=int, default=2026)
+    followed_cmd.add_argument("--looks", type=Path, help="Path to looks.jsonl log")
+    followed_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
     inspect_cmd = sub.add_parser(
         "second-inspect",
         help="Inspect a UTC timestamp, window, or pasted /signals/# URL on one-second decisions",
@@ -304,7 +375,61 @@ def main() -> None:
         if args.command == "second-fit":
             from .second_fit import run
 
-            print(run(args.store, args.spec, args.output, test_start=args.test_start))
+            print(
+                run(
+                    args.store,
+                    args.spec,
+                    args.output,
+                    test_start=args.test_start,
+                    model_type=args.model,
+                    target=args.target,
+                    lags=_parse_int_csv(args.lags, "--lags"),
+                    walk_forward_days=args.walk_forward_days,
+                    stop_vol=args.stop_vol,
+                    target_vol=args.target_vol,
+                )
+            )
+            return
+        if args.command == "second-screen":
+            from . import second_screen
+
+            feats = (
+                [c.strip() for c in args.features.split(",") if c.strip()]
+                if args.features is not None
+                else None
+            )
+            report = second_screen.screen_features(
+                args.store,
+                args.products,
+                features=feats,
+                horizons=_parse_int_csv(args.horizons, "--horizons"),
+                sample_seconds=args.sample_seconds,
+                start=args.start,
+                end=args.end,
+                min_rows=args.min_rows,
+                resamples=args.resamples,
+                seed=args.seed,
+                looks=args.looks,
+            )
+            print(json.dumps(report, indent=2))
+            return
+        if args.command == "second-what-followed":
+            from . import second_screen
+
+            report = second_screen.what_followed(
+                args.store,
+                args.products,
+                args.where,
+                horizons=_parse_int_csv(args.horizons, "--horizons"),
+                sample_seconds=args.sample_seconds,
+                start=args.start,
+                end=args.end,
+                cost_ticks=args.cost_ticks,
+                resamples=args.resamples,
+                seed=args.seed,
+                looks=args.looks,
+            )
+            print(json.dumps(report, indent=2))
             return
         if args.command in ("second-study", "second-replay"):
             from .second_study import run
