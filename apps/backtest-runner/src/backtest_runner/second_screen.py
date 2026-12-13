@@ -206,8 +206,8 @@ def what_followed(
     sample_seconds = _validate_positive_int(sample_seconds, "sample_seconds")
     resamples = _validate_positive_int(resamples, "resamples")
     start, end = _validate_date_bounds(start, end)
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
-        raise ValueError("seed must be an integer")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
+        raise ValueError("seed must be a non-negative integer")
     seed = int(seed)
     if not math.isfinite(cost_ticks) or cost_ticks < 0:
         raise ValueError("cost_ticks must be a non-negative finite number")
@@ -501,8 +501,8 @@ def screen_features(
     sample_seconds = _validate_positive_int(sample_seconds, "sample_seconds")
     resamples = _validate_positive_int(resamples, "resamples")
     start, end = _validate_date_bounds(start, end)
-    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
-        raise ValueError("seed must be an integer")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
+        raise ValueError("seed must be a non-negative integer")
     seed = int(seed)
     if (
         isinstance(min_rows, bool)
@@ -697,6 +697,15 @@ def screen_features(
                 )["ic"]
                 for prod in product_list
             }
+            eras = {
+                era: research_stats.pooled_rank_corr(
+                    parts,
+                    min_rows=min_rows,
+                    resamples=1,
+                    keep=lambda d, lo=lo, hi=hi: (d // 10000 >= lo) & (d // 10000 <= hi),
+                )["ic"]
+                for era, (lo, hi) in research_stats.DEVELOPMENT_ERAS.items()
+            }
             ic = pooled["ic"]
             se = pooled["se"]
             pool_ics = [each[prod] for prod in row_pool_products if each[prod] is not None]
@@ -721,6 +730,7 @@ def screen_features(
                     feature=name,
                     horizon_seconds=h,
                     **pooled,
+                    eras=eras,
                     products=each,
                     pooled_products=row_pool_products,
                     excluded_from_pool=row_excluded,

@@ -1383,6 +1383,64 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_inv["se"] == pytest.approx(0.0)
     assert row_inv["insufficient_bootstrap"] is False
     assert row_inv["passed"] is True
+    assert "2019-2022" in row_inv["eras"]
+
+    # Four-date zero-correlation counterexample: every single-date, pooled, and leave-one-out
+    # correlation is 0, yet mixed pairs like (d0, d2) have correlation -1/15. Two distinct draws
+    # that both yield 0 must NOT produce se=0 / insufficient_bootstrap=False.
+    from strategy_core import research_stats
+
+    d_parts = []
+    for d_code, (mx, my) in (
+        (20211001, (0.5, 0.0)),
+        (20211004, (-0.5, 0.0)),
+        (20211005, (0.0, 0.5)),
+        (20211006, (0.0, -0.5)),
+    ):
+        xs = np.array([mx - 1.0, mx - 1.0, mx + 1.0, mx + 1.0])
+        ys = np.array([my - 1.0, my + 1.0, my - 1.0, my + 1.0])
+        d_parts.append(research_stats.date_sums(xs, ys, np.full(4, d_code, dtype=np.int64)))
+    # Find a seed with 2 distinct draws whose correlations are both 0 (e.g. single-date draws).
+    zero_seed = next(
+        s
+        for s in range(2000)
+        if len({tuple(sorted(r.tolist())) for r in np.random.default_rng(s).integers(0, 4, (2, 4))})
+        == 2
+        and all(
+            abs(research_stats.correlation(sum(d_parts[i][1][:, 0] for i in r))) < 1e-12
+            for r in np.random.default_rng(s).integers(0, 4, (2, 4))
+        )
+    )
+    res_four = research_stats.pooled_rank_corr(d_parts, min_rows=2, resamples=2, seed=zero_seed)
+    assert res_four["ic"] == pytest.approx(0.0)
+    assert res_four["se"] is None
+    assert res_four["insufficient_bootstrap"] is True
+
+    # Negative seed is rejected BEFORE reading outcomes or logging in both screen commands.
+    looks_before_seed = len(looks_path.read_text().splitlines())
+    with pytest.raises(ValueError, match="non-negative"):
+        second_screen.screen_features(
+            store, ["GC"], features=["alpha"], horizons=(2,), seed=-1, looks=looks_path
+        )
+    with pytest.raises(ValueError, match="non-negative"):
+        second_screen.what_followed(
+            store, ["GC"], "alpha >= 0", horizons=(2,), seed=-1, looks=looks_path
+        )
+    assert len(looks_path.read_text().splitlines()) == looks_before_seed
+    # Valid retry succeeds and logs exactly one look.
+    ok_seed = second_screen.screen_features(
+        store,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=20,
+        seed=42,
+        looks=looks_path,
+    )
+    assert ok_seed["rows"][0]["passed"] is True
+    assert len(looks_path.read_text().splitlines()) == looks_before_seed + 1
 
     # what_followed with resamples=1 must NOT report bogus 0.0 SE on multi-date means.
     card_one_draw = second_screen.what_followed(

@@ -47,8 +47,9 @@ def _optional_positive(spec, key):
 
 
 def _close_bracket_trade(position, *, side, cost, exit_ns, exit_price, exit_reason, ambiguous):
-    gross = side * (float(exit_price) - position["price"]) / position["tick"]
-    net = gross - cost
+    gross, net = second_model.bracket_trade_pnl(
+        side, position["price"], exit_price, position["tick"], cost
+    )
     trade = {k: v for k, v in position.items() if k not in ("breakeven_trigger",)}
     exact_exit = int(exit_price) if isinstance(exit_price, (int, np.integer)) else float(exit_price)
     trade.update(
@@ -64,18 +65,19 @@ def _close_bracket_trade(position, *, side, cost, exit_ns, exit_price, exit_reas
 
 
 def _check_intrabar_bracket(position, bar, end_ns, *, side, cost):
-    """Evaluate bar open then intrabar stop/target touches (shared rule) and causal break-even."""
-    bar_open = int(bar[0])
-    bar_high = int(bar[1])
-    bar_low = int(bar[2])
-    active_stop = position["active_stop_price"]
-    target_px = position["target_price"]
-
-    reason_code, fill_px, ambiguous, phase = second_model.evaluate_bracket_bar(
-        side, bar_open, bar_high, bar_low, active_stop, target_px
+    """Advance one open bracket position by one bar using core stop/target/break-even logic."""
+    reason, fill_px, ambiguous, phase, next_stop, next_armed = second_model.step_bracket_position(
+        side,
+        int(bar[0]),
+        int(bar[1]),
+        int(bar[2]),
+        position["price"],
+        position["active_stop_price"],
+        position["target_price"],
+        position.get("breakeven_trigger"),
+        position.get("breakeven_armed", False),
     )
-    if reason_code != second_model.EXIT_NONE:
-        reason = "stop" if reason_code == second_model.EXIT_STOP else "target"
+    if reason is not None:
         exact_fill = round(fill_px) if isinstance(position["tick"], int) else float(fill_px)
         exit_ns = int(end_ns - SECOND) if phase == "open" else int(end_ns)
         return _close_bracket_trade(
@@ -87,13 +89,9 @@ def _check_intrabar_bracket(position, bar, end_ns, *, side, cost):
             exit_reason=reason,
             ambiguous=ambiguous,
         )
-
-    be_trigger = position.get("breakeven_trigger")
-    if be_trigger is not None and not position.get("breakeven_armed", False):
-        reached_be = bar_high >= be_trigger if side > 0 else bar_low <= be_trigger
-        if reached_be:
-            position["breakeven_armed"] = True
-            position["active_stop_price"] = position["price"]
+    if position.get("breakeven_trigger") is not None:
+        position["breakeven_armed"] = next_armed
+        position["active_stop_price"] = next_stop
     return None
 
 

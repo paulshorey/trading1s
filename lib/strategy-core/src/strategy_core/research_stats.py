@@ -9,6 +9,8 @@ pairs fast. Nothing here fits a model.
 import numpy as np
 from scipy.stats import rankdata
 
+DEVELOPMENT_ERAS = {"2010-2014": (2010, 2014), "2015-2018": (2015, 2018), "2019-2022": (2019, 2022)}
+
 
 def date_sums(x, y, dates):
     """Per-date sums of two columns that allow a correlation to be rebuilt for any
@@ -220,19 +222,25 @@ def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
     if distinct_compositions < 2:
         se = None
     elif se is not None and se <= 1e-12:
-        # Distinguish genuine zero uncertainty (correlation invariant across every single-date
-        # and leave-one-date-out subset) from a chance constant/near-constant bootstrap draw
-        # (including floating-point rounding noise or Simpson's-paradox dates).
+        # Accept zero SE only when invariance across ALL possible date reweightings is proven:
+        # (1) perfect global collinearity (|ic| == 1) with every individual date also at ic, OR
+        # (2) all five normalized per-date moments agree across every clearing date.
+        counts = total[0]
         per_date = correlation(total)
-        loo = correlation(total.sum(axis=1, keepdims=True) - total)
-        invariant = bool(
+        collinear_invariant = bool(
             ic is not None
+            and abs(ic) >= 1.0 - 1e-12
             and np.isfinite(per_date).all()
-            and np.isfinite(loo).all()
             and float(np.max(np.abs(per_date - ic))) <= 1e-12
-            and float(np.max(np.abs(loo - ic))) <= 1e-12
         )
-        if invariant:
+        if (counts > 0.0).all():
+            norm = total[1:] / counts
+            moment_invariant = bool(
+                np.isfinite(norm).all() and float(np.ptp(norm, axis=1).max()) <= 1e-12
+            )
+        else:
+            moment_invariant = False
+        if collinear_invariant or moment_invariant:
             se = 0.0
         else:
             se = None

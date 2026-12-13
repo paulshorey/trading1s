@@ -353,7 +353,8 @@ def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, mo
     assert null_rep["folds_evaluated"] == 2
     assert null_rep["test_examples"] == sum(f["test_examples"] for f in null_rep["folds"])
 
-    # Streaming walk-forward ridge on ticks matches single-split ridge on identical fold days.
+    # Streaming walk-forward ridge on ticks numerically matches single-split ridge on identical
+    # fold days, and handles an initially skipped fold followed by an eligible fold cleanly.
     wf_ridge_out = invoke(
         monkeypatch,
         capsys,
@@ -373,6 +374,108 @@ def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, mo
     assert wf_ridge["model_type"] == "ridge"
     assert wf_ridge["folds_evaluated"] == 2
     assert wf_ridge["test_examples"] == sum(f["test_examples"] for f in wf_ridge["folds"])
+
+    # Single-split ridge over day_list[:4] (train=day_list[:2], test=day_list[2:4]) matches fold 0.
+    sub_spec = json.loads(config.read_text())
+    sub_spec["end"] = day_list[3]
+    sub_cfg = tmp_path / "sub_ridge.json"
+    sub_cfg.write_text(json.dumps(sub_spec))
+    single_out = invoke(
+        monkeypatch,
+        capsys,
+        "second-fit",
+        sub_cfg,
+        tmp_path / "cli_single_ridge",
+        "--model",
+        "ridge",
+        "--target",
+        "ticks",
+        "--lags",
+        "0,2",
+        "--test-start",
+        day_list[2],
+    )
+    single_rep = json.loads(single_out.read_text())
+    fold0 = wf_ridge["folds"][0]
+    assert fold0["train_examples"] == single_rep["train_examples"]
+    assert fold0["test_examples"] == single_rep["test_examples"]
+    assert fold0["test"]["mae_ticks"] == pytest.approx(single_rep["test"]["mae_ticks"])
+    assert fold0["test"]["rmse_ticks"] == pytest.approx(single_rep["test"]["rmse_ticks"])
+    assert fold0["test"]["spearman"] == pytest.approx(single_rep["test"]["spearman"])
+
+    # Initially skipped fold (condition never matches on day 0 -> 0 train examples in fold 0)
+    # followed by an eligible fold (later days accumulate training examples).
+    from datetime import date
+
+    from backtest_runner import second_fit
+
+    skip_spec = json.loads(config.read_text())
+    skip_spec["condition"] = "signal_x > 10"  # impossible on day 0? Instead use a 2-day empty fold.
+    # Build a small 4-day fixture where day 0 has 0 matches (fold 0 skipped) and days 1..3 match.
+    skip_root = tmp_path / "skip_fold"
+    s_prod = skip_root / "GC"
+    s_days = {}
+    s_list = day_list[:4]
+    ord_s = 1
+    for i_d, d_s in enumerate(s_list):
+        d_dir = s_prod / d_s
+        d_dir.mkdir(parents=True)
+        raw_s = np.zeros((20, 6), dtype=np.int64)
+        raw_s[:, :4] = (1_000 + np.arange(20, dtype=np.int64))[:, None]
+        raw_s[:, 4] = 1
+        gate_s = np.zeros(20) if i_d == 0 else np.ones(20)
+        f_s = d_dir / "rows.npz"
+        np.savez(f_s, raw=raw_s, signal_x=np.linspace(-1.0, 1.0, 20), gate=gate_s)
+        st_ns = i_d * 86_400 * SECOND
+        s_days[d_s] = dict(
+            id=d_s,
+            rows_sha=digest(f_s),
+            segments=[[st_ns, st_ns + 20 * SECOND]],
+            first=ord_s,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            first_other_opens={},
+            tick=1,
+        )
+        ord_s += 20
+    s_seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition="fixture",
+        days=s_days,
+        features={"signal_x": {}, "gate": {}},
+    )
+    s_pin = fingerprint(s_seal)
+    (s_prod / (s_pin + ".json")).write_text(json.dumps(s_seal))
+    s_cfg = skip_root / "skip.json"
+    s_cfg.write_text(
+        json.dumps(
+            dict(
+                start=s_list[0],
+                end=s_list[-1],
+                product="GC",
+                pins={"GC": s_pin},
+                inputs=["signal_x"],
+                condition="gate = 1",
+                horizon_seconds=2,
+            )
+        )
+    )
+    skip_rep = json.loads(
+        second_fit.run(
+            skip_root,
+            s_cfg,
+            skip_root / "out",
+            test_start=date.fromisoformat(s_list[1]),
+            model_type="ridge",
+            target="ticks",
+            walk_forward_days=1,
+        ).read_text()
+    )
+    assert skip_rep["folds"][0]["skipped"] is True
+    assert skip_rep["folds"][1]["skipped"] is False
+    assert skip_rep["folds_evaluated"] == 2
 
 
 def test_second_fit_bracket_payoff_uses_training_conditional_outcomes(tmp_path):

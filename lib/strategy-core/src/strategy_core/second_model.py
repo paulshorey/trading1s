@@ -257,6 +257,50 @@ def evaluate_bracket_bar(side, bar_open, bar_high, bar_low, stop_px, target_px):
     return np.int8(reason), float(fill_px), bool(ambig), phase
 
 
+def bracket_trade_pnl(side, entry_price, exit_price, tick, cost):
+    """Compute `(gross_ticks, net_ticks)` for one closed bracket trade."""
+    gross = float(side) * (float(exit_price) - float(entry_price)) / float(tick)
+    return float(gross), float(gross - float(cost))
+
+
+def step_bracket_position(
+    side,
+    bar_open,
+    bar_high,
+    bar_low,
+    entry_price,
+    active_stop_price,
+    target_price,
+    breakeven_trigger=None,
+    breakeven_armed=False,
+):
+    """Advance one open bracket position by one bar.
+
+    Checks standing stop/target triggers first via `evaluate_bracket_bar`; if still open,
+    evaluates causal break-even arming for subsequent bars.
+    Returns `(exit_reason, fill_price, ambiguous, phase, next_stop_price, next_be_armed)`.
+    """
+    reason_code, fill_px, ambiguous, phase = evaluate_bracket_bar(
+        side, bar_open, bar_high, bar_low, active_stop_price, target_price
+    )
+    if reason_code != EXIT_NONE:
+        reason = "stop" if reason_code == EXIT_STOP else "target"
+        return reason, fill_px, ambiguous, phase, active_stop_price, bool(breakeven_armed)
+
+    next_stop = active_stop_price
+    next_armed = bool(breakeven_armed)
+    if breakeven_trigger is not None and not next_armed:
+        reached_be = (
+            float(bar_high) >= float(breakeven_trigger)
+            if side > 0
+            else float(bar_low) <= float(breakeven_trigger)
+        )
+        if reached_be:
+            next_armed = True
+            next_stop = entry_price
+    return None, 0.0, False, None, next_stop, next_armed
+
+
 @njit(cache=True)
 def _forward_bracket_kernel(
     raw, eligible, vol_ticks, horizon, stop_vol, target_vol, sides, tick, candidates
@@ -627,22 +671,54 @@ def classification_metrics(y_true, proba, prevalence, *, bins=10):
     )
 
 
+def bracket_payoff_day_stats(y, pnl, scale, stop_dist, target_dist):
+    """Compute compact sufficient statistics for conditional bracket payoffs on one day."""
+    y_arr = np.asarray(y, dtype=np.float64)
+    n = len(y_arr)
+    if not n:
+        return (0, 0.0, 0, 0.0, 0.0, 0.0, 0)
+    pnl_arr = np.asarray(pnl, dtype=np.float64)
+    scale_arr = np.asarray(scale, dtype=np.float64)
+    stop_arr = np.asarray(stop_dist, dtype=np.float64)
+    target_arr = np.asarray(target_dist, dtype=np.float64)
+    hit_mask = y_arr > 0.5
+    miss_mask = ~hit_mask
+    return (
+        int(hit_mask.sum()),
+        float(np.sum(pnl_arr[hit_mask] / scale_arr[hit_mask])),
+        int(miss_mask.sum()),
+        float(np.sum(pnl_arr[miss_mask] / scale_arr[miss_mask])),
+        float(np.sum(target_arr / scale_arr)),
+        float(np.sum(stop_arr / scale_arr)),
+        int(n),
+    )
+
+
+def bracket_payoff_params_from_stats(stats_list):
+    """Reconstruct `(prevalence, hit_payoff_per_vol, miss_payoff_per_vol)` from daily stats."""
+    hc = sum(s[0] for s in stats_list)
+    hs = sum(s[1] for s in stats_list)
+    mc = sum(s[2] for s in stats_list)
+    ms = sum(s[3] for s in stats_list)
+    tr = sum(s[4] for s in stats_list)
+    sr = sum(s[5] for s in stats_list)
+    tn = sum(s[6] for s in stats_list)
+    if tn <= 0:
+        raise ValueError("Bracket payoff estimation requires at least one training example")
+    prevalence = float(hc / tn)
+    hit_payoff_per_vol = float(hs / hc) if hc > 0 else float(tr / tn)
+    miss_payoff_per_vol = float(ms / mc) if mc > 0 else float(-sr / tn)
+    return prevalence, hit_payoff_per_vol, miss_payoff_per_vol
+
+
 def bracket_payoff_params(y_train, pnl_train, scale_train, stop_dist_train, target_dist_train):
     """Estimate causal per-horizon-vol conditional payoffs from training bracket outcomes."""
-    y = np.asarray(y_train, dtype=np.float64)
-    pnl = np.asarray(pnl_train, dtype=np.float64)
-    scale = np.asarray(scale_train, dtype=np.float64)
-    hit_mask = y > 0.5
-    miss_mask = ~hit_mask
-    hit_payoff_per_vol = (
-        float(np.mean(pnl[hit_mask] / scale[hit_mask]))
-        if hit_mask.any()
-        else float(np.mean(np.asarray(target_dist_train, dtype=np.float64) / scale))
-    )
-    miss_payoff_per_vol = (
-        float(np.mean(pnl[miss_mask] / scale[miss_mask]))
-        if miss_mask.any()
-        else float(-np.mean(np.asarray(stop_dist_train, dtype=np.float64) / scale))
+    _, hit_payoff_per_vol, miss_payoff_per_vol = bracket_payoff_params_from_stats(
+        [
+            bracket_payoff_day_stats(
+                y_train, pnl_train, scale_train, stop_dist_train, target_dist_train
+            )
+        ]
     )
     return hit_payoff_per_vol, miss_payoff_per_vol
 

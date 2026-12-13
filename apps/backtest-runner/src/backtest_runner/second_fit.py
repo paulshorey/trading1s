@@ -284,6 +284,9 @@ def run(
         type(walk_forward_days) is not int or walk_forward_days <= 0
     ):
         raise ValueError("walk_forward_days must be a positive integer")
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or int(seed) < 0:
+        raise ValueError("seed must be a non-negative integer")
+    seed = int(seed)
 
     strategy = second_study.Strategy(root, spec_path)
     names = strategy.inputs
@@ -409,23 +412,6 @@ def run(
                 extra = {k: v[lag_ok] for k, v in extra.items()}
         return x, y, extra
 
-    def _day_bracket_scalars(y_d, extra_d):
-        if not len(y_d):
-            return (0, 0.0, 0, 0.0, 0.0, 0.0, 0)
-        hit_mask = y_d > 0.5
-        miss_mask = ~hit_mask
-        scale = extra_d["scale"]
-        pnl = extra_d["pnl_ticks"]
-        return (
-            int(hit_mask.sum()),
-            float(np.sum(pnl[hit_mask] / scale[hit_mask])),
-            int(miss_mask.sum()),
-            float(np.sum(pnl[miss_mask] / scale[miss_mask])),
-            float(np.sum(extra_d["target_dist"] / scale)),
-            float(np.sum(extra_d["stop_dist"] / scale)),
-            len(y_d),
-        )
-
     # Ridge streams one clearing date at a time and caches only compact O(width^2) daily
     # sufficient statistics so expanding walk-forward keeps bounded memory. GBDT requires
     # contiguous training arrays and caches daily loaded examples for walk-forward reuse.
@@ -436,12 +422,22 @@ def run(
         for day in all_days:
             loaded[day] = _load_day(day)
 
+    def _cache_ridge_day(day, x_d, y_d, extra_d):
+        if day not in ridge_stats_cache:
+            ridge_stats_cache[day] = second_model.ridge_batch_stats(x_d, y_d, width)
+            if is_bracket:
+                ridge_bracket_cache[day] = second_model.bracket_payoff_day_stats(
+                    y_d,
+                    extra_d["pnl_ticks"],
+                    extra_d["scale"],
+                    extra_d["stop_dist"],
+                    extra_d["target_dist"],
+                )
+
     def _ensure_ridge_day_stats(day):
         if day not in ridge_stats_cache:
             x_d, y_d, extra_d = _load_day(day)
-            ridge_stats_cache[day] = second_model.ridge_batch_stats(x_d, y_d, width)
-            if is_bracket:
-                ridge_bracket_cache[day] = _day_bracket_scalars(y_d, extra_d)
+            _cache_ridge_day(day, x_d, y_d, extra_d)
 
     def _score_ridge_fold(train_days, test_days):
         for d in train_days:
@@ -458,10 +454,7 @@ def run(
         ys, preds, extras = [], [], []
         for d in test_days:
             x_d, y_d, extra_d = _load_day(d)
-            if d not in ridge_stats_cache:
-                ridge_stats_cache[d] = second_model.ridge_batch_stats(x_d, y_d, width)
-                if is_bracket:
-                    ridge_bracket_cache[d] = _day_bracket_scalars(y_d, extra_d)
+            _cache_ridge_day(d, x_d, y_d, extra_d)
             if len(y_d):
                 ys.append(y_d)
                 raw_pred = second_model.predict(fitted, x_d)
@@ -496,16 +489,11 @@ def run(
             return train_count, len(y_test), scored, y_test, None
 
         extra_test = {k: np.concatenate([e[k] for e in extras]) for k in _EXTRA_KEYS}
-        hc = sum(ridge_bracket_cache[d][0] for d in train_days)
-        hs = sum(ridge_bracket_cache[d][1] for d in train_days)
-        mc = sum(ridge_bracket_cache[d][2] for d in train_days)
-        ms = sum(ridge_bracket_cache[d][3] for d in train_days)
-        tr = sum(ridge_bracket_cache[d][4] for d in train_days)
-        sr = sum(ridge_bracket_cache[d][5] for d in train_days)
-        tn = sum(ridge_bracket_cache[d][6] for d in train_days)
-        prevalence = float(hc / tn)
-        hit_payoff_per_vol = float(hs / hc) if hc > 0 else float(tr / tn)
-        miss_payoff_per_vol = float(ms / mc) if mc > 0 else float(-sr / tn)
+        prevalence, hit_payoff_per_vol, miss_payoff_per_vol = (
+            second_model.bracket_payoff_params_from_stats(
+                [ridge_bracket_cache[d] for d in train_days]
+            )
+        )
         model_summary = dict(**fitted, clipped_probability=True, training_prevalence=prevalence)
         scored = _bracket_score_payload(
             model_summary,
