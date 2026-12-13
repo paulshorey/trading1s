@@ -337,17 +337,25 @@ def _eval_clause(clause, get_col):
     raise ValueError(f"Unknown clause: {clause!r}")
 
 
-def evaluate(clauses, column, rows=None):
+def evaluate(clauses, column, rows=None, *, eligible=None):
     """Where the condition holds and where it is defined, as two boolean arrays.
 
     `column(name)` returns an input's values; `rows` selects rows of it (all by default).
+    When `eligible` is supplied (boolean mask matching the series length), ineligible rows
+    are masked to NaN before evaluation so temporal clauses never read degraded seconds.
     Temporal clauses are evaluated causally over the full series before applying `rows`.
     """
     cache = {}
+    elig_mask = None if eligible is None else np.asarray(eligible, dtype=bool)
 
     def get_col(name):
         if name not in cache:
-            cache[name] = np.asarray(column(name), np.float64)
+            arr = np.asarray(column(name), np.float64)
+            if elig_mask is not None:
+                if len(elig_mask) != len(arr):
+                    raise ValueError("eligible mask length must match input series length")
+                arr = np.where(elig_mask, arr, np.nan)
+            cache[name] = arr
         return cache[name]
 
     match = defined = None

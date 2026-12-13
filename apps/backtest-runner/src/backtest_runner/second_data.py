@@ -100,6 +100,12 @@ class DecisionRows:
             mask &= np.isfinite(self.values[name])
         return mask
 
+    def evaluate(self, clauses, rows=None):
+        """Evaluate condition clauses with full-series eligibility masking."""
+        return conditions.evaluate(
+            clauses, self.values.__getitem__, rows=rows, eligible=self.eligible
+        )
+
 
 class Dataset:
     def __init__(self, root, product, pins):
@@ -229,7 +235,7 @@ class Dataset:
             warmup = self.session_warmup(day, required)
             cond_match = cond_defined = None
             if clauses is not None:
-                m_arr, d_arr = conditions.evaluate(clauses, record.values.__getitem__)
+                m_arr, d_arr = record.evaluate(clauses)
                 cond_match = record.eligible & m_arr
                 cond_defined = record.eligible & d_arr
             rolling = None

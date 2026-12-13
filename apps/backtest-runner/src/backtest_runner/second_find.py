@@ -58,7 +58,7 @@ def _make_stretch(
 def _day_condition_runs(dataset: Dataset, day: str, clauses: list, req_cols: list[str]):
     """Evaluate `clauses` on one active clearing date; stretches end at clearing-date boundaries."""
     rows = dataset.day(day, req_cols)
-    match, defined = conditions.evaluate(clauses, rows.values.__getitem__)
+    match, defined = rows.evaluate(clauses)
     elig_match = rows.eligible & match
     elig_defined = rows.eligible & defined
     defined_count = int(elig_defined.sum())

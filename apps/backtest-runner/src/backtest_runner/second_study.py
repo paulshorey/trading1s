@@ -1,18 +1,21 @@
 """Frozen rule studies and chronological one-position replay on canonical decisions."""
 
 import json
+import math
 import tempfile
 from datetime import date
 from pathlib import Path
 
 import numpy as np
-from strategy_core import conditions
+from strategy_core import conditions, second_model
 from strategy_core.market import SECOND
 
 from .feature_archive import fingerprint
 from .periods import research_dates
 from .second_data import Dataset
 from .session_pilot import digest
+
+EXIT_REASONS = ("stop", "target", "time", "session_end", "roll_recovery", "after_unknown")
 
 
 def forward_ticks(rows, horizon, tick):
@@ -31,6 +34,67 @@ def forward_ticks(rows, horizon, tick):
     return out
 
 
+def _optional_positive(spec, key):
+    value = spec.get(key)
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{key} must be a positive finite number")
+    out = float(value)
+    if not math.isfinite(out) or out <= 0.0:
+        raise ValueError(f"{key} must be a positive finite number")
+    return out
+
+
+def _close_bracket_trade(position, *, side, cost, exit_ns, exit_price, exit_reason, ambiguous):
+    gross, net = second_model.bracket_trade_pnl(
+        side, position["price"], exit_price, position["tick"], cost
+    )
+    trade = {k: v for k, v in position.items() if k not in ("breakeven_trigger",)}
+    exact_exit = int(exit_price) if isinstance(exit_price, (int, np.integer)) else float(exit_price)
+    trade.update(
+        exit_ns=int(exit_ns),
+        exit_price=exact_exit,
+        exit_reason=exit_reason,
+        ambiguous=bool(ambiguous),
+        crossed_unknown=bool(position.get("crossed_unknown", False)),
+        gross_ticks=float(gross),
+        net_ticks=float(net),
+    )
+    return trade
+
+
+def _check_intrabar_bracket(position, bar, end_ns, *, side, cost):
+    """Advance one open bracket position by one bar using core stop/target/break-even logic."""
+    reason, fill_px, ambiguous, phase, next_stop, next_armed = second_model.step_bracket_position(
+        side,
+        int(bar[0]),
+        int(bar[1]),
+        int(bar[2]),
+        position["price"],
+        position["active_stop_price"],
+        position["target_price"],
+        position.get("breakeven_trigger"),
+        position.get("breakeven_armed", False),
+    )
+    if reason is not None:
+        exact_fill = round(fill_px) if isinstance(position["tick"], int) else float(fill_px)
+        exit_ns = int(end_ns - SECOND) if phase == "open" else int(end_ns)
+        return _close_bracket_trade(
+            position,
+            side=side,
+            cost=cost,
+            exit_ns=exit_ns,
+            exit_price=exact_fill,
+            exit_reason=reason,
+            ambiguous=ambiguous,
+        )
+    if position.get("breakeven_trigger") is not None:
+        position["breakeven_armed"] = next_armed
+        position["active_stop_price"] = next_stop
+    return None
+
+
 class Strategy:
     def __init__(self, root, spec_path):
         spec = self.spec = json.loads(spec_path.read_text())
@@ -45,7 +109,16 @@ class Strategy:
         self.inputs = spec["inputs"]
         if not isinstance(self.inputs, list) or len(self.inputs) != len(set(self.inputs)):
             raise ValueError("Inputs must be an ordered list with distinct names")
-        self.required = sorted(set(self.inputs) | set(conditions.names(self.clauses)))
+        self.stop_vol = _optional_positive(spec, "stop_vol")
+        self.target_vol = _optional_positive(spec, "target_vol")
+        self.breakeven_vol = _optional_positive(spec, "breakeven_vol")
+        if self.breakeven_vol is not None and self.stop_vol is None:
+            raise ValueError("breakeven_vol requires stop_vol")
+        self.has_brackets = self.stop_vol is not None or self.target_vol is not None
+        req = set(self.inputs) | set(conditions.names(self.clauses))
+        if self.has_brackets:
+            req.add("vol_ticks")
+        self.required = sorted(req)
         if set(self.required) - self.data.spec["features"].keys():
             raise ValueError("Strategy names an unknown input")
         self.horizon = spec["horizon_seconds"]
@@ -54,7 +127,9 @@ class Strategy:
         self.cost = spec.get("round_trip_ticks", 0)
         if (
             not all(type(v) is int and v > 0 for v in (self.stride, self.horizon))
+            or isinstance(self.side, bool)
             or self.side not in (-1, 1)
+            or isinstance(self.cost, bool)
             or not np.isfinite(self.cost)
             or self.cost < 0
         ):
@@ -62,7 +137,7 @@ class Strategy:
 
     def decisions(self, day):
         rows = self.data.day(day, self.required)
-        match, defined = conditions.evaluate(self.clauses, rows.values.__getitem__)
+        match, defined = rows.evaluate(self.clauses)
         ready = rows.ready(self.required) & defined
         ordinal = self.days[day]["first"] + np.arange(len(ready))
         signal = ready & match & (ordinal % self.stride == 0)
@@ -78,20 +153,27 @@ def run(root, spec_path, output, *, replay):
     strategy = Strategy(root, spec_path)
     required = strategy.required
     horizon, side, cost = strategy.horizon, strategy.side, strategy.cost
+    use_brackets = bool(replay and strategy.has_brackets)
     totals = dict(scheduled=0, base_eligible=0, ready=0, matched=0, examples=0)
     missing = {k: 0 for k in required}
+    if not replay:
+        pricing = "close-to-close ticks"
+    elif use_brackets:
+        pricing = "next second open with volatility-scaled brackets"
+    else:
+        pricing = "next second open (one-second order validity)"
     modes = {
         "spec": strategy.spec,
         "required": required,
         "mode": "replay" if replay else "study",
         "format": "second-rule.v1",
-        "pricing": "next second open (one-second order validity)"
-        if replay
-        else "close-to-close ticks",
+        "pricing": pricing,
     }
     modes["reader_code"] = digest(Path(__file__).with_name("second_data.py"))
     modes["study_code"] = digest(Path(__file__))
     modes["condition_code"] = digest(Path(conditions.__file__))
+    if use_brackets:
+        modes["model_code"] = digest(Path(second_model.__file__))
     target = output / fingerprint(modes)
     output.mkdir(parents=True, exist_ok=True)
     position = None
@@ -118,34 +200,93 @@ def run(root, spec_path, output, *, replay):
                 np.save(stage / (day + ".labels.npy"), labels)
                 continue
             # Intraday holding policy. Never transfer an open position to a new contract.
-            # Entry and exit are assumed at a later observed bar open.
+            # Entry and exit are assumed at a later observed bar open (plus intrabar bracket
+            # stop/target exits when bracket parameters are configured).
             printed = (rows.raw[:, 4] > 0) & (rows.raw[:, 5] == 0)
-            at = np.flatnonzero(printed)
+            if use_brackets:
+                unknown = rows.raw[:, 5] != 0
+                unknown_start = (
+                    unknown & np.r_[True, ~unknown[:-1]]
+                    if len(unknown)
+                    else np.zeros(0, dtype=bool)
+                )
+                at = np.flatnonzero(printed | unknown_start)
+            else:
+                at = np.flatnonzero(printed)
             if position and position["delivery"] != meta["delivery"]:
+                # `first_other_opens` proves a recovery print for the held delivery, not
+                # uninterrupted coverage before it; conservatively mark bracket roll-overs
+                # as coverage-interrupted so unverified P&L never enters verified totals.
+                if use_brackets:
+                    position["crossed_unknown"] = True
                 recovered = meta["first_other_opens"].get(position["delivery"])
                 if recovered:
                     i, price = recovered
-                    net = side * (price - position["price"]) / position["tick"] - cost
-                    ledger.append(
-                        dict(**position, exit_ns=int(rows.ends[i] - SECOND), net_ticks=net)
-                    )
+                    if use_brackets:
+                        ledger.append(
+                            _close_bracket_trade(
+                                position,
+                                side=side,
+                                cost=cost,
+                                exit_ns=int(rows.ends[i] - SECOND),
+                                exit_price=int(price),
+                                exit_reason="roll_recovery",
+                                ambiguous=False,
+                            )
+                        )
+                    else:
+                        net = side * (price - position["price"]) / position["tick"] - cost
+                        ledger.append(
+                            dict(**position, exit_ns=int(rows.ends[i] - SECOND), net_ticks=net)
+                        )
                     position = None
                     at = at[at > i]
             for i in at:
+                if use_brackets and rows.raw[i, 5] != 0:
+                    if position and position["delivery"] == meta["delivery"]:
+                        position["crossed_unknown"] = True
+                    continue
                 if position:
                     if position["delivery"] != meta["delivery"]:
                         continue
-                    if (
-                        day != position["day"]
-                        or ordinal[i] >= position["due"]
-                        or meta["status"] != "active"
-                    ):
-                        change = int(rows.raw[i, 0]) - position["price"]
-                        pnl = side * change / position["tick"] - cost
-                        ledger.append(
-                            dict(**position, exit_ns=int(rows.ends[i] - SECOND), net_ticks=pnl)
-                        )
+                    session_changed = day != position["day"] or meta["status"] != "active"
+                    time_expired = ordinal[i] >= position["due"]
+                    interrupted = (
+                        bool(position.get("crossed_unknown", False)) if use_brackets else False
+                    )
+                    if session_changed or time_expired or interrupted:
+                        if use_brackets:
+                            reason = (
+                                "session_end"
+                                if session_changed
+                                else ("time" if time_expired else "after_unknown")
+                            )
+                            ledger.append(
+                                _close_bracket_trade(
+                                    position,
+                                    side=side,
+                                    cost=cost,
+                                    exit_ns=int(rows.ends[i] - SECOND),
+                                    exit_price=int(rows.raw[i, 0]),
+                                    exit_reason=reason,
+                                    ambiguous=False,
+                                )
+                            )
+                        else:
+                            change = int(rows.raw[i, 0]) - position["price"]
+                            pnl = side * change / position["tick"] - cost
+                            ledger.append(
+                                dict(**position, exit_ns=int(rows.ends[i] - SECOND), net_ticks=pnl)
+                            )
                         position = None
+                        continue
+                    if use_brackets:
+                        closed = _check_intrabar_bracket(
+                            position, rows.raw[i], rows.ends[i], side=side, cost=cost
+                        )
+                        if closed is not None:
+                            ledger.append(closed)
+                            position = None
                     continue
                 if (
                     i
@@ -155,24 +296,105 @@ def run(root, spec_path, output, *, replay):
                     and rows.eligible[i]
                 ):
                     request = i - 1
-                    position = dict(
-                        symbol=meta["symbol"],
-                        delivery=meta["delivery"],
-                        tick=meta["tick"],
-                        day=day,
-                        decision_ns=int(rows.ends[request]),
-                        entry_ns=int(rows.ends[i] - SECOND),
-                        price=int(rows.raw[i, 0]),
-                        due=int(ordinal[i] + horizon),
-                    )
+                    if use_brackets:
+                        vol = float(rows.values["vol_ticks"][request])
+                        if not math.isfinite(vol) or vol <= 0.0:
+                            continue
+                        entry_px = int(rows.raw[i, 0])
+                        tick = meta["tick"]
+                        stop_dist, target_dist = second_model.bracket_distances_ticks(
+                            vol, horizon, strategy.stop_vol, strategy.target_vol
+                        )
+                        stop_px = (
+                            entry_px - side * stop_dist * tick if stop_dist is not None else None
+                        )
+                        target_px = (
+                            entry_px + side * target_dist * tick
+                            if target_dist is not None
+                            else None
+                        )
+                        position = dict(
+                            symbol=meta["symbol"],
+                            delivery=meta["delivery"],
+                            tick=tick,
+                            day=day,
+                            decision_ns=int(rows.ends[request]),
+                            entry_ns=int(rows.ends[i] - SECOND),
+                            price=entry_px,
+                            due=int(ordinal[i] + horizon),
+                            stop_price=stop_px,
+                            target_price=target_px,
+                            active_stop_price=stop_px,
+                            crossed_unknown=False,
+                        )
+                        if strategy.breakeven_vol is not None:
+                            be_dist = second_model.breakeven_distance_ticks(
+                                vol, horizon, strategy.breakeven_vol
+                            )
+                            position["breakeven_trigger"] = entry_px + side * be_dist * tick
+                            position["breakeven_armed"] = False
+                        closed = _check_intrabar_bracket(
+                            position, rows.raw[i], rows.ends[i], side=side, cost=cost
+                        )
+                        if closed is not None:
+                            ledger.append(closed)
+                            position = None
+                    else:
+                        position = dict(
+                            symbol=meta["symbol"],
+                            delivery=meta["delivery"],
+                            tick=meta["tick"],
+                            day=day,
+                            decision_ns=int(rows.ends[request]),
+                            entry_ns=int(rows.ends[i] - SECOND),
+                            price=int(rows.raw[i, 0]),
+                            due=int(ordinal[i] + horizon),
+                        )
         report = dict(**modes, counts=totals, missing_by_input=missing)
         if replay:
-            report.update(
-                trades=len(ledger),
-                net_ticks=sum(t["net_ticks"] for t in ledger),
-                outstanding=position,
-                cost_ticks=cost,
+            outstanding = (
+                {k: v for k, v in position.items() if k != "breakeven_trigger"}
+                if position is not None and use_brackets
+                else position
             )
+            if use_brackets:
+                verified = [t for t in ledger if not t["crossed_unknown"]]
+                interrupted = [t for t in ledger if t["crossed_unknown"]]
+                report.update(
+                    trades=len(verified),
+                    verified_trades=len(verified),
+                    total_trades=len(ledger),
+                    gross_ticks=float(sum(t["gross_ticks"] for t in verified)),
+                    net_ticks=float(sum(t["net_ticks"] for t in verified)),
+                    win_rate=(
+                        float(sum(1 for t in verified if t["net_ticks"] > 0) / len(verified))
+                        if verified
+                        else None
+                    ),
+                    exit_reasons={
+                        reason: sum(1 for t in ledger if t["exit_reason"] == reason)
+                        for reason in EXIT_REASONS
+                    },
+                    verified_exit_reasons={
+                        reason: sum(1 for t in verified if t["exit_reason"] == reason)
+                        for reason in EXIT_REASONS
+                    },
+                    ambiguous_count=sum(1 for t in verified if t["ambiguous"]),
+                    coverage_interrupted_trades=len(interrupted),
+                    coverage_interrupted_gross_ticks=float(
+                        sum(t["gross_ticks"] for t in interrupted)
+                    ),
+                    coverage_interrupted_net_ticks=float(sum(t["net_ticks"] for t in interrupted)),
+                    outstanding=outstanding,
+                    cost_ticks=cost,
+                )
+            else:
+                report.update(
+                    trades=len(ledger),
+                    net_ticks=sum(t["net_ticks"] for t in ledger),
+                    outstanding=outstanding,
+                    cost_ticks=cost,
+                )
             (stage / "trades.jsonl").write_text("".join(json.dumps(t) + "\n" for t in ledger))
         (stage / "run.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
         try:
