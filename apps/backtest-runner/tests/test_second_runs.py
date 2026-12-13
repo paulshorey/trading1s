@@ -941,6 +941,20 @@ def test_truncated_or_mismatched_ledger_rejected_and_recovers(tmp_path):
         with pytest.raises(ValueError, match=r"missing|invalid"):
             second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
 
+    # Removing `price` or `symbol` from one row of an otherwise intact ledger must fail BOTH
+    # discovery and trades so navigation can never land on an undrawable trade.
+    report_path.write_text(orig_report_text)
+    for bad_key in ("price", "symbol"):
+        bad_rows = [json.loads(line) for line in orig_lines]
+        bad_rows[0].pop(bad_key, None)
+        ledger_path.write_text("".join(json.dumps(r) + "\n" for r in bad_rows))
+        assert (
+            second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+            == []
+        )
+        with pytest.raises(ValueError, match=f"missing {bad_key}"):
+            second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
     # Restore original report and ledger -> both endpoints succeed again.
     report_path.write_text(orig_report_text)
     ledger_path.write_text("\n".join(orig_lines) + "\n")
@@ -1112,6 +1126,104 @@ def test_version_hashes_exact_parsed_ledger_bytes(tmp_path, monkeypatch):
     # Subsequent window load reads ledger B; its version MUST differ from A's version.
     resp_b = second_runs.load_trades(runs_root, run_id, include_trades=True, include_summary=False)
     assert resp_a["version"] != resp_b["version"]
+
+
+def test_armed_breakeven_trade_exposes_flag_and_initial_bracket_overlay(tmp_path):
+    tick = int(0.1 * PX)
+    start_s = int(datetime(2021, 11, 23, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 15
+    base = int(1800.0 * PX)
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, :4] = base
+    raw[:, 4] = 2
+    # Horizon=8, horizon vol = 2.0 ticks -> stop=4t (0.4), target=8t (0.8), be=2t (0.2).
+    vol = np.full(n, 2.0 * np.sqrt(60.0 / 8.0), dtype=np.float64)
+    gate = np.zeros(n, dtype=np.float64)
+    gate[0] = 1.0  # enter bar 1 open at 1800.0
+    raw[2, 1] = base + 3 * tick  # bar 2 high hits BE trigger (+0.2) without hitting target (+0.8)
+    raw[3, 2] = base - 1 * tick  # bar 3 low hits moved stop at entry (1800.0)
+
+    store = tmp_path / "store_be"
+    pin = _make_dataset(
+        store,
+        "GC",
+        [dict(day="2021-11-23", start_s=start_s, raw=raw, cols=dict(gate=gate, vol_ticks=vol))],
+        ("gate", "vol_ticks"),
+        tick=tick,
+    )
+    cfg = tmp_path / "be.json"
+    cfg.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin},
+                condition="gate = 1",
+                inputs=["gate"],
+                start="2021-11-23",
+                end="2021-11-23",
+                horizon_seconds=8,
+                side=1,
+                round_trip_ticks=0.25,
+                stop_vol=2.0,
+                target_vol=4.0,
+                breakeven_vol=1.0,
+            )
+        )
+    )
+    runs_root = tmp_path / "runs_be"
+    run_path = second_study.run(store, cfg, runs_root, replay=True)
+    run_id = run_path.parent.name
+
+    loaded = second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+    assert loaded["total_trades"] == 1
+    tr = loaded["trades"][0]
+    assert tr["breakeven_armed"] is True
+    assert tr["exit_reason"] == "stop"
+    assert tr["entry_price"] == pytest.approx(1800.0)
+    assert tr["exit_price"] == pytest.approx(1800.0)
+    assert tr["stop_price"] == pytest.approx(1799.6)
+
+    repo_root = Path(__file__).resolve().parents[3]
+    overlays_ts = repo_root / "apps/research-web/src/seconds/overlays.ts"
+    payload = dict(
+        sessions=[dict(day="2021-11-23", symbol="GCZ1", segments=[[start_s, start_s + n]])],
+        trade=tr,
+    )
+    script = """
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
+
+const [overlaysPath, rawPayload] = process.argv.slice(1);
+const payload = JSON.parse(rawPayload);
+const transpiled = ts.transpileModule(readFileSync(overlaysPath, "utf8"), {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const mod = await import(
+  "data:text/javascript;base64," + Buffer.from(transpiled, "utf8").toString("base64")
+);
+const spans = mod.buildSymbolSpans(payload.sessions);
+const layers = mod.replayTradeLayers([payload.trade], spans);
+const boxes = layers.find((l) => l.type === "boxes");
+const marks = layers.find((l) => l.type === "markers");
+assert.ok(boxes && boxes.items.length === 2, "expected initial target and stop bracket boxes");
+assert.ok(
+  boxes.items.some((b) => Math.abs(b.y1 - payload.trade.stop_price) < 1e-9),
+  "stop box must reflect initial stop_price",
+);
+const exitMark = marks.items.find((m) => m.shape === "cross");
+assert.ok(exitMark, "missing exit marker");
+assert.equal(exitMark.y, payload.trade.exit_price);
+assert.equal(exitMark.text, "BE", "armed break-even exit must be labeled BE");
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(overlays_ts), json.dumps(payload)],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"breakeven overlay check failed:\n{proc.stdout}\n{proc.stderr}"
 
 
 def test_non_bracket_roll_recovery_preserves_unknown_exit_reason(tmp_path):

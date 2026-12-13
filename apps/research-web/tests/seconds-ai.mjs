@@ -1550,6 +1550,14 @@ try {
         "Replay Equity (net ticks) pane title was not drawn on matching pins",
       );
     }
+    const initialBracketsLegendRendered = await page.evaluate(() =>
+      window.__vlineTexts.some((e) => e.text.includes("initial brackets")),
+    );
+    if (!initialBracketsLegendRendered) {
+      failures.push(
+        "Price pane legend did not identify stop/target boxes as initial brackets",
+      );
+    }
 
     // Simulate server rejection after initial load (e.g. manifest removed), pending second pan
     // while still invalid, failed retry, and restoration: Explorer must immediately invalidate
@@ -1911,6 +1919,65 @@ try {
     await page.waitForTimeout(150);
     await nextTradeBtn.click();
     await page.getByText(/Trade \d+ of 3 · GCZ1/).waitFor();
+    await page.unroute("**/api/seconds/trades*", serveReplacedTrades);
+    await page.unroute("**/api/seconds/runs*", serveReplacedRuns);
+
+    // Complete A -> B -> fail -> retry to restored A -> B again cycle: guard must NOT suppress
+    // the second transition back to B or leave the chart stuck on "refreshing…".
+    expectCompareError = true;
+    const failOnceTrades = async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Pinned dataset manifest not found" }),
+      });
+    };
+    await page.route("**/api/seconds/trades*", failOnceTrades);
+    if (replayPlotBox) {
+      const rx = replayPlotBox.x + replayPlotBox.width * 0.5;
+      const ry = replayPlotBox.y + replayPlotBox.height * 0.3;
+      await page.mouse.move(rx, ry);
+      await page.mouse.wheel(0, -240);
+    }
+    await page.getByText(/Pinned dataset manifest not found/).waitFor();
+    await retryBtn.waitFor();
+    await page.unroute("**/api/seconds/trades*", failOnceTrades);
+    expectCompareError = false;
+    const restoredAResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes(`run=${replayRunId}`) &&
+        r.url().includes("meta=0") &&
+        r.status() === 200,
+    );
+    await retryBtn.click();
+    await restoredAResp;
+    await nextTradeBtn.waitFor();
+    // Now publish B (same replacedVersion) a SECOND time and zoom out: must refresh cleanly to 3t!
+    await page.route("**/api/seconds/trades*", serveReplacedTrades);
+    await page.route("**/api/seconds/runs*", serveReplacedRuns);
+    const secondBRunsResp = page.waitForResponse(
+      (r) => r.url().includes("/api/seconds/runs") && r.status() === 200,
+    );
+    if (replayPlotBox) {
+      const rx = replayPlotBox.x + replayPlotBox.width * 0.5;
+      const ry = replayPlotBox.y + replayPlotBox.height * 0.3;
+      await page.mouse.move(rx, ry);
+      await page.mouse.wheel(0, 240);
+    }
+    await secondBRunsResp;
+    await nextTradeBtn.waitFor();
+    await page.waitForFunction((rid) => {
+      const sel = document.querySelector('select[aria-label="Replay run"]');
+      const opt = sel
+        ? Array.from(sel.options).find((o) => o.value === rid)
+        : null;
+      return Boolean(
+        opt &&
+          opt.textContent?.includes("3t") &&
+          opt.textContent?.includes("+4.5t"),
+      );
+    }, replayRunId);
     await page.unroute("**/api/seconds/trades*", serveReplacedTrades);
     await page.unroute("**/api/seconds/runs*", serveReplacedRuns);
 

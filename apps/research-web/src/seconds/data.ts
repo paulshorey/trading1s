@@ -197,6 +197,7 @@ export type ReplayTrade = {
   gross_ticks: number | null;
   exit_reason: string | null;
   ambiguous: boolean;
+  breakeven_armed?: boolean;
   crossed_unknown: boolean;
   symbol: string | null;
   day: string;

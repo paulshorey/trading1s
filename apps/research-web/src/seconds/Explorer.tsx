@@ -207,8 +207,25 @@ function content(
       )
     : [];
 
+  const hasInitialBrackets = replayTrades.some(
+    (tr) => tr.stop_price !== null || tr.target_price !== null,
+  );
   const panes: Pane[] = [
-    { id: "price", title: "Price", weight: 3, layers: prices },
+    {
+      id: "price",
+      title: "Price",
+      weight: 3,
+      layers: prices,
+      legend: hasInitialBrackets
+        ? () => [
+            {
+              label: "boxes",
+              value: "initial brackets",
+              color: "#b7c8ce",
+            },
+          ]
+        : undefined,
+    },
   ];
 
   if (discrete.length > 0 || hasMatch) {
@@ -683,42 +700,55 @@ export function Explorer({
         replayWindow.version !== replayMeta.version,
     );
 
+  const replayVersionMismatchKey =
+    replayVersionChanged && replayMeta?.version && replayWindow?.version
+      ? `${replayNonce}:${replayMeta.version}:${replayWindow.version}`
+      : null;
+
   useEffect(() => {
     if (
-      replayVersionChanged &&
-      replayWindow?.version &&
-      lastReplacedVersionRef.current !== replayWindow.version
+      replayVersionMismatchKey &&
+      lastReplacedVersionRef.current !== replayVersionMismatchKey
     ) {
-      lastReplacedVersionRef.current = replayWindow.version;
+      lastReplacedVersionRef.current = replayVersionMismatchKey;
       setReplayNonce((n) => n + 1);
       setRunsNonce((n) => n + 1);
     }
-  }, [replayVersionChanged, replayWindow?.version]);
+  }, [replayVersionMismatchKey]);
 
   const selectedRunSummary = replayRun
     ? (runs.find((r) => r.id === replayRun) ?? null)
     : null;
-  const catalogVersionMismatch = Boolean(
+  const catalogVersionMismatchKey =
     replayMeta?.version &&
-      selectedRunSummary?.version &&
-      selectedRunSummary.version !== replayMeta.version,
-  );
+    selectedRunSummary?.version &&
+    selectedRunSummary.version !== replayMeta.version
+      ? `${runsNonce}:${selectedRunSummary.version}:${replayMeta.version}`
+      : null;
   useEffect(() => {
     if (
-      catalogVersionMismatch &&
-      replayMeta?.version &&
-      lastRunsSyncedVersionRef.current !== replayMeta.version
+      catalogVersionMismatchKey &&
+      lastRunsSyncedVersionRef.current !== catalogVersionMismatchKey
     ) {
-      lastRunsSyncedVersionRef.current = replayMeta.version;
+      lastRunsSyncedVersionRef.current = catalogVersionMismatchKey;
       setRunsNonce((n) => n + 1);
     }
-  }, [catalogVersionMismatch, replayMeta?.version]);
+  }, [catalogVersionMismatchKey]);
 
   const replayActive =
     replayMetaCompatible &&
     !replayMetaError &&
     !replayWindowError &&
     replayWindowMatches;
+
+  useEffect(() => {
+    if (replayActive) {
+      lastReplacedVersionRef.current = null;
+      if (!catalogVersionMismatchKey) {
+        lastRunsSyncedVersionRef.current = null;
+      }
+    }
+  }, [replayActive, catalogVersionMismatchKey]);
   const replayTrades = useMemo(
     () => (replayActive && replayWindow ? replayWindow.trades : []),
     [replayActive, replayWindow],
@@ -1329,6 +1359,7 @@ export function Explorer({
               onChange={(e) => {
                 setFlash("");
                 lastReplacedVersionRef.current = null;
+                lastRunsSyncedVersionRef.current = null;
                 setReplayNonce((n) => n + 1);
                 setReplayRun(e.target.value);
               }}
@@ -1379,6 +1410,8 @@ export function Explorer({
               type="button"
               className="overlay-action"
               onClick={() => {
+                lastReplacedVersionRef.current = null;
+                lastRunsSyncedVersionRef.current = null;
                 if (replayRun) setReplayNonce((n) => n + 1);
                 setRunsNonce((n) => n + 1);
               }}

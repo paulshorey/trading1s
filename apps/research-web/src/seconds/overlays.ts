@@ -235,6 +235,7 @@ export function replayTradeLayers(
         shape: "cross",
         color: outcomeColor,
         size: showBoxes ? 4.5 : 3,
+        text: showBoxes && tr.breakeven_armed ? "BE" : undefined,
       });
     }
   }

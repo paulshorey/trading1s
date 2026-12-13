@@ -412,20 +412,20 @@ def _load_validated_run_cached(
         gross_ticks = _optional_finite_float(raw.get("gross_ticks"), "gross_ticks")
         if gross_ticks is None and net_ticks is not None:
             gross_ticks = net_ticks + cost_ticks
-        raw_entry_px = _optional_finite_float(raw.get("price"), "price")
-        entry_price = None if raw_entry_px is None else raw_entry_px / PX
+        raw_entry_px = _required_finite_float(raw.get("price"), "price")
+        entry_price = raw_entry_px / PX
         if "exit_price" in raw:
-            exit_price = _px_to_float(raw.get("exit_price"), "exit_price")
+            exit_price = _required_finite_float(raw.get("exit_price"), "exit_price") / PX
         else:
             raw_tick = _optional_finite_float(raw.get("tick"), "tick")
-            if raw_entry_px is not None and raw_tick is not None and gross_ticks is not None:
+            if raw_tick is not None and gross_ticks is not None:
                 exit_price = (raw_entry_px + side * gross_ticks * raw_tick) / PX
             else:
-                exit_price = None
+                raise ValueError("Trade entry is missing exit_price")
         crossed_unknown = bool(raw.get("crossed_unknown", False))
         symbol_raw = raw.get("symbol")
-        if symbol_raw is not None and not isinstance(symbol_raw, str):
-            raise ValueError("Trade entry has invalid symbol")
+        if not isinstance(symbol_raw, str) or not symbol_raw.strip():
+            raise ValueError("Trade entry is missing symbol")
         raw_exit_reason = raw.get("exit_reason")
         if raw_exit_reason is not None and not isinstance(raw_exit_reason, str):
             raise ValueError("Trade entry has invalid exit_reason")
@@ -444,6 +444,7 @@ def _load_validated_run_cached(
                 gross_ticks=gross_ticks,
                 exit_reason=exit_reason,
                 ambiguous=bool(raw.get("ambiguous", False)),
+                breakeven_armed=bool(raw.get("breakeven_armed", False)),
                 crossed_unknown=crossed_unknown,
                 symbol=symbol_raw,
                 day=day,
