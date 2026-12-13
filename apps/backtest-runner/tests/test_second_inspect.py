@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
-from backtest_runner import second_data, second_inspect
+from backtest_runner import second_annotations, second_data, second_find, second_inspect
 from backtest_runner.feature_archive import fingerprint
 from backtest_runner.second_archive import FORMAT
 from backtest_runner.session_pilot import digest
@@ -726,7 +726,7 @@ def test_wide_snapshot_streams_exact_raw_price_and_condition_and_checks_calendar
 def test_find_condition_directional_early_stop_and_cache(tmp_path, monkeypatch):
     """Uncached directional step stops on first matching day; cache avoids reloading."""
     root, pins, day1_start, _ = _build_fixture(tmp_path)
-    second_inspect._FIND_CACHE.clear()
+    second_find._FIND_CACHE.clear()
     loaded_days: list[str] = []
     real_day = second_data.Dataset.day
 
@@ -764,15 +764,15 @@ def test_find_condition_directional_early_stop_and_cache(tmp_path, monkeypatch):
     assert loaded_days == []
 
     # Tight byte budget drops retained arrays while still returning accurate counts and stepping.
-    second_inspect._FIND_CACHE.clear()
-    monkeypatch.setattr(second_inspect, "_FIND_CACHE_BYTES", 0)
-    monkeypatch.setattr(second_inspect, "_FIND_CACHE_MAX_ENTRY_BYTES", 1)
+    second_find._FIND_CACHE.clear()
+    monkeypatch.setattr(second_find, "_FIND_CACHE_BYTES", 0)
+    monkeypatch.setattr(second_find, "_FIND_CACHE_MAX_ENTRY_BYTES", 1)
     unindexed = second_inspect.find_condition(
         root, "GC", "rsi_low_class_15 = 1", pins=pins, after=day1_start, limit=1
     )
     assert unindexed["total_stretches"] == 1
     assert unindexed["next"]["start"] == day1_start + 41
-    assert second_inspect._FIND_CACHE_BYTES == 0
+    assert second_find._FIND_CACHE_BYTES == 0
     step_unindexed = second_inspect.find_condition(
         root, "GC", "rsi_low_class_15 = 1", pins=pins, after=day1_start, limit=1, step_only=True
     )
@@ -1181,6 +1181,8 @@ def test_annotations_http_csrf_gate_and_roundtrip(tmp_path, monkeypatch):
     root, pins, day1_start, _ = _build_fixture(tmp_path)
     ann_path = tmp_path / "annotations.jsonl"
     monkeypatch.setattr(second_data, "STORE", root)
+    monkeypatch.setattr(second_annotations, "STORE", root)
+    monkeypatch.setattr(second_annotations, "ANNOTATIONS", ann_path)
     monkeypatch.setattr(second_inspect, "STORE", root)
     monkeypatch.setattr(second_inspect, "ANNOTATIONS", ann_path)
 
@@ -1366,6 +1368,8 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
     )
 
     monkeypatch.setattr(second_data, "STORE", root)
+    monkeypatch.setattr(second_annotations, "STORE", root)
+    monkeypatch.setattr(second_annotations, "ANNOTATIONS", ann_path)
     monkeypatch.setattr(second_inspect, "STORE", root)
     monkeypatch.setattr(second_inspect, "ANNOTATIONS", ann_path)
 
@@ -1416,3 +1420,290 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
     if run.returncode == 77:
         pytest.skip(run.stderr.strip())
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_compare_annotations_guards_lookback_deltas_across_delivery_roll(tmp_path):
+    """Lookback deltas compute within one delivery and are omitted across a contract roll."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    t0 = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 30
+    days = {}
+    # Day 1 is outgoing GCZ1 (2021-12), Day 2 starts immediately after as incoming GCG2 (2022-02).
+    for day, start_s, symbol, delivery, rsi_base in (
+        ("2021-11-22", t0, "GCZ1", "2021-12", 30.0),
+        ("2021-11-23", t0 + n, "GCG2", "2022-02", 60.0),
+    ):
+        folder = root / "GC" / day
+        folder.mkdir(parents=True)
+        close = (1800 + np.linspace(0, 1, n)) * PX
+        raw = np.zeros((n, 6), np.int64)
+        raw[:, 0] = close.astype(np.int64)
+        raw[:, 1] = (close + tick).astype(np.int64)
+        raw[:, 2] = (close - tick).astype(np.int64)
+        raw[:, 3] = close.astype(np.int64)
+        raw[:, 4] = 5
+        raw[:, 5] = 0
+        rsi_15 = rsi_base + np.arange(n, dtype=np.float64)
+        path = folder / "rows.npz"
+        np.savez(path, raw=raw, candle_1m=raw.copy(), rsi_15=rsi_15)
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(path),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1 if day == "2021-11-22" else n + 1,
+            symbol=symbol,
+            delivery=delivery,
+            status="active",
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days=days,
+        features={
+            "rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes"),
+        },
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+    pins = {"GC": pin}
+    ann_path = tmp_path / "annotations.jsonl"
+
+    # Example 1: within GCG2 (10s lookback stays inside GCG2).
+    within = second_annotations.save_annotation(
+        dict(
+            product="GC",
+            tag="roll_guard",
+            polarity="positive",
+            start=t0 + n,
+            end=t0 + 2 * n,
+            at=t0 + n + 20,
+            columns=["rsi_15"],
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    # Example 2: 5s into GCG2 with 10s lookback lands inside outgoing GCZ1 -> must omit delta!
+    across = second_annotations.save_annotation(
+        dict(
+            product="GC",
+            tag="roll_guard",
+            polarity="positive",
+            start=t0,
+            end=t0 + 2 * n,
+            at=t0 + n + 5,
+            columns=["rsi_15"],
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+
+    comp = second_annotations.compare_annotations(
+        root,
+        "roll_guard",
+        path=ann_path,
+        product="GC",
+        columns=["rsi_15"],
+        pins=pins,
+        lookback_seconds=10,
+    )
+    by_id = {ex["id"]: ex for ex in comp["examples"]}
+    assert by_id[within["id"]]["deltas"] == {"rsi_15": 10.0}
+    assert by_id[across["id"]]["deltas"] == {}
+
+
+def test_compare_annotations_guards_peer_lookback_deltas_across_peer_roll(tmp_path):
+    """Peer deltas are omitted when the peer rolls even if the primary product does not."""
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    t0 = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    n = 30
+
+    # GC stays on one continuous active contract across [t0, t0 + 2*n).
+    gc_folder = root / "GC" / "2021-11-22"
+    gc_folder.mkdir(parents=True)
+    gc_raw = np.zeros((2 * n, 6), np.int64)
+    gc_raw[:, :4] = int(1800 * PX)
+    gc_raw[:, 4] = 5
+    gc_rsi = 40.0 + np.arange(2 * n, dtype=np.float64)
+    gc_path = gc_folder / "rows.npz"
+    np.savez(gc_path, raw=gc_raw, candle_1m=gc_raw.copy(), rsi_15=gc_rsi)
+    gc_seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days={
+            "2021-11-22": dict(
+                day="2021-11-22",
+                id="2021-11-22",
+                rows_sha=digest(gc_path),
+                segments=[[t0 * SECOND, (t0 + 2 * n) * SECOND]],
+                first=1,
+                symbol="GCZ1",
+                delivery="2021-12",
+                status="active",
+                reason="retain",
+                previous=None,
+                pending=None,
+                first_other_opens={},
+                tick=tick,
+                warmed=[],
+            )
+        },
+        features={
+            "rsi_15": dict(unit="index", description="RSI 15m", readiness="15 closes"),
+            "peer_ZN_mom_15": dict(unit="atr", description="ZN 15m mom", readiness="Peer"),
+        },
+    )
+    gc_pin = fingerprint(gc_seal)
+    (root / "GC" / f"{gc_pin}.json").write_text(json.dumps(gc_seal))
+    (root / "GC" / "current").write_text(gc_pin)
+
+    # ZN rolls at t0 + n from ZNZ1 (2021-12) to ZNH2 (2022-03).
+    zn_days = {}
+    for day, start_s, sym, deliv, mom_base in (
+        ("2021-11-22", t0, "ZNZ1", "2021-12", 1.0),
+        ("2021-11-23", t0 + n, "ZNH2", "2022-03", 50.0),
+    ):
+        zfolder = root / "ZN" / day
+        zfolder.mkdir(parents=True)
+        zraw = np.zeros((n, 6), np.int64)
+        zraw[:, :4] = int(130 * PX)
+        zraw[:, 4] = 5
+        zmom = mom_base + np.arange(n, dtype=np.float64) * 0.5
+        zpath = zfolder / "rows.npz"
+        np.savez(zpath, raw=zraw, candle_1m=zraw.copy(), mom_15=zmom)
+        zn_days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(zpath),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=1 if day == "2021-11-22" else n + 1,
+            symbol=sym,
+            delivery=deliv,
+            status="active",
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+    zn_seal = dict(
+        format=FORMAT,
+        product="ZN",
+        edition=second_data.calendar_edition(),
+        days=zn_days,
+        features={
+            "mom_15": dict(unit="atr", description="ZN 15m mom", readiness="15 closes"),
+        },
+    )
+    zn_pin = fingerprint(zn_seal)
+    (root / "ZN" / f"{zn_pin}.json").write_text(json.dumps(zn_seal))
+    (root / "ZN" / "current").write_text(zn_pin)
+
+    pins = {"GC": gc_pin, "ZN": zn_pin}
+    ann_path = tmp_path / "annotations.jsonl"
+
+    # At t0 + n + 5 with 10s lookback: GC stays on GCZ1, ZN crosses ZNZ1 -> ZNH2.
+    peer_cross = second_annotations.save_annotation(
+        dict(
+            product="GC",
+            tag="peer_roll_guard",
+            polarity="positive",
+            start=t0,
+            end=t0 + 2 * n,
+            at=t0 + n + 5,
+            columns=["rsi_15", "peer_ZN_mom_15"],
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    # At t0 + n + 20 with 10s lookback: both GC (GCZ1) and ZN (ZNH2) stay on one contract.
+    peer_same = second_annotations.save_annotation(
+        dict(
+            product="GC",
+            tag="peer_roll_guard",
+            polarity="positive",
+            start=t0,
+            end=t0 + 2 * n,
+            at=t0 + n + 20,
+            columns=["rsi_15", "peer_ZN_mom_15"],
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+
+    comp = second_annotations.compare_annotations(
+        root,
+        "peer_roll_guard",
+        path=ann_path,
+        product="GC",
+        columns=["rsi_15", "peer_ZN_mom_15"],
+        pins=pins,
+        lookback_seconds=10,
+    )
+    by_id = {ex["id"]: ex for ex in comp["examples"]}
+    assert by_id[peer_cross["id"]]["deltas"] == {"rsi_15": 10.0}
+    assert by_id[peer_same["id"]]["deltas"] == {"rsi_15": 10.0, "peer_ZN_mom_15": 5.0}
+
+
+def test_delete_method_scoped_to_bar_handler_only():
+    """Legacy server.Handler stays GET/POST only while BarHandler accepts DELETE."""
+    import threading
+    import urllib.error
+    import urllib.request
+    from http.server import ThreadingHTTPServer
+
+    from backtest_runner import api_server, bar_cli, json_server, server
+
+    assert bar_cli.BarHandler is api_server.BarHandler
+    assert not hasattr(json_server.JsonHandler, "do_DELETE")
+    assert not hasattr(server.Handler, "do_DELETE")
+    assert hasattr(api_server.BarHandler, "do_DELETE")
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{srv.server_port}/api/runs", method="DELETE"
+        )
+        with pytest.raises(urllib.error.HTTPError) as err:
+            urllib.request.urlopen(req, timeout=5)
+        assert err.value.code == 501
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+    # BarHandler itself must reject DELETE on every path except `/api/seconds/annotations`.
+    bar_srv = ThreadingHTTPServer(("127.0.0.1", 0), api_server.BarHandler)
+    threading.Thread(target=bar_srv.serve_forever, daemon=True).start()
+    try:
+        for forbidden_path in (
+            "/api/panel/catalog",
+            "/api/seconds/catalog",
+            "/api/catalog",
+            "/api/seconds/annotations;extra?id=abcdef012345",
+        ):
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{bar_srv.server_port}{forbidden_path}", method="DELETE"
+            )
+            with pytest.raises(urllib.error.HTTPError) as err:
+                urllib.request.urlopen(req, timeout=5)
+            assert err.value.code == 404
+    finally:
+        bar_srv.shutdown()
+        bar_srv.server_close()

@@ -1,6 +1,6 @@
 # Backtest and live engine
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 One engine serves backtests, rehearsals, and (next) live sessions. Strategy logic,
@@ -22,7 +22,7 @@ timing assumptions.
 ## Strategy shape
 
 The engine reads three timeframes (`1m@1s`, `10m@10s`, `1h@1m`; a window of 60 rows of
-one step, see [rows and index counters](../sliding-windows/README.md#rows-and-index-counters)).
+one step, see [rows and index counters](../../sliding-windows/README.md#rows-and-index-counters)).
 It holds 1,590 features: the windows, indicators, swings of price, RSI, and CVD, and the clock.
 
 - **Decision, `1m@1s`:** a decision is taken every second, from the fast window, reading
@@ -43,7 +43,7 @@ It holds 1,590 features: the windows, indicators, swings of price, RSI, and CVD,
   `cutoff_s` before the forced exit.
 
 Strategies return a signal per row from **normalized features only**; raw prices only
-place orders and measure P&L (the rule is in [AGENTS.md](../../AGENTS.md)).
+place orders and measure P&L (the rule is in [AGENTS.md](../../../AGENTS.md)).
 
 ## Code map
 
@@ -214,7 +214,7 @@ experiments, with their settings and results, are recorded in `research.run`
 
 `research ingest` writes one row per scheduled-open second and minute and their rolling
 candles with features, computed by the stages the engine itself runs (`pipeline.Pipeline`)
-with the backtest's default assignment timing; see [ingestion](ingestion.md). The engine
+with the backtest's default assignment timing; see [ingestion](../ingestion.md). The engine
 reads its features from the same stages (`pipeline.StageFeatures`): the window features
 as `<timeframe>.<name>`, and the latest completed row of a slower timeframe with its age
 (`1h@1m.age_s`). A backtest may read stored rows instead of rebuilding them only when their
@@ -251,7 +251,7 @@ priced at the book it would have met and the spread it paid is measured, not ass
 - **Stored book features.** The stored rows describe the book only as trades saw it (spread,
   displayed size, order count, and imbalance at trades, each with its age). A stage that
   reads every book event, `book_1s`, is not built
-  ([second-scale metrics](../research/pivots/2026-11-06-second-scale-and-mbp1.md)).
+  ([second-scale metrics](../../research/pivots/2026-11-06-second-scale-and-mbp1.md)).
 - **Paper trading** on the live MBP-1 feed sees the same book. Only broker fills show true
   execution.
 

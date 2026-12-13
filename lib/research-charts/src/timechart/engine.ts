@@ -72,6 +72,52 @@ function decimals(step: number) {
  * A multi-pane canvas chart on a trading-time axis. It owns the viewport while the pointer
  * moves and reports each change, so panning never waits on the application.
  */
+type PlannedVLine = {
+  line: VLine;
+  x: number;
+  order: number;
+  priority: number;
+};
+
+type PlacedVLineLabel = PlannedVLine & { width: number };
+
+function planVlines(
+  items: VLine[],
+  toX: (t: number) => number,
+  rectWidth: number,
+  measureLabel: (label: string) => number,
+  labels: boolean,
+): { paint: PlannedVLine[]; labels: PlacedVLineLabel[] } {
+  const visible: PlannedVLine[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const line = items[i];
+    const x = Math.round(toX(line.t)) + 0.5;
+    if (x < -1 || x > rectWidth + 1) continue;
+    visible.push({ line, x, order: i, priority: line.priority ?? 0 });
+  }
+  if (!visible.length) return { paint: [], labels: [] };
+
+  // Use one precedence order (highest priority first, earlier input order wins ties) for both
+  // label reservation and stroke painting (reversed so the winner paints last / on top).
+  const byPrecedence = [...visible].sort(
+    (a, b) => b.priority - a.priority || a.order - b.order,
+  );
+  const paint = [...byPrecedence].reverse();
+  if (!labels) return { paint, labels: [] };
+
+  const placed: PlacedVLineLabel[] = [];
+  const intervals: [number, number][] = [];
+  for (const item of byPrecedence) {
+    if (!item.line.label) continue;
+    const width = measureLabel(item.line.label) + 8;
+    const right = item.x + width + 4;
+    if (intervals.some(([a, b]) => item.x < b && right > a)) continue;
+    intervals.push([item.x, right]);
+    placed.push({ ...item, width });
+  }
+  return { paint, labels: placed };
+}
+
 export class TimeChartEngine {
   private base = document.createElement("canvas");
   private top = document.createElement("canvas");
@@ -451,10 +497,16 @@ export class TimeChartEngine {
     rect: Rect,
     labels: boolean,
   ) {
-    let edge = -Infinity;
-    for (const line of items) {
-      const x = Math.round(this.xt(line.t)) + 0.5;
-      if (x < -1 || x > rect.width + 1) continue;
+    const { paint, labels: placed } = planVlines(
+      items,
+      (t) => this.xt(t),
+      rect.width,
+      (text) => ctx.measureText(text).width,
+      labels,
+    );
+    if (!paint.length) return;
+
+    for (const { line, x } of paint) {
       ctx.strokeStyle = line.color;
       ctx.lineWidth = 1;
       ctx.setLineDash(line.dash ?? []);
@@ -463,11 +515,11 @@ export class TimeChartEngine {
       ctx.lineTo(x, rect.top + rect.height);
       ctx.stroke();
       ctx.setLineDash([]);
-      if (!labels || !line.label) continue;
-      const width = ctx.measureText(line.label).width + 8;
-      if (x < edge) continue;
-      edge = x + width + 4;
-      const y = rect.top + rect.height - 10;
+    }
+
+    if (!placed.length) return;
+    const y = rect.top + rect.height - 10;
+    for (const { line, x, width } of placed) {
       ctx.fillStyle = this.theme.surface;
       ctx.globalAlpha = 0.86;
       ctx.fillRect(x + 1, y - 7, width, 14);
@@ -476,7 +528,7 @@ export class TimeChartEngine {
       ctx.fillRect(x + 1, y - 7, 2, 14);
       ctx.fillStyle = this.theme.muted;
       ctx.textAlign = "left";
-      ctx.fillText(line.label, x + 6, y);
+      ctx.fillText(line.label!, x + 6, y);
     }
   }
 
@@ -804,7 +856,8 @@ export class TimeChartEngine {
       ctx.fillRect(x0, 0, Math.max(1, x1 - x0), bottom);
     }
     for (const laid of this.laid) {
-      const items = laid.pane.legend?.(cursor?.index ?? null, cursor?.t ?? null) ?? [];
+      const items =
+        laid.pane.legend?.(cursor?.index ?? null, cursor?.t ?? null) ?? [];
       const { rect } = laid;
       ctx.save();
       ctx.beginPath();
@@ -1100,7 +1153,10 @@ export class TimeChartEngine {
         this.userView({ u0: drag.view.u0 + shift, u1: drag.view.u1 + shift });
       }
     } else if (drag.kind === "select") {
-      if (Math.abs(p.x - drag.x) > 3) drag.moved = true;
+      if (!drag.moved && Math.abs(p.x - drag.x) > 3) {
+        drag.moved = true;
+        this.options.onNavigate?.();
+      }
     } else {
       const flexible = (i: number) => this.laid[i].pane.height === undefined;
       const upper = drag.index;

@@ -6,7 +6,7 @@ implement or that is not the schema used here: the logical database schema, the 
 and recovery rules, the full metric inventory (Appendix A, 183 entries, most of them never
 built), the future-label definitions, and the source list. It is kept for reference only.
 The metrics that are stored, and their definitions, are in
-[trade-metrics-reference.md](../project/trade-metrics-reference.md); what is stored is
+[trade-metrics-reference.md](../project/archive/trade-metrics-reference.md); what is stored is
 decided by the column registry (`market.column`), not by this file. The companion
 `TBBO_Metric_Catalog.json` is not in this repository. Where the text says TBBO, the project's
 data is now MBP-1 (decided November 15, 2026), and the limits it names for quote changes

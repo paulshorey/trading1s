@@ -1,12 +1,12 @@
 # Decision-time price and RSI structure
 
-> Archived three-frame GC benchmark and SQL view. The [one-second decision guide](one-second-decisions.md) covers the current training and replay commands.
+> Archived three-frame GC benchmark and SQL view. The [one-second decision guide](../one-second-decisions.md) covers the current training and replay commands.
 
 Steps 3, 5 and 6 publish causal structure, compare fixed entry filters and expose each feature as a separate SQL column. The first supported edition is the verified GC 2021 development year. The selected delivery, decision clock and eligible windows come from the [annual decision view](decision-view.md). The builder warms each selected outright on its own earlier partitions, including sessions before it becomes front. A missing delivery partition ends its state. A scheduled closure preserves it.
 
 ## Training columns
 
-The prefixes `fast`, `middle` and `slow` denote 1m@1s, 10m@10s and 1h@1m. The underlying 60-step window, same-phase Wilder RSI and close-confirmed pivot definitions are in [delivery features](delivery-features.md). Each prefix has eleven properties. The code declares their order and units in [decision_structure.py](../../lib/strategy-core/src/strategy_core/decision_structure.py).
+The prefixes `fast`, `middle` and `slow` denote 1m@1s, 10m@10s and 1h@1m. The underlying 60-step window, same-phase Wilder RSI and close-confirmed pivot definitions are in [delivery features](delivery-features.md). Each prefix has eleven properties. The code declares their order and units in [decision_structure.py](../../../lib/strategy-core/src/strategy_core/decision_structure.py).
 
 | Suffix | Value at the completed decision second |
 | --- | --- |
@@ -22,7 +22,7 @@ All 33 columns are missing on an ineligible decision. Files use NaN and PostgreS
 
 On the 116,343 GC 2021 minute closes that had an observed print and eligible source windows, RSI change was available on 115,346 fast, 116,324 middle and 116,099 slow closes. Signed pivot distance was available on 66,535 fast, 73,184 middle and 77,701 slow closes. Distance requires a directional price trend and a supporting pivot. A distance of zero means the close touched the pivot. Preserve NULL for an unavailable distance. Filtering out every NULL distance changes the population even in experiments that only need RSI change.
 
-This SQL edition fixes those three frame names and their meanings. The [strategy core guide](../../lib/strategy-core/README.md) identifies the active feature registry.
+This SQL edition fixes those three frame names and their meanings. The [strategy core guide](../../../lib/strategy-core/README.md) identifies the active feature registry.
 
 ## Build, load and query
 

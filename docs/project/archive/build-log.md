@@ -1,16 +1,16 @@
 # Build log
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 The full text before it was shortened on November 27, 2026 is
-[archived](../archive/build-log-original-2026-11-27.md).
+[archived](../../archive/build-log-original-2026-11-27.md).
 
 What was built, how it was checked, and what each experiment found, newest first. The
-[status](status.md) says where the work stands and what to do next; this page is the
+[status](../status.md) says where the work stands and what to do next; this page is the
 record behind it. Add a section when a stage, a rebuild, or an experiment is finished. The
 withdrawn reversal design has its own record in
-[build-log-withdrawn.md](../archive/build-log-withdrawn.md).
+[build-log-withdrawn.md](../../archive/build-log-withdrawn.md).
 
 ## The clock and session inputs (November 27, 2026)
 
@@ -343,7 +343,7 @@ candidates better than the distance price had already reversed, no added context
 replayed group passed after costs. Migration `0010_remove_pivot_labels` dropped the label
 tables; the fast swing scales no longer keep a row at each label's decision row (`pivot_1s`
 holds 25,699,173 rows, 31,095,900 before; events unchanged at 2,787,648). The full record is
-in [build-log-withdrawn.md](../archive/build-log-withdrawn.md).
+in [build-log-withdrawn.md](../../archive/build-log-withdrawn.md).
 
 ## The new machine (November 23, 2026)
 
@@ -371,7 +371,7 @@ The database was rebuilt from the DBN files on the new Mac (Apple M1 Max, 10 cor
   the middle timeframe, the statistics and volatility tables, or last-bit differences that
   change no outcome.
 - `pnpm lint`, `pnpm test`, `pnpm build`, and `research verify` on the example GC day pass.
-- Two handoff steps were wrong and are corrected there: the database needs the role `trading`, and a new PostgreSQL has none of the bulk-load settings ([storage page](../../lib/db-research/README.md#local-setup)).
+- Two handoff steps were wrong and are corrected there: the database needs the role `trading`, and a new PostgreSQL has none of the bulk-load settings ([storage page](../../../lib/db-research/README.md#local-setup)).
 
 ## One set of stages for every timeframe (November 20, 2026)
 

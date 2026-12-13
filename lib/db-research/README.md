@@ -1,16 +1,16 @@
 # Research storage
 
-The [one-second decision store](../../docs/project/one-second-decisions.md#physical-layout-and-transition) uses file partitions. PostgreSQL supports the reference-calendar copy, database tests and archived workflows. The [GC structure guide](../../docs/project/structure-training.md) documents the archived OHLCV SQL publication. The stage schema below documents the archived MBP-1 implementation.
+The [one-second decision store](../../docs/project/one-second-decisions.md#physical-layout-and-transition) uses file partitions. PostgreSQL supports the reference-calendar copy, database tests and archived workflows. The [GC structure guide](../../docs/project/archive/structure-training.md) documents the archived OHLCV SQL publication. The stage schema below documents the archived MBP-1 implementation.
 
 Status: a local PostgreSQL 18 database, `trading1s`, managed by the numbered migrations in
 [`migrations/`](migrations/). `0001_baseline` creates the current structure from scratch:
 schemas `market`, `research`, and `ml`; the Databento file registry; contracts, rolls, and
 ingestion records; the stage tables `market.bar_1s` and `market.candle_1m_1s` with their
 per-product continuous views; and the stage records, variants, and column registry
-([ingestion](../../docs/project/ingestion.md), [feature pipeline](../../docs/project/feature-pipeline.md)).
+([ingestion](../../docs/project/ingestion.md), [feature pipeline](../../docs/project/archive/feature-pipeline.md)).
 It replaced migrations 0001–0004, folded on November 4, 2026; the predecessor project’s `trading` database,
 which applied those, was rebuilt on it from the DBN files on November 4 with Paul's
-authorization ([results](../../docs/project/build-log.md)). Later changes are new
+authorization ([results](../../docs/project/archive/build-log.md)). Later changes are new
 numbered files: `0002_minute_rows` adds the minute stages' tables `market.bar_1m` and
 `market.candle_1h_1m` and their continuous views (PR B1); `0003_hour_stats` adds
 `market.stats_1h_1m`, the hourly window statistics, and its view (PR B2); `0004_minute_volatility`

@@ -16,7 +16,7 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
-from backtest_runner import bar_cli, panel, studies
+from backtest_runner import api_server, bar_cli, panel, studies
 from backtest_runner import rules as registry
 from backtest_runner.panel_chart import PanelCharts
 from test_panel_find import outcome_panel
@@ -54,7 +54,7 @@ def test_find_where_in_the_browser(tmp_path, monkeypatch):
     outcome_panel(tmp_path / "panel")
     outcome_panel(tmp_path / "panel", "NQ")  # to switch products while a card is pending
     charts = PanelCharts(tmp_path / "panel")
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
     api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     port = _free_port()
@@ -202,8 +202,8 @@ def test_study_traces_on_panel_in_the_browser(tmp_path, monkeypatch):
     v_id = Path(v_kept["folder"]).name
 
     charts = PanelCharts(panels_root)
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
-    monkeypatch.setattr(bar_cli, "studies_dir", lambda: studies_root)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "studies_dir", lambda: studies_root)
     api = ThreadingHTTPServer(("127.0.0.1", 0), bar_cli.BarHandler)
     threading.Thread(target=api.serve_forever, daemon=True).start()
     port = _free_port()

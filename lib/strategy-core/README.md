@@ -8,4 +8,4 @@ Pure Python calculation and state for one-second decisions. The runner handles f
 
 To add an input, declare its unit, normalization, missing-data behavior and readiness in `second_features.py`. Keep raw prices for source and execution logic. Update the [written inventory](../../docs/project/inventory.md) in the same change.
 
-The [earlier stage graph and MBP-1 engine](../../docs/project/engine.md) remain historical references.
+The [earlier stage graph and MBP-1 engine](../../docs/project/archive/engine.md) remain historical references.

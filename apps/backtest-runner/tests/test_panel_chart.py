@@ -5,7 +5,7 @@ import os
 
 import numpy as np
 import pytest
-from backtest_runner import bar_cli, inventory, panel_chart, studies
+from backtest_runner import api_server, bar_cli, inventory, panel_chart, studies
 from backtest_runner import panel as research
 from backtest_runner.panel_chart import PanelCharts
 from strategy_core.market import SECOND
@@ -359,7 +359,7 @@ def test_a_window_names_the_panel_revision_it_was_read_from(tmp_path):
 
 def test_the_panel_route_reads_names_and_ranges(tmp_path, monkeypatch):
     fake_panel(tmp_path)
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: PanelCharts(tmp_path))
+    monkeypatch.setattr(api_server, "panel_charts", lambda: PanelCharts(tmp_path))
     assert list(bar_cli.panel_route("catalog", {})) == ["NQ"]
     params = dict(product=["NQ"], start=[str(OPEN)], end=[str(OPEN + 600)], step=["300"])
     found = bar_cli.panel_route("window", params | dict(columns=["mom_5,rsi_15"], labels=[""]))
@@ -490,7 +490,7 @@ def test_pivots_are_served_as_known_at_the_range_end_and_counted_beyond_a_limit(
         charts.pivots("NQ", OPEN, OPEN + 7200, 15, 100)
     with pytest.raises(ValueError, match="at least one pivot"):
         charts.pivots("NQ", OPEN, OPEN + 7200, 60, 0)
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
     params = dict(product=["NQ"], start=[str(OPEN)], end=[str(OPEN + 7200)], frame=["60"])
     assert bar_cli.panel_route("pivots", params)["count"] == 2
     # A panel built before pivots existed offers none.

@@ -12,7 +12,11 @@ import {
 import { api } from "@/api";
 import { ChartInputs } from "@/seconds/ChartInputs";
 import { ChartLayout } from "@/ChartLayout";
-import { CasebookDrawer, SnapshotDrawer } from "@/seconds/AiTools";
+import {
+  CasebookDrawer,
+  SnapshotDrawer,
+  type CopyCoordinator,
+} from "@/seconds/AiTools";
 import { timeFormatter } from "@/signals/format";
 import {
   buildInspectQuery,
@@ -231,6 +235,7 @@ function content(
           t: segments[0][0],
           color: "#ffbd65",
           label: before && after ? `Roll ${before} → ${after}` : undefined,
+          priority: 3,
         },
       ];
     },
@@ -241,6 +246,7 @@ function content(
       color: "#89b7e866",
       dash: [3, 3],
       label: name,
+      priority: 1,
     });
   }
   for (const ann of annotations) {
@@ -254,6 +260,7 @@ function content(
             : "#a1c7ffcc",
       dash: [2, 2],
       label: `#${ann.tag}`,
+      priority: 2,
     });
   }
   if (pinned !== null) {
@@ -261,8 +268,15 @@ function content(
       t: pinned,
       color: "#a3dcca",
       label: "Pinned",
+      priority: 4,
     });
   }
+  vlines.sort(
+    (a, b) =>
+      a.t - b.t ||
+      (b.priority ?? 0) - (a.priority ?? 0) ||
+      (a.label ?? "").localeCompare(b.label ?? ""),
+  );
 
   return {
     snap,
@@ -299,7 +313,10 @@ export function Explorer({
   onReloadAnnotations,
   onAnnotationWrite,
   getPendingSaveId,
+  markPendingSaveUnresolved,
   clearPendingSaveId,
+  clearPendingSaveById,
+  restorePendingSaves,
 }: {
   timeline: Timeline;
   product: string;
@@ -318,7 +335,14 @@ export function Explorer({
   onReloadAnnotations: () => void;
   onAnnotationWrite: <T>(fn: () => Promise<T>) => Promise<T>;
   getPendingSaveId: (draftKey: string) => string;
-  clearPendingSaveId: (draftKey: string) => void;
+  markPendingSaveUnresolved: (draftKey: string) => void;
+  clearPendingSaveId: (draftKey: string, force?: boolean) => void;
+  clearPendingSaveById: (
+    annotationId: string,
+  ) => [string, { id: string; unresolved: boolean }][];
+  restorePendingSaves: (
+    entries: [string, { id: string; unresolved: boolean }][],
+  ) => void;
 }) {
   const chart = useRef<TimeChartHandle>(null);
   const sessions = timeline.sessions;
@@ -365,20 +389,63 @@ export function Explorer({
   const copyAbortRef = useRef<AbortController | null>(null);
 
   function cancelStep() {
+    const hadPending = stepAbortRef.current !== null;
     stepSeqRef.current += 1;
     stepAbortRef.current?.abort();
     stepAbortRef.current = null;
+    if (hadPending) setFlash("");
   }
 
   function cancelCopy() {
+    const hadPending = copyAbortRef.current !== null;
     copySeqRef.current += 1;
     copyAbortRef.current?.abort();
     copyAbortRef.current = null;
+    if (hadPending) setFlash("");
   }
+
+  const copyCoordinator = useMemo<CopyCoordinator>(
+    () => ({
+      begin() {
+        copySeqRef.current += 1;
+        copyAbortRef.current?.abort();
+        const controller = new AbortController();
+        copyAbortRef.current = controller;
+        const seq = copySeqRef.current;
+        setFlash("");
+        return {
+          seq,
+          controller,
+          isCurrent: () =>
+            seq === copySeqRef.current && !controller.signal.aborted,
+        };
+      },
+      claim() {
+        copySeqRef.current += 1;
+        copyAbortRef.current?.abort();
+        copyAbortRef.current = null;
+        setFlash("");
+        return copySeqRef.current;
+      },
+      cancel() {
+        cancelCopy();
+      },
+      isCurrent(seq: number) {
+        return seq === copySeqRef.current;
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     cancelStep();
+    setFlash("");
   }, [where, product]);
+
+  useEffect(() => {
+    cancelCopy();
+    setFlash("");
+  }, [product]);
 
   useEffect(() => {
     return () => {
@@ -486,6 +553,7 @@ export function Explorer({
       if (e.key === "Escape") {
         cancelStep();
         cancelCopy();
+        setFlash("");
         setPinned(null);
         setDrawer(null);
       }
@@ -549,6 +617,7 @@ export function Explorer({
 
   function move(day: string) {
     cancelStep();
+    setFlash("");
     const session = sessions.find((s) => s.day === day);
     if (session) chart.current?.setView(sessionOpenView(axis, session), true);
   }
@@ -606,10 +675,7 @@ export function Explorer({
   }
 
   async function quickCopyForAi() {
-    cancelCopy();
-    const seq = copySeqRef.current;
-    const controller = new AbortController();
-    copyAbortRef.current = controller;
+    const handle = copyCoordinator.begin();
     setFlash("Building snapshot…");
     try {
       const q = buildInspectQuery({
@@ -624,21 +690,25 @@ export function Explorer({
         pins: timeline.pins,
       });
       const data = await api<InspectResponse>("seconds/inspect?" + q, {
-        signal: controller.signal,
+        signal: handle.controller.signal,
       });
-      if (seq !== copySeqRef.current || controller.signal.aborted) return;
+      if (!handle.isCurrent()) return;
       try {
         await navigator.clipboard.writeText(data.markdown);
-        if (seq !== copySeqRef.current || controller.signal.aborted) return;
+        if (!handle.isCurrent()) return;
         setFlash("Copied AI snapshot!");
       } catch {
-        if (seq !== copySeqRef.current || controller.signal.aborted) return;
+        if (!handle.isCurrent()) return;
         setDrawer({ kind: "snapshot", initial: data });
         setFlash("Opened snapshot drawer to copy.");
       }
     } catch (err) {
-      if (controller.signal.aborted || seq !== copySeqRef.current) return;
+      if (!handle.isCurrent()) return;
       setFlash(String(err));
+    } finally {
+      if (copyAbortRef.current === handle.controller) {
+        copyAbortRef.current = null;
+      }
     }
   }
 
@@ -704,6 +774,7 @@ export function Explorer({
               className="readout-chip"
               onClick={() => {
                 cancelStep();
+                setFlash("");
                 setPinned(null);
               }}
             >
@@ -834,7 +905,13 @@ export function Explorer({
           </label>
           <label>
             Candles{" "}
-            <select value={candle} onChange={(e) => setCandle(e.target.value)}>
+            <select
+              value={candle}
+              onChange={(e) => {
+                setFlash("");
+                setCandle(e.target.value);
+              }}
+            >
               <option value="display">Display OHLC</option>
               <option value="1m">Rolling 1m @ 1s</option>
               <option value="1h">Rolling 1h @ 1s</option>
@@ -844,7 +921,10 @@ export function Explorer({
             Display{" "}
             <select
               value={manual}
-              onChange={(e) => setManual(Number(e.target.value))}
+              onChange={(e) => {
+                setFlash("");
+                setManual(Number(e.target.value));
+              }}
             >
               <option value={0}>Auto · {step}s</option>
               {levels.map((l) => (
@@ -995,6 +1075,7 @@ export function Explorer({
           where={where}
           pins={timeline.pins}
           initialSnapshot={drawer.initial}
+          copyCoordinator={copyCoordinator}
           onClose={() => {
             cancelCopy();
             setDrawer(null);
@@ -1023,11 +1104,16 @@ export function Explorer({
           onReloadAnnotations={onReloadAnnotations}
           onAnnotationWrite={onAnnotationWrite}
           getPendingSaveId={getPendingSaveId}
+          markPendingSaveUnresolved={markPendingSaveUnresolved}
           clearPendingSaveId={clearPendingSaveId}
+          clearPendingSaveById={clearPendingSaveById}
+          restorePendingSaves={restorePendingSaves}
+          copyCoordinator={copyCoordinator}
           onJump={jumpToAnnotation}
           onApplyWhere={(cond) => {
             cancelStep();
             cancelCopy();
+            setFlash("");
             setWhereDraft(cond);
             setWhere(cond);
             setFindNonce((n) => n + 1);
@@ -1040,16 +1126,30 @@ export function Explorer({
           }}
         />
       )}
-      <div className="plot">
+      <div
+        className="plot"
+        onPointerDownCapture={(e) => {
+          if (e.shiftKey && e.button === 0) {
+            cancelStep();
+            setFlash("");
+          }
+        }}
+      >
         <TimeChart
           ref={chart}
           axis={axis}
           content={model}
           minSpan={10}
           formatTime={format}
-          onNavigate={cancelStep}
+          onNavigate={() => {
+            cancelStep();
+            setFlash("");
+          }}
           onView={(v, settled) => {
-            if (!settled) cancelStep();
+            if (!settled) {
+              cancelStep();
+              setFlash("");
+            }
             if (settled) setView(v);
           }}
           onCursor={(c) => setCursor(c?.index ?? null)}
@@ -1058,6 +1158,7 @@ export function Explorer({
             const clicked = lookup[c.index];
             if (!clicked) return;
             cancelStep();
+            setFlash("");
             const ts = clicked.b.t[clicked.i];
             setPinned((prev) => (prev === ts ? null : ts));
           }}

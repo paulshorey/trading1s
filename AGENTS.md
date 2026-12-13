@@ -32,7 +32,7 @@ Follow the [evaluation rules](docs/project/roadmap.md#how-results-are-judged) an
 
 Keep calculations in Python in lib/strategy-core, file access and CLI/API in apps/backtest-runner, presentation in apps/research-web and reusable charts in lib/research-charts. Use @/ for same-app frontend imports and relative imports inside libraries. Database changes use new numbered files in lib/db-research/migrations. Target trading1s through TRADING1S_DATABASE_URL. Ask before destructive database operations. Keep credentials, raw data, generated sets and model artifacts out of git.
 
-Preserve separate current breach and persistent invalidation features. Use the [archived structure guide](docs/project/structure-training.md) to reproduce its SQL benchmark.
+Preserve separate current breach and persistent invalidation features. Use the [archived structure guide](docs/project/archive/structure-training.md) to reproduce its SQL benchmark.
 
 ## Workspace
 
