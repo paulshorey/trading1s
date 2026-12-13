@@ -249,16 +249,19 @@ export class TimeChartEngine {
     let span = Math.max(least, Math.min(rawSpan, total * 1.2));
     if (!Number.isFinite(span)) span = total;
     const slack = span * 0.5;
-    const desiredU0 =
-      preserveRight && Number.isFinite(rawSpan) && rawSpan < span
-        ? view.u1 - span
-        : view.u0;
     const minRight = Math.min(1, total);
+    const targetRight = preserveRight ? Math.max(minRight, view.u1) : view.u1;
+    const desiredU0 =
+      preserveRight &&
+      Number.isFinite(rawSpan) &&
+      (rawSpan < span || view.u1 < minRight)
+        ? targetRight - span
+        : view.u0;
     const existingLeft =
       this.drag?.kind === "pan" ? this.drag.view.u0 : this.view.u0;
     let minU0 = preserveRight ? -slack : Math.min(-slack, existingLeft);
-    if (preserveRight && view.u1 >= minRight && view.u1 < slack) {
-      minU0 = Math.min(minU0, view.u1 - span);
+    if (preserveRight && targetRight < slack) {
+      minU0 = Math.min(minU0, targetRight - span);
     }
     const u0 = Math.max(minU0, Math.min(desiredU0, total + slack - span));
     return { u0, u1: u0 + span };
@@ -1127,12 +1130,7 @@ export class TimeChartEngine {
       Math.abs(next.u1 - this.view.u1) < 1e-9
     )
       return;
-    this.userView(
-      next,
-      factor <= 1 &&
-        next.u1 <= from.u1 + 1e-9 &&
-        next.u1 <= this.view.u1 + 1e-9,
-    );
+    this.userView(next, factor <= 1 && next.u1 <= from.u1 + 1e-9);
   }
 
   private onDown = (event: PointerEvent) => {

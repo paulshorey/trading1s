@@ -924,6 +924,179 @@ try {
           );
         }
 
+        // Inward zoom from a wider left-padded view crossing below the first completed second
+        // (T+1): start from [T, T+60], pan against left slack ([-30, 30]), then pinch inward
+        // centered at 30% of plot width (u=-12) through factor 0.35 (u1=2.7) -> 0.30 (u1=0.6)
+        // -> 0.20 (u1=-3.6). Continuing inward must clamp at T+1 and NEVER snap forward to T+9
+        // and reveal T+4 LL or T+8 HH; settled hash, Snapshot, and Tag must all stay at T+1;
+        // reversing the pinch back to factor 1.0 must expand again and reveal LL & HH.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 60),
+            c: "rsi_15",
+            pv: "1",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HH"),
+        );
+        // Drag right by >55% of plot width to reach left slack [-30, 30].
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.2, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.85, fMidY, {
+          steps: 4,
+        });
+        await fracPage.mouse.up();
+        await fracPage.waitForTimeout(260);
+        // Pinch inward centered at 30% width through factor 0.35 -> 0.30 -> 0.20, keeping
+        // the pinch open long enough to inspect intermediate frames, then settle at T+1.
+        await fracPage.evaluate(() => {
+          const canvases = document.querySelectorAll(".plot canvas");
+          const top = canvases[canvases.length - 1];
+          const rect = top.getBoundingClientRect();
+          const y = rect.top + rect.height * 0.3;
+          const cx = rect.left + (rect.width - 64) * 0.3;
+          const fire = (type, id, x) =>
+            top.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                pointerId: id,
+                pointerType: "touch",
+                clientX: x,
+                clientY: y,
+                button: 0,
+              }),
+            );
+          // Start distance = 120px.
+          fire("pointerdown", 201, cx - 60);
+          fire("pointerdown", 202, cx + 60);
+          // Expand fingers to 343px -> factor 120/343 ≈ 0.35 (u1 ≈ 2.7, hides LL at +4 & HH at +8).
+          fire("pointermove", 201, cx - 171.5);
+          fire("pointermove", 202, cx + 171.5);
+          window.__pivotTexts = [];
+          // Continue inward to 400px -> factor 0.30 (u1_raw = 0.6 < 1 -> must clamp to T+1, NOT +9!).
+          fire("pointermove", 201, cx - 200);
+          fire("pointermove", 202, cx + 200);
+          // Continue further to 600px -> factor 0.20 (u1_raw = -3.6 < 1 -> must stay at T+1!).
+          fire("pointermove", 201, cx - 300);
+          fire("pointermove", 202, cx + 300);
+          fire("pointerup", 201, cx - 300);
+          fire("pointerup", 202, cx + 300);
+        });
+        await fracPage.waitForTimeout(260);
+        const inwardPinchB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const inwardPinchTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (
+          inwardPinchB !== day1Start + 1 ||
+          inwardPinchTexts.includes("LL") ||
+          inwardPinchTexts.includes("HH")
+        ) {
+          failures.push(
+            `inward left-padded pinch crossing T+1 jumped forward or leaked LL/HH (b=${inwardPinchB}, texts=${JSON.stringify(inwardPinchTexts)})`,
+          );
+        }
+        // Snapshot & Tag at clamped T+1 must both keep end === T+1.
+        await fracPage
+          .getByRole("button", { name: "Snapshot", exact: true })
+          .click();
+        await fracPage
+          .getByRole("button", { name: "Build & Copy Markdown" })
+          .click();
+        const t1SnapMd = await fracPage
+          .getByLabel("Snapshot Markdown preview")
+          .inputValue();
+        const t1SnapMatch = t1SnapMd.match(/\*\*Explorer URL:\*\*\s*(\S+)/);
+        const t1SnapB = t1SnapMatch
+          ? Number(
+              new URLSearchParams(t1SnapMatch[1].split("#")[1] || "").get("b"),
+            )
+          : NaN;
+        if (t1SnapB !== day1Start + 1) {
+          failures.push(
+            `inward-pinched T+1 Snapshot leaked b=${t1SnapB} instead of ${day1Start + 1}`,
+          );
+        }
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("inward_t1");
+        await fracPage.getByLabel("Pattern note").fill("Inward pinch T+1");
+        const saveT1Ann = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const t1Ann = await saveT1Ann.then((r) => r.json());
+        if (t1Ann.end !== day1Start + 1 || t1Ann.at !== day1Start + 1) {
+          failures.push(
+            `inward-pinched T+1 Tag leaked cutoff (${JSON.stringify(t1Ann)})`,
+          );
+        }
+        const delT1Resp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Inward pinch T+1" })
+          .locator(".ai-ann-del")
+          .click();
+        await delT1Resp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+        // Now reverse with a pinch-out (fingers moving closer together => factor 2.5) ->
+        // intentionally expands range and reveals T+4 LL & T+8 HH again!
+        await fracPage.evaluate(() => {
+          const canvases = document.querySelectorAll(".plot canvas");
+          const top = canvases[canvases.length - 1];
+          const rect = top.getBoundingClientRect();
+          const y = rect.top + rect.height * 0.3;
+          const cx = rect.left + (rect.width - 64) * 0.3;
+          const fire = (type, id, x) =>
+            top.dispatchEvent(
+              new PointerEvent(type, {
+                bubbles: true,
+                pointerId: id,
+                pointerType: "touch",
+                clientX: x,
+                clientY: y,
+                button: 0,
+              }),
+            );
+          window.__pivotTexts = [];
+          fire("pointerdown", 211, cx - 150);
+          fire("pointerdown", 212, cx + 150);
+          fire("pointermove", 211, cx - 50);
+          fire("pointermove", 212, cx + 50);
+          fire("pointerup", 211, cx - 50);
+          fire("pointerup", 212, cx + 50);
+        });
+        await fracPage.waitForFunction(() => {
+          const ts = window.__pivotTexts || [];
+          return ts.includes("LL") && ts.includes("HH");
+        });
+
+        // Return to [T, T+3] for the remaining Snapshot & Tag round-trip checks.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(veryShortUrl, { waitUntil: "domcontentloaded" });
+        await fracPage.waitForTimeout(250);
+
         // Snapshot at [T, T+3] -> reopen -> stays at T+3 and hides LL.
         await fracPage
           .getByRole("button", { name: "Snapshot", exact: true })
