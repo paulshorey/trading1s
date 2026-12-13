@@ -131,6 +131,10 @@ def outcomes(
     if not products:
         raise ValueError("Choose at least one product")
     clauses = conditions.parse(where)
+    if not conditions.is_numeric_only(clauses):
+        raise ValueError(
+            "Feature-to-feature and temporal condition operators require one-second decision data"
+        )
     text = conditions.text(clauses)
     parts, skipped, panels = {}, {}, {}
     # Each product is loaded once, so the revision checked is the one the card reads.

@@ -51,6 +51,21 @@ def columns(root, product, meta, names):
         return {k: saved[k] for k in names}
 
 
+def pivot_records(root, product, meta, names):
+    path = root / product / meta["id"] / "pivots.npz"
+    if not path.is_file():
+        raise ValueError("Missing decision pivots")
+    stat = path.stat()
+    _verified(
+        path, (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size), meta["pivots_sha"]
+    )
+    with np.load(path, allow_pickle=False) as saved:
+        missing = [k for k in names if k not in saved]
+        if missing:
+            raise ValueError(f"Missing pivot records: {sorted(missing)}")
+        return {k: saved[k] for k in names}
+
+
 # The volatility denominator used by daily price features needs two completed closes.
 SESSION_HISTORY = {
     "volume_prior_20": ("volumes", 20),
@@ -287,6 +302,97 @@ class Dataset:
             out["condition"] = conditions.text(clauses)
         return out
 
+    def pivots(self, start, end, frame, series="price", limit=600):
+        if end <= start:
+            raise ValueError("Invalid pivot range")
+        if frame not in (1, 15, 60):
+            raise ValueError("Choose frame 1, 15, or 60")
+        if series not in ("price", "rsi"):
+            raise ValueError("Choose price or rsi series")
+        if limit < 1:
+            raise ValueError("Invalid pivot limit")
+        start_ns = int(start) * SECOND
+        end_ns = int(end) * SECOND
+        keys = (f"{series}_high_{frame}", f"{series}_low_{frame}")
+        items = []
+        total = 0
+        overlapping = 0
+        available_days = 0
+
+        def _pivot_key(pivot):
+            return (pivot["confirmed_t"], pivot["extreme_t"], pivot["side"])
+
+        for day, meta in sorted(self.spec["days"].items()):
+            if meta["segments"][0][0] >= end_ns or meta["segments"][-1][1] <= start_ns:
+                continue
+            overlapping += 1
+            if "pivots_sha" not in meta:
+                continue
+            loaded = pivot_records(self.root, self.product, meta, keys)
+            available_days += 1
+            if not meta.get("symbol"):
+                continue
+            cutoff_t = items[-1]["confirmed_t"] if len(items) >= limit else None
+            added = False
+            for side, key in (("high", keys[0]), ("low", keys[1])):
+                recs = loaded.get(key)
+                if recs is None or len(recs) == 0:
+                    continue
+                mask = (
+                    (recs["asof_ns"] >= 0)
+                    & (recs["confirmed_ns"] > start_ns)
+                    & (recs["confirmed_ns"] <= end_ns)
+                )
+                matched = recs[mask]
+                if len(matched) == 0:
+                    continue
+                total += len(matched)
+                if cutoff_t is not None:
+                    matched = matched[(matched["confirmed_ns"] // SECOND) <= cutoff_t]
+                    if len(matched) == 0:
+                        continue
+                if len(matched) > limit:
+                    order = np.lexsort((matched["extreme_ns"], matched["confirmed_ns"]))[:limit]
+                    matched = matched[order]
+                for rec in matched:
+                    cls_val = int(rec["classification"])
+                    level = float(rec["level"])
+                    threshold = float(rec["threshold"])
+                    items.append(
+                        dict(
+                            side=side,
+                            day=day,
+                            symbol=meta["symbol"],
+                            extreme_t=int(rec["extreme_ns"] // SECOND),
+                            confirmed_t=int(rec["confirmed_ns"] // SECOND),
+                            level=level if np.isfinite(level) else None,
+                            threshold=threshold if np.isfinite(threshold) else None,
+                            classification=None if cls_val == 2 else cls_val,
+                        )
+                    )
+                    added = True
+            if added:
+                items.sort(key=_pivot_key)
+                if len(items) > limit:
+                    del items[limit:]
+        available = (
+            available_days > 0
+            if overlapping > 0
+            else any("pivots_sha" in m for m in self.spec["days"].values())
+        )
+        return dict(
+            product=self.product,
+            frame=int(frame),
+            series=series,
+            start=int(start),
+            end=int(end),
+            available=available,
+            total=total,
+            truncated=total > limit,
+            pivots=items,
+            pins=self.pins,
+        )
+
 
 @lru_cache(maxsize=1)
 def calendar_edition():
@@ -360,6 +466,14 @@ def route(action, query, root=None, *, method="GET", body=None, annotations_path
         start, end = int(query["start"][0]), int(query["end"][0])
         limit = min(chart_overlays.EVENT_LIMIT, int(query.get("limit", ["200"])[0]))
         return chart_overlays.events(product, start, end, limit)
+    if action == "pivots":
+        return dataset.pivots(
+            int(query["start"][0]),
+            int(query["end"][0]),
+            int(query.get("frame", ["15"])[0]),
+            series=query.get("series", ["price"])[0],
+            limit=min(5000, max(1, int(query.get("limit", ["600"])[0]))),
+        )
     if action == "point":
         cols = list(dict.fromkeys(filter(None, query.get("columns", [""])[0].split(","))))
         return dict(

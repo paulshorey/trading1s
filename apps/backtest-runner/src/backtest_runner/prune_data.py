@@ -482,7 +482,8 @@ def _seconds_product_verified_in_active(
             part_id = meta.get("id")
             needs_rows = bool(meta.get("rows_sha")) or bool(meta.get("symbol"))
             needs_state = bool(meta.get("state_sha"))
-            if needs_rows or needs_state:
+            needs_pivots = "pivots_sha" in meta
+            if needs_rows or needs_state or needs_pivots:
                 if not isinstance(part_id, str) or not part_id:
                     return False
                 active_part = active_prod / part_id
@@ -518,6 +519,20 @@ def _seconds_product_verified_in_active(
                 ):
                     return False
                 verified_part_files[part_id].add("state.npz")
+            if needs_pivots:
+                pivots_sha = meta.get("pivots_sha")
+                if not isinstance(pivots_sha, str) or not pivots_sha:
+                    return False
+                if (
+                    _safe_digest(
+                        active_prod / part_id / "pivots.npz",
+                        active_prod_resolved,
+                        dup_root_resolved,
+                    )
+                    != pivots_sha
+                ):
+                    return False
+                verified_part_files[part_id].add("pivots.npz")
 
     # Confirm no unreferenced partition directory, hidden file, or extra file exists inside
     # dup_prod, and verify every partition file (including day.json) matches active_prod.

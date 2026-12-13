@@ -14,7 +14,7 @@
     "build": "turbo run build",
     "test": "TRADING1S_REQUIRE_DB=1 uv run --no-sync pytest -q -n 6",
     "test:fast": "TRADING1S_REQUIRE_DB=1 uv run --no-sync pytest -q -n 4 -m 'not slow'",
-    "test:seconds": "uv run --no-sync pytest -q -n 4 -m 'not slow' lib/strategy-core/tests/test_second_summary.py lib/strategy-core/tests/test_conditions.py lib/strategy-core/tests/test_native_pivots.py lib/strategy-core/tests/test_native_indicators.py lib/strategy-core/tests/test_native_windows.py lib/strategy-core/tests/test_decision_structure.py apps/backtest-runner/tests/test_second_decisions.py apps/backtest-runner/tests/test_second_fit.py apps/backtest-runner/tests/test_second_inspect.py apps/backtest-runner/tests/test_periods.py apps/backtest-runner/tests/test_prune_data.py",
+    "test:seconds": "uv run --no-sync pytest -q -n 4 -m 'not slow' lib/strategy-core/tests/test_second_summary.py lib/strategy-core/tests/test_conditions.py lib/strategy-core/tests/test_second_features_pivots.py lib/strategy-core/tests/test_native_pivots.py lib/strategy-core/tests/test_native_indicators.py lib/strategy-core/tests/test_native_windows.py lib/strategy-core/tests/test_decision_structure.py apps/backtest-runner/tests/test_second_decisions.py apps/backtest-runner/tests/test_second_fit.py apps/backtest-runner/tests/test_second_inspect.py apps/backtest-runner/tests/test_periods.py apps/backtest-runner/tests/test_prune_data.py",
     "lint": "uv run --no-sync ruff check . && uv run --no-sync ruff format --check .",
     "deps:install": "pnpm install --frozen-lockfile && uv sync --frozen",
     "catalog": "uv run --no-sync research catalog",
