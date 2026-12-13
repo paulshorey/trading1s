@@ -1510,6 +1510,85 @@ try {
             expectedAt,
           day2Start + 1,
         );
+
+        // Pre-settlement actions: start at [day1Start, day1Start+50] with +45 pinned and
+        // `rsi_low_class_15 = 1; rsi_15 < 45` (starts at +45), drag right to shift the live
+        // right edge before +45 (~+42) WITHOUT waiting for the 140ms debounce, and immediately
+        // invoke Copy for AI and Find Next. Both must use the live cutoff (<= +44, dropping
+        // the now-future +45 pin) rather than stale settled state (+50 / +45).
+        const preSettleUrl = `${base}/signals/#${new URLSearchParams({
+          p: "GC",
+          a: String(day1Start),
+          b: String(day1Start + 50),
+          at: String(day1Start + 45),
+          c: "rsi_15",
+          pv: "15",
+          w: "rsi_low_class_15 = 1; rsi_15 < 45",
+          pins: JSON.stringify({ GC: revB }),
+        })}`;
+        await fracPage.goto("about:blank");
+        await fracPage.goto(preSettleUrl, { waitUntil: "domcontentloaded" });
+        await fracPage
+          .locator(".decision-readout")
+          .getByRole("button", { name: /Pinned/ })
+          .waitFor();
+        // Drag right by ~16% of plot width (~8s backward -> right edge ~+42), then click
+        // Copy for AI immediately (before the 140ms settle timer fires).
+        const preInspectReq = fracPage.waitForRequest((req) =>
+          req.url().includes("/api/seconds/inspect"),
+        );
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.3, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.46, fMidY, {
+          steps: 2,
+        });
+        await fracPage.mouse.up();
+        await fracPage
+          .getByRole("button", { name: "Copy for AI", exact: true })
+          .click();
+        const inspectUrl = new URL((await preInspectReq).url());
+        const preInspectEnd = Number(inspectUrl.searchParams.get("end"));
+        const preInspectAt = inspectUrl.searchParams.get("at");
+        if (preInspectEnd >= day1Start + 45 || preInspectAt !== null) {
+          failures.push(
+            `pre-settlement Copy for AI used stale cutoff or future pin (end=${preInspectEnd}, at=${preInspectAt})`,
+          );
+        }
+        await fracPage.keyboard.press("Escape");
+
+        // Repeat with Find Next immediately after backward pan (before 140ms settle): must
+        // send `after <= +44` (not stale +45 or +50) and pin +45, matching settled Find Next.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(preSettleUrl, { waitUntil: "domcontentloaded" });
+        await fracPage
+          .locator(".decision-readout")
+          .getByRole("button", { name: /Pinned/ })
+          .waitFor();
+        const preFindReq = fracPage.waitForRequest(
+          (req) =>
+            req.url().includes("/api/seconds/find") &&
+            req.url().includes("step_only=1"),
+        );
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.3, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.46, fMidY, {
+          steps: 2,
+        });
+        await fracPage.mouse.up();
+        await fracPage.getByRole("button", { name: /Next ▶/ }).click();
+        const findUrl = new URL((await preFindReq).url());
+        const preFindAfter = Number(findUrl.searchParams.get("after"));
+        if (preFindAfter >= day1Start + 45) {
+          failures.push(
+            `pre-settlement Find Next sent stale after=${preFindAfter} (>= ${day1Start + 45})`,
+          );
+        }
+        await fracPage.waitForFunction(
+          (expectedAt) =>
+            Number(new URLSearchParams(location.hash.slice(1)).get("at")) ===
+            expectedAt,
+          day1Start + 45,
+        );
       }
     } finally {
       await fracPage.close();

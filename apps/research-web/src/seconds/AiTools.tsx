@@ -41,6 +41,13 @@ async function copyText(text: string): Promise<boolean> {
   }
 }
 
+export type LiveBounds = {
+  start: number;
+  end: number;
+  pinned: number | null;
+  lastVisibleT: number | null;
+};
+
 export function SnapshotDrawer({
   product,
   start,
@@ -53,6 +60,7 @@ export function SnapshotDrawer({
   pivots,
   run,
   pins,
+  getLiveBounds,
   initialSnapshot,
   copyCoordinator,
   onClose,
@@ -68,6 +76,7 @@ export function SnapshotDrawer({
   pivots: PivotFrame;
   run: string;
   pins: Pins;
+  getLiveBounds?: () => LiveBounds;
   initialSnapshot?: InspectResponse;
   copyCoordinator: CopyCoordinator;
   onClose: () => void;
@@ -126,14 +135,15 @@ export function SnapshotDrawer({
     setBusy(true);
     setStatus("");
     try {
+      const live = getLiveBounds?.();
       const q = buildInspectQuery({
         product,
-        start,
-        end,
+        start: live ? live.start : start,
+        end: live ? live.end : end,
         step,
         candle,
         selected,
-        pinned,
+        pinned: live ? live.pinned : pinned,
         where,
         pivots,
         run,
@@ -257,6 +267,7 @@ export function CasebookDrawer({
   pivots,
   run,
   pins,
+  getLiveBounds,
   annotations,
   annotationsError,
   annotationsLoading,
@@ -288,6 +299,7 @@ export function CasebookDrawer({
   pivots: PivotFrame;
   run: string;
   pins: Pins;
+  getLiveBounds?: () => LiveBounds;
   annotations: Annotation[];
   annotationsError?: string;
   annotationsLoading: boolean;
@@ -402,7 +414,12 @@ export function CasebookDrawer({
       setStatus("Enter a tag name (e.g. rsi_hl_bull_div).");
       return;
     }
-    const targetAt = pinned ?? lastVisibleT;
+    const live = getLiveBounds?.();
+    const saveStart = live ? live.start : start;
+    const saveEnd = live ? live.end : end;
+    const savePinned = live ? live.pinned : pinned;
+    const saveLastVisibleT = live ? live.lastVisibleT : lastVisibleT;
+    const targetAt = savePinned ?? saveLastVisibleT;
     if (targetAt === null) {
       setStatus("Pin a decision second or zoom to an active session first.");
       return;
@@ -414,8 +431,8 @@ export function CasebookDrawer({
       tag: cleanTag,
       polarity,
       note: cleanNote,
-      start,
-      end,
+      start: saveStart,
+      end: saveEnd,
       at: targetAt,
       candle,
       step,

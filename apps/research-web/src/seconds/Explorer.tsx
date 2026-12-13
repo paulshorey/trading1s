@@ -469,6 +469,7 @@ export function Explorer({
   const stepAbortRef = useRef<AbortController | null>(null);
   const copySeqRef = useRef(0);
   const copyAbortRef = useRef<AbortController | null>(null);
+  const userNavigatingRef = useRef(false);
 
   function cancelStep() {
     const hadPending = stepAbortRef.current !== null;
@@ -897,14 +898,43 @@ export function Explorer({
           : s,
     );
 
+  function liveCutoff() {
+    const liveView =
+      userNavigatingRef.current && chart.current
+        ? chart.current.getView()
+        : view;
+    const liveStart = Math.floor(axis.toT(liveView.u0));
+    const liveEnd = axis.causalEnd(liveView.u1);
+    const livePinned = pinned !== null && pinned <= liveEnd ? pinned : null;
+    let liveLastVisibleT: number | null = null;
+    for (let i = blocks.length - 1; i >= 0; i--) {
+      const ts = blocks[i].t;
+      for (let j = ts.length - 1; j >= 0; j--) {
+        if (ts[j] <= liveEnd) {
+          liveLastVisibleT = ts[j];
+          break;
+        }
+      }
+      if (liveLastVisibleT !== null) break;
+    }
+    return {
+      start: liveStart,
+      end: liveEnd,
+      pinned: livePinned,
+      lastVisibleT: liveLastVisibleT,
+    };
+  }
+
   function move(day: string) {
     cancelStep();
     setFlash("");
+    userNavigatingRef.current = false;
     const session = sessions.find((s) => s.day === day);
     if (session) chart.current?.setView(sessionOpenView(axis, session), true);
   }
 
   function jumpToTimestamp(target: number, halfSpan = 900) {
+    userNavigatingRef.current = false;
     const u = axis.toU(target);
     const nextView = {
       u0: Math.max(0, u - halfSpan),
@@ -958,16 +988,17 @@ export function Explorer({
 
   async function quickCopyForAi() {
     const handle = copyCoordinator.begin();
+    const live = liveCutoff();
     setFlash("Building snapshot…");
     try {
       const q = buildInspectQuery({
         product,
-        start,
-        end: pivotEnd,
+        start: live.start,
+        end: live.end,
         step,
         candle,
         selected,
-        pinned,
+        pinned: live.pinned,
         where,
         pivots: pivotFrame,
         run: replayRun,
@@ -1002,7 +1033,9 @@ export function Explorer({
     const controller = new AbortController();
     stepAbortRef.current = controller;
     const reqId = ++stepSeqRef.current;
-    const anchor = pinned ?? (direction === "next" ? pivotEnd : start);
+    const live = liveCutoff();
+    const anchor =
+      live.pinned ?? (direction === "next" ? live.end : live.start);
     const q = new URLSearchParams({
       product,
       where,
@@ -1049,12 +1082,13 @@ export function Explorer({
       run: replayRun,
     });
     if (sameProduct) {
-      q.set("a", String(start));
-      q.set("b", String(pivotEnd));
+      const live = liveCutoff();
+      q.set("a", String(live.start));
+      q.set("b", String(live.end));
       q.set("c", selected.join(","));
       if (candle) q.set("candle", candle);
       if (manual > 0) q.set("s", String(manual));
-      if (pinned !== null) q.set("at", String(pinned));
+      if (live.pinned !== null) q.set("at", String(live.pinned));
       if (where) q.set("w", where);
       if (pivotFrame) q.set("pv", String(pivotFrame));
     }
@@ -1072,8 +1106,9 @@ export function Explorer({
       return;
     }
     let idx = -1;
+    const live = liveCutoff();
     if (direction === "next") {
-      const anchor = pinned !== null ? pinned : start - 1;
+      const anchor = live.pinned !== null ? live.pinned : live.start - 1;
       for (let i = 0; i < entries.length; i++) {
         if (entries[i] > anchor) {
           idx = i;
@@ -1081,7 +1116,7 @@ export function Explorer({
         }
       }
     } else {
-      const anchor = pinned !== null ? pinned : pivotEnd + 1;
+      const anchor = live.pinned !== null ? live.pinned : live.end + 1;
       for (let i = entries.length - 1; i >= 0; i--) {
         if (entries[i] < anchor) {
           idx = i;
@@ -1095,6 +1130,7 @@ export function Explorer({
       );
       return;
     }
+    userNavigatingRef.current = false;
     const entryT = entries[idx];
     const exitT = exits[idx] ?? entryT;
     const dur = Math.max(60, exitT - entryT);
@@ -1580,6 +1616,7 @@ export function Explorer({
           pivots={pivotFrame}
           run={replayRun}
           pins={timeline.pins}
+          getLiveBounds={liveCutoff}
           initialSnapshot={drawer.initial}
           copyCoordinator={copyCoordinator}
           onClose={() => {
@@ -1602,6 +1639,7 @@ export function Explorer({
           pivots={pivotFrame}
           run={replayRun}
           pins={timeline.pins}
+          getLiveBounds={liveCutoff}
           annotations={annotations}
           annotationsError={annResult?.error}
           annotationsLoading={!annResult}
@@ -1650,15 +1688,20 @@ export function Explorer({
           minSpan={10}
           formatTime={format}
           onNavigate={() => {
+            userNavigatingRef.current = true;
             cancelStep();
             setFlash("");
           }}
           onView={(v, settled) => {
             if (!settled) {
+              userNavigatingRef.current = true;
               cancelStep();
               setFlash("");
             }
-            if (settled) setView(v);
+            if (settled) {
+              userNavigatingRef.current = false;
+              setView(v);
+            }
           }}
           onCursor={(c) => setCursor(c?.index ?? null)}
           onClick={(c) => {
@@ -1666,7 +1709,8 @@ export function Explorer({
             const clicked = lookup[c.index];
             if (!clicked) return;
             const ts = clicked.b.t[clicked.i];
-            if (ts > pivotEnd) return;
+            const liveEnd = liveCutoff().end;
+            if (ts > liveEnd) return;
             cancelStep();
             setFlash("");
             setPinned((prev) => (prev === ts ? null : ts));
