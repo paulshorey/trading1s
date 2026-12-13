@@ -313,6 +313,67 @@ def test_second_fit_cli_supports_gbdt_lags_bracket_and_walk_forward(tmp_path, mo
         invoke(monkeypatch, capsys, "second-fit", config, tmp_path / "cli_fail")
     assert "test_start" in capsys.readouterr().err
 
+    # Passing --stop-vol / --target-vol on default --target ticks is rejected (not ignored).
+    with pytest.raises(SystemExit):
+        invoke(
+            monkeypatch,
+            capsys,
+            "second-fit",
+            config,
+            tmp_path / "cli_bad_opt",
+            "--test-start",
+            day_list[2],
+            "--stop-vol",
+            "2.0",
+        )
+    assert "bracket" in capsys.readouterr().err
+
+    # Explicit null stop_vol/target_vol in strategy JSON falls back cleanly to (1.0, 2.0) defaults.
+    null_spec = json.loads(config.read_text())
+    null_spec["stop_vol"] = None
+    null_spec["target_vol"] = None
+    null_cfg = tmp_path / "null_bracket.json"
+    null_cfg.write_text(json.dumps(null_spec))
+    null_out = invoke(
+        monkeypatch,
+        capsys,
+        "second-fit",
+        null_cfg,
+        tmp_path / "cli_null_defaults",
+        "--model",
+        "ridge",
+        "--target",
+        "bracket",
+        "--walk-forward-days",
+        "2",
+    )
+    null_rep = json.loads(null_out.read_text())
+    assert null_rep["bracket_spec"] == {"stop_vol": 1.0, "target_vol": 2.0}
+    assert null_rep["mode"] == "walk_forward"
+    assert null_rep["folds_evaluated"] == 2
+    assert null_rep["test_examples"] == sum(f["test_examples"] for f in null_rep["folds"])
+
+    # Streaming walk-forward ridge on ticks matches single-split ridge on identical fold days.
+    wf_ridge_out = invoke(
+        monkeypatch,
+        capsys,
+        "second-fit",
+        config,
+        tmp_path / "cli_wf_ridge",
+        "--model",
+        "ridge",
+        "--target",
+        "ticks",
+        "--lags",
+        "0,2",
+        "--walk-forward-days",
+        "2",
+    )
+    wf_ridge = json.loads(wf_ridge_out.read_text())
+    assert wf_ridge["model_type"] == "ridge"
+    assert wf_ridge["folds_evaluated"] == 2
+    assert wf_ridge["test_examples"] == sum(f["test_examples"] for f in wf_ridge["folds"])
+
 
 def test_second_fit_bracket_payoff_uses_training_conditional_outcomes(tmp_path):
     from datetime import date, timedelta

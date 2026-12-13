@@ -1293,6 +1293,51 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_het["insufficient_bootstrap"] is True
     assert row_het["passed"] is False
 
+    # Simpson's-paradox opposite-offset two-date fixture: each clearing date individually has
+    # within-date correlation +1 ([(1,3),(2,4)] vs [(3,1),(4,2)]), yet pooled IC is -0.6.
+    # Even when resamples=2 repeats the same draw composition, per-date moments differ ->
+    # must withhold pass (se is None, insufficient_bootstrap is True).
+    store_simp = tmp_path / "seconds_simpson_zero_se"
+    raw_s1 = np.zeros((4, 6), dtype=np.int64)
+    raw_s1[:, :4] = np.array([1_000, 1_000, 1_003, 1_004])[:, None]
+    raw_s1[:, 4] = 1
+    raw_s2 = np.zeros((4, 6), dtype=np.int64)
+    raw_s2[:, :4] = np.array([1_000, 1_000, 1_001, 1_002])[:, None]
+    raw_s2[:, 4] = 1
+    _make_dataset(
+        store_simp,
+        "GC",
+        [
+            dict(
+                day="2021-10-01",
+                raw=raw_s1,
+                cols=dict(alpha=np.array([1.0, 2.0, 0.0, 0.0]), vol_ticks=np.full(4, 2.0)),
+            ),
+            dict(
+                day="2021-10-04",
+                raw=raw_s2,
+                cols=dict(alpha=np.array([3.0, 4.0, 0.0, 0.0]), vol_ticks=np.full(4, 2.0)),
+            ),
+        ],
+        ("alpha", "vol_ticks"),
+    )
+    rep_simp = second_screen.screen_features(
+        store_simp,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=2,
+        resamples=2,
+        seed=dup_seed,
+        looks=looks_path,
+    )
+    row_simp = rep_simp["rows"][0]
+    assert row_simp["ic"] == pytest.approx(-0.6)
+    assert row_simp["se"] is None
+    assert row_simp["insufficient_bootstrap"] is True
+    assert row_simp["passed"] is False
+
     # what_followed with resamples=1 must NOT report bogus 0.0 SE on multi-date means.
     card_one_draw = second_screen.what_followed(
         store,
@@ -1465,11 +1510,22 @@ def test_screen_catalog_default_handles_all_nan_column_and_joint_uses_common_pro
     )
     assert narrow_rep["empty_joint_intersection"] is False
     assert narrow_rep["rows"][0]["passed"] is True
-    # Both the zero-row attempt and the narrower retry are recorded in looks.jsonl.
+    # Both the zero-row attempt and the narrower retry are recorded in looks.jsonl with
+    # compact per-horizon coverage summaries on the persisted records.
     after_logs = [json.loads(line) for line in looks_path.read_text().splitlines()]
     assert len(after_logs) == looks_before + 2
-    assert after_logs[-2]["features"] == ["feat_b", "globex_halt_until"]
-    assert after_logs[-1]["features"] == ["feat_b"]
+    first_rec, second_rec = after_logs[-2], after_logs[-1]
+    assert first_rec["features"] == ["feat_b", "globex_halt_until"]
+    assert first_rec["empty_joint_intersection"] is True
+    assert first_rec["empty_intersection_features"] == ["globex_halt_until"]
+    assert first_rec["horizon_coverage"]["2"]["target_rows"] > 0
+    assert first_rec["horizon_coverage"]["2"]["joint_rows"] == 0
+    assert first_rec["horizon_coverage"]["2"]["empty_joint_intersection"] is True
+    assert first_rec["horizon_coverage"]["2"]["pooled_products"] == []
+    assert second_rec["features"] == ["feat_b"]
+    assert second_rec["empty_joint_intersection"] is False
+    assert second_rec["horizon_coverage"]["2"]["joint_rows"] > 0
+    assert second_rec["horizon_coverage"]["2"]["pooled_products"] == ["GC", "ES"]
 
     # 3. Five-product joint comparison: feat_a is constant on ES while feat_b varies on all 5.
     # Joint mode must pool BOTH features over the same 4-product set while keeping per-product ICs.

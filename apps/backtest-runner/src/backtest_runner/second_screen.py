@@ -521,9 +521,9 @@ def screen_features(
     # Rank one product at a time and release its sampled arrays immediately to bound peak memory.
     part_by_h_feat = {h: {name: {} for name in feature_names} for h in horizon_list}
     joint_coverage = {str(h): {} for h in horizon_list}
-    total_joint_rows = 0
-    total_target_rows = 0
-    empty_culprits = set()
+    target_rows_by_h = {h: 0 for h in horizon_list}
+    joint_rows_by_h = {h: 0 for h in horizon_list}
+    culprits_by_h = {h: set() for h in horizon_list}
 
     for product in product_list:
         ds = datasets[product]
@@ -571,7 +571,7 @@ def screen_features(
             target_arr = prod_targets[h]
             target_ok = np.isfinite(target_arr)
             target_count = int(target_ok.sum())
-            total_target_rows += target_count
+            target_rows_by_h[h] += target_count
             mask = None
             if use_common_rows:
                 joint_ok = target_ok.copy()
@@ -582,11 +582,11 @@ def screen_features(
                     joint_ok &= f_ok
                 mask = joint_ok
                 kept_count = int(joint_ok.sum())
-                total_joint_rows += kept_count
+                joint_rows_by_h[h] += kept_count
                 zero_feats = [
                     name for name, c in feat_counts.items() if target_count > 0 and c == 0
                 ]
-                empty_culprits.update(zero_feats)
+                culprits_by_h[h].update(zero_feats)
                 joint_coverage[h_key][product] = dict(
                     target_finite_rows=target_count,
                     joint_rows=kept_count,
@@ -604,17 +604,11 @@ def screen_features(
                     x_arr, y_arr, d_arr, min_rows
                 )
 
-    empty_joint_intersection = bool(
-        use_common_rows and total_target_rows > 0 and total_joint_rows == 0
-    )
-    empty_intersection_features = (
-        (sorted(empty_culprits) if empty_culprits else list(feature_names))
-        if empty_joint_intersection
-        else []
-    )
-
     rows_out = []
+    horizon_coverage = {}
+    all_empty_culprits = set()
     for h in horizon_list:
+        h_key = str(h)
         part_by_feat = part_by_h_feat[h]
         joint_pool_products = (
             [
@@ -624,6 +618,28 @@ def screen_features(
             ]
             if use_common_rows
             else None
+        )
+        empty_h = bool(use_common_rows and target_rows_by_h[h] > 0 and joint_rows_by_h[h] == 0)
+        empty_feats_h = (
+            (sorted(culprits_by_h[h]) if culprits_by_h[h] else list(feature_names))
+            if empty_h
+            else []
+        )
+        all_empty_culprits.update(empty_feats_h)
+        horizon_coverage[h_key] = dict(
+            target_rows=target_rows_by_h[h],
+            joint_rows=joint_rows_by_h[h] if use_common_rows else None,
+            empty_joint_intersection=empty_h,
+            empty_intersection_features=empty_feats_h,
+            pooled_products=(
+                joint_pool_products
+                if use_common_rows
+                else [
+                    prod
+                    for prod in product_list
+                    if any(part_by_feat[name][prod] is not None for name in feature_names)
+                ]
+            ),
         )
 
         for name in feature_names:
@@ -681,6 +697,9 @@ def screen_features(
                 )
             )
 
+    empty_joint_intersection = any(v["empty_joint_intersection"] for v in horizon_coverage.values())
+    empty_intersection_features = sorted(all_empty_culprits)
+
     rows_out.sort(
         key=lambda r: (
             r["t_stat"] is None,
@@ -718,6 +737,7 @@ def screen_features(
         seed=seed,
         common_rows=use_common_rows,
         joint_coverage=joint_coverage if use_common_rows else None,
+        horizon_coverage=horizon_coverage,
         empty_joint_intersection=empty_joint_intersection,
         empty_intersection_features=empty_intersection_features,
         request=request,
@@ -755,6 +775,9 @@ def screen_features(
         resamples=resamples,
         seed=seed,
         common_rows=use_common_rows,
+        horizon_coverage=horizon_coverage,
+        empty_joint_intersection=empty_joint_intersection,
+        empty_intersection_features=empty_intersection_features,
         request=request,
         provenance=provenance,
         pairs_tested=len(rows_out),

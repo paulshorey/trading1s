@@ -26,6 +26,43 @@ GBDT_DEFAULTS = dict(
 )
 
 
+def ridge_batch_stats(inputs, target, width):
+    """Compute sufficient statistics `(count, mean, products)` for one daily `(inputs, target)`."""
+    n = len(target)
+    if not n:
+        return 0, np.zeros(width + 1, dtype=np.float64), np.zeros((width + 1, width + 1))
+    batch = np.column_stack((inputs, target)).astype(np.float64, copy=True)
+    center = batch.mean(axis=0)
+    batch -= center
+    return n, center, batch.T @ batch
+
+
+def solve_ridge_stats(stats_list, width):
+    """Merge per-day `(count, mean, products)` summaries and solve standardized ridge."""
+    count = 0
+    mean = np.zeros(width + 1, dtype=np.float64)
+    products = np.zeros((width + 1, width + 1), dtype=np.float64)
+    for n, center, prod in stats_list:
+        if not n:
+            continue
+        delta = center - mean
+        products += prod + np.outer(delta, delta) * (count * n / (count + n))
+        count += n
+        mean += delta * (n / count)
+    if count < 2:
+        raise ValueError("Fitting needs at least two eligible training examples")
+    scale = np.sqrt(products.diagonal()[:-1] / count)
+    scale[scale == 0] = 1
+    design = products[:-1, :-1] / np.outer(scale, scale)
+    weights = np.linalg.solve(design + ALPHA * np.eye(width), products[:-1, -1] / scale)
+    return count, dict(
+        center=mean[:-1].tolist(),
+        scale=scale.tolist(),
+        coefficients=weights.tolist(),
+        intercept_ticks=float(mean[-1]),
+    )
+
+
 def fit(batches, width):
     """Fit standardized inputs from daily (inputs, target) batches.
 

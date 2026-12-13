@@ -269,6 +269,8 @@ def run(
         raise ValueError(f"model_type must be 'ridge' or 'gbdt', got {model_type!r}")
     if target not in ("ticks", "bracket"):
         raise ValueError(f"target must be 'ticks' or 'bracket', got {target!r}")
+    if target == "ticks" and (stop_vol is not None or target_vol is not None):
+        raise ValueError("--stop-vol and --target-vol require --target bracket")
     checked_lags = second_model.validate_lags(lags)
     if walk_forward_days is not None and (
         type(walk_forward_days) is not int or walk_forward_days <= 0
@@ -315,8 +317,18 @@ def run(
     sv = tv = None
     fetch_required = list(strategy.required)
     if target == "bracket":
-        sv = float(stop_vol if stop_vol is not None else strategy.spec.get("stop_vol", 1.0))
-        tv = float(target_vol if target_vol is not None else strategy.spec.get("target_vol", 2.0))
+        sv_raw = (
+            stop_vol
+            if stop_vol is not None
+            else (strategy.stop_vol if strategy.stop_vol is not None else 1.0)
+        )
+        tv_raw = (
+            target_vol
+            if target_vol is not None
+            else (strategy.target_vol if strategy.target_vol is not None else 2.0)
+        )
+        sv = float(sv_raw)
+        tv = float(tv_raw)
         if not math.isfinite(sv) or sv <= 0 or not math.isfinite(tv) or tv <= 0:
             raise ValueError("stop_vol and target_vol must be positive finite numbers")
         if "vol_ticks" not in strategy.data.spec["features"]:
@@ -327,7 +339,6 @@ def run(
     width = len(feature_names)
     is_bracket = target == "bracket"
 
-    # Load each clearing date once so expanding walk-forward folds reuse cached examples.
     # Build one estimator-independent readiness mask from the current condition, current
     # strategy prerequisites (including vol_ticks when the strategy declares brackets),
     # target prerequisites, and declared lagged inputs so study, ridge, and GBDT align.
@@ -338,8 +349,7 @@ def run(
         current_prereqs.update(names)
     current_prereqs = sorted(current_prereqs)
 
-    loaded = {}
-    for day in all_days:
+    def _load_day(day):
         rows = strategy.data.day(day, fetch_required)
         match, defined = rows.evaluate(strategy.clauses)
         base_ready = rows.ready(current_prereqs) & defined
@@ -389,7 +399,144 @@ def run(
             y = y[lag_ok]
             if extra is not None:
                 extra = {k: v[lag_ok] for k, v in extra.items()}
-        loaded[day] = (x, y, extra)
+        return x, y, extra
+
+    def _day_bracket_scalars(y_d, extra_d):
+        if not len(y_d):
+            return (0, 0.0, 0, 0.0, 0.0, 0.0, 0)
+        hit_mask = y_d > 0.5
+        miss_mask = ~hit_mask
+        scale = extra_d["scale"]
+        pnl = extra_d["pnl_ticks"]
+        return (
+            int(hit_mask.sum()),
+            float(np.sum(pnl[hit_mask] / scale[hit_mask])),
+            int(miss_mask.sum()),
+            float(np.sum(pnl[miss_mask] / scale[miss_mask])),
+            float(np.sum(extra_d["target_dist"] / scale)),
+            float(np.sum(extra_d["stop_dist"] / scale)),
+            len(y_d),
+        )
+
+    # Ridge streams one clearing date at a time and caches only compact O(width^2) daily
+    # sufficient statistics so expanding walk-forward keeps bounded memory. GBDT requires
+    # contiguous training arrays and caches daily loaded examples for walk-forward reuse.
+    ridge_stats_cache = {}
+    ridge_bracket_cache = {}
+    loaded = {}
+    if model_type == "gbdt":
+        for day in all_days:
+            loaded[day] = _load_day(day)
+
+    def _ensure_ridge_day_stats(day):
+        if day not in ridge_stats_cache:
+            x_d, y_d, extra_d = _load_day(day)
+            ridge_stats_cache[day] = second_model.ridge_batch_stats(x_d, y_d, width)
+            if is_bracket:
+                ridge_bracket_cache[day] = _day_bracket_scalars(y_d, extra_d)
+
+    def _score_ridge_fold(train_days, test_days):
+        for d in train_days:
+            _ensure_ridge_day_stats(d)
+        train_stats = [ridge_stats_cache[d] for d in train_days]
+        train_count = sum(s[0] for s in train_stats)
+        if train_count < 2:
+            test_count = 0
+            for d in test_days:
+                _ensure_ridge_day_stats(d)
+                test_count += ridge_stats_cache[d][0]
+            return train_count, test_count, None, None, None
+        _, fitted = second_model.solve_ridge_stats(train_stats, width)
+        ys, preds, extras = [], [], []
+        for d in test_days:
+            x_d, y_d, extra_d = _load_day(d)
+            if d not in ridge_stats_cache:
+                ridge_stats_cache[d] = second_model.ridge_batch_stats(x_d, y_d, width)
+                if is_bracket:
+                    ridge_bracket_cache[d] = _day_bracket_scalars(y_d, extra_d)
+            if len(y_d):
+                ys.append(y_d)
+                raw_pred = second_model.predict(fitted, x_d)
+                preds.append(np.clip(raw_pred, 0.0, 1.0) if is_bracket else raw_pred)
+                if is_bracket:
+                    extras.append(extra_d)
+        if not ys:
+            return train_count, 0, None, None, None
+        y_test = np.concatenate(ys)
+        pred = np.concatenate(preds)
+        if not is_bracket:
+            train_mean = float(fitted["intercept_ticks"])
+            metrics = second_model.regression_metrics(y_test, pred, train_mean)
+            scored = dict(
+                model=fitted,
+                pred=pred,
+                baseline_pred=np.full(len(y_test), train_mean, dtype=np.float64),
+                expected_gross=None,
+                test=dict(
+                    mae_ticks=metrics["mae"],
+                    rmse_ticks=metrics["rmse"],
+                    spearman=metrics["spearman"],
+                    r2=metrics["r2"],
+                ),
+                baseline=dict(
+                    description="mean training target",
+                    mae_ticks=metrics["baseline_mae"],
+                    rmse_ticks=metrics["baseline_rmse"],
+                ),
+                bracket=None,
+            )
+            return train_count, len(y_test), scored, y_test, None
+
+        extra_test = {k: np.concatenate([e[k] for e in extras]) for k in _EXTRA_KEYS}
+        hc = sum(ridge_bracket_cache[d][0] for d in train_days)
+        hs = sum(ridge_bracket_cache[d][1] for d in train_days)
+        mc = sum(ridge_bracket_cache[d][2] for d in train_days)
+        ms = sum(ridge_bracket_cache[d][3] for d in train_days)
+        tr = sum(ridge_bracket_cache[d][4] for d in train_days)
+        sr = sum(ridge_bracket_cache[d][5] for d in train_days)
+        tn = sum(ridge_bracket_cache[d][6] for d in train_days)
+        prevalence = float(hc / tn)
+        hit_payoff_per_vol = float(hs / hc) if hc > 0 else float(tr / tn)
+        miss_payoff_per_vol = float(ms / mc) if mc > 0 else float(-sr / tn)
+        cm = second_model.classification_metrics(y_test, pred, prevalence)
+        expected_gross = second_model.bracket_expected_gross(
+            pred, extra_test["scale"], hit_payoff_per_vol, miss_payoff_per_vol
+        )
+        payoff = second_model.bracket_payoff_summary(
+            expected_gross,
+            y_test,
+            extra_test["pnl_ticks"],
+            extra_test["exit_reason"],
+            extra_test["ambiguous"],
+            strategy.cost,
+            hit_payoff_per_vol=hit_payoff_per_vol,
+            miss_payoff_per_vol=miss_payoff_per_vol,
+        )
+        scored = dict(
+            model=dict(**fitted, clipped_probability=True, training_prevalence=prevalence),
+            pred=pred,
+            baseline_pred=np.full(len(y_test), prevalence, dtype=np.float64),
+            expected_gross=expected_gross,
+            test=dict(
+                brier=cm["brier"],
+                log_loss=cm["log_loss"],
+                brier_skill=cm["brier_skill"],
+                log_loss_skill=cm["log_loss_skill"],
+                actual_rate=cm["actual_rate"],
+                mean_predicted=cm["mean_predicted"],
+                calibration_bins=cm["calibration_bins"],
+                expected_net_ticks_mean=payoff["expected_net_ticks_mean"],
+                realized_net_ticks_mean=payoff["realized_net_ticks_mean"],
+            ),
+            baseline=dict(
+                description="training target prevalence",
+                prevalence=cm["prevalence"],
+                brier=cm["baseline_brier"],
+                log_loss=cm["baseline_log_loss"],
+            ),
+            bracket=payoff,
+        )
+        return train_count, len(y_test), scored, y_test, extra_test
 
     identity = dict(
         format="second-fit.v2",
@@ -439,33 +586,43 @@ def run(
     if walk_forward_days is None:
         train_days = [d for d in all_days if d < first_test]
         test_days = [d for d in all_days if d >= first_test]
-        x_train, y_train, extra_train = _concat_days(loaded, train_days, width, is_bracket)
-        x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
-        if len(y_train) < 2:
-            raise ValueError("Fitting needs at least two eligible training examples")
-        if len(y_test) == 0:
-            raise ValueError(
-                "Evaluation needs at least one eligible example on or after test start"
+        if model_type == "ridge":
+            train_count, test_count, scored, _, _ = _score_ridge_fold(train_days, test_days)
+            if train_count < 2:
+                raise ValueError("Fitting needs at least two eligible training examples")
+            if test_count == 0:
+                raise ValueError(
+                    "Evaluation needs at least one eligible example on or after test start"
+                )
+        else:
+            x_train, y_train, extra_train = _concat_days(loaded, train_days, width, is_bracket)
+            x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
+            train_count, test_count = len(y_train), len(y_test)
+            if train_count < 2:
+                raise ValueError("Fitting needs at least two eligible training examples")
+            if test_count == 0:
+                raise ValueError(
+                    "Evaluation needs at least one eligible example on or after test start"
+                )
+            scored = _fit_and_score(
+                model_type,
+                target,
+                x_train,
+                y_train,
+                extra_train,
+                x_test,
+                y_test,
+                extra_test,
+                feature_names,
+                strategy.cost,
+                seed,
             )
-        scored = _fit_and_score(
-            model_type,
-            target,
-            x_train,
-            y_train,
-            extra_train,
-            x_test,
-            y_test,
-            extra_test,
-            feature_names,
-            strategy.cost,
-            seed,
-        )
         identity["fit_through"] = train_days[-1]
         report = dict(
             **identity,
             model=scored["model"],
-            train_examples=len(y_train),
-            test_examples=len(y_test),
+            train_examples=train_count,
+            test_examples=test_count,
             test=scored["test"],
             baseline=scored["baseline"],
         )
@@ -486,41 +643,51 @@ def run(
 
     for fold_idx, test_days in enumerate(chunks):
         train_days = [d for d in all_days if d < test_days[0]]
-        x_train, y_train, extra_train = _concat_days(loaded, train_days, width, is_bracket)
-        x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
-        if len(y_train) < 2 or len(y_test) == 0:
+        if model_type == "ridge":
+            train_count, test_count, scored, y_test, extra_test = _score_ridge_fold(
+                train_days, test_days
+            )
+        else:
+            x_train, y_train, extra_train = _concat_days(loaded, train_days, width, is_bracket)
+            x_test, y_test, extra_test = _concat_days(loaded, test_days, width, is_bracket)
+            train_count, test_count = len(y_train), len(y_test)
+            scored = (
+                _fit_and_score(
+                    model_type,
+                    target,
+                    x_train,
+                    y_train,
+                    extra_train,
+                    x_test,
+                    y_test,
+                    extra_test,
+                    feature_names,
+                    strategy.cost,
+                    seed,
+                )
+                if train_count >= 2 and test_count > 0
+                else None
+            )
+        if scored is None:
             folds.append(
                 dict(
                     fold=fold_idx,
                     fit_through=train_days[-1] if train_days else None,
                     test_start=test_days[0],
                     test_end=test_days[-1],
-                    train_examples=len(y_train),
-                    test_examples=len(y_test),
+                    train_examples=train_count,
+                    test_examples=test_count,
                     skipped=True,
                 )
             )
             continue
-        scored = _fit_and_score(
-            model_type,
-            target,
-            x_train,
-            y_train,
-            extra_train,
-            x_test,
-            y_test,
-            extra_test,
-            feature_names,
-            strategy.cost,
-            seed,
-        )
         fold_entry = dict(
             fold=fold_idx,
             fit_through=train_days[-1],
             test_start=test_days[0],
             test_end=test_days[-1],
-            train_examples=len(y_train),
-            test_examples=len(y_test),
+            train_examples=train_count,
+            test_examples=test_count,
             skipped=False,
             test=scored["test"],
             baseline=scored["baseline"],
@@ -535,7 +702,7 @@ def run(
             oos_extra.append(extra_test)
             oos_expected_gross.append(scored["expected_gross"])
         last_model = scored["model"]
-        last_train_count = len(y_train)
+        last_train_count = train_count
         last_fit_through = train_days[-1]
 
     if not oos_y:

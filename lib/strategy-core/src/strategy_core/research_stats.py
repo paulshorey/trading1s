@@ -217,13 +217,16 @@ def pooled_rank_corr(parts, *, min_rows, resamples=300, seed=2026, keep=None):
     se = _finite_float(np.nanstd(sampled)) if finite_draws >= 2 else None
     insufficient_bootstrap = finite_draws < resamples
     if se is not None and se == 0.0:
-        # Distinguish genuine zero uncertainty (identical correlation on every clearing date)
-        # from a chance zero SE caused by repeated draw compositions on heterogeneous dates.
-        per_date_ic = correlation(total)
-        date_level_constant = bool(
-            np.isfinite(per_date_ic).all() and float(np.std(per_date_ic)) <= 1e-12
-        )
-        if not date_level_constant:
+        # Distinguish genuine zero uncertainty (per-date sufficient statistics invariant under
+        # any date reweighting) from a chance zero SE caused by repeated draw compositions on
+        # heterogeneous or Simpson's-paradox dates.
+        counts = total[0]
+        if (counts > 0.0).all():
+            norm = total[1:] / counts
+            invariant = bool(np.isfinite(norm).all() and float(np.ptp(norm, axis=1).max()) <= 1e-12)
+        else:
+            invariant = False
+        if not invariant:
             se = None
             insufficient_bootstrap = True
     t_stat = _finite_float(ic / se) if ic is not None and se is not None and se > 0.0 else None
