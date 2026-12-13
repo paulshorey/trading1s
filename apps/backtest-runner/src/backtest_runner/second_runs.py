@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -51,6 +52,13 @@ def _optional_finite_float(value, name: str) -> float | None:
     out = float(value)
     if not math.isfinite(out):
         raise ValueError(f"Replay run has invalid {name}")
+    return out
+
+
+def _required_finite_float(value, name: str) -> float:
+    out = _optional_finite_float(value, name)
+    if out is None:
+        raise ValueError(f"Replay run is missing {name}")
     return out
 
 
@@ -128,14 +136,18 @@ def _validate_run_report(run_dir: Path) -> tuple[dict, Path, date, date, dict[st
 
 def _build_summary(run_dir: Path, report: dict, start_d: date, end_d: date, pins: dict[str, str]):
     spec = report["spec"]
-    trades = _strict_int(report.get("trades", 0), "trades", minimum=0)
+    if "trades" not in report:
+        raise ValueError("Replay run is missing trades")
+    trades = _strict_int(report["trades"], "trades", minimum=0)
     total_trades = _strict_int(report.get("total_trades", trades), "total_trades", minimum=0)
-    net_ticks = _optional_finite_float(report.get("net_ticks"), "net_ticks")
+    if "net_ticks" not in report:
+        raise ValueError("Replay run is missing net_ticks")
+    net_ticks = _required_finite_float(report["net_ticks"], "net_ticks")
     cost_ticks = _optional_finite_float(
         report.get("cost_ticks", spec.get("round_trip_ticks", 0.0)), "cost_ticks"
     )
     gross_ticks = _optional_finite_float(report.get("gross_ticks"), "gross_ticks")
-    if gross_ticks is None and net_ticks is not None and cost_ticks is not None:
+    if gross_ticks is None and cost_ticks is not None:
         gross_ticks = net_ticks + trades * cost_ticks
     win_rate = _optional_finite_float(report.get("win_rate"), "win_rate")
     exit_reasons = _validate_exit_reasons(report.get("exit_reasons"))
@@ -235,6 +247,7 @@ def _manifest_segments_index(
 
 @dataclass(frozen=True)
 class _ValidatedRun:
+    version: str
     summary: dict
     cost_ticks: float
     trades: tuple[dict, ...]
@@ -243,6 +256,18 @@ class _ValidatedRun:
     trade_entry_t: tuple[int, ...]
     trade_exit_t: tuple[int, ...]
     trade_symbols: tuple[str | None, ...]
+
+
+_CACHED_CAL_EDITION: str | None = None
+
+
+def _sync_calendar_edition(cal_edition: str | None = None) -> str:
+    global _CACHED_CAL_EDITION
+    edition = rc.edition() if cal_edition is None else cal_edition
+    if _CACHED_CAL_EDITION is not None and edition != _CACHED_CAL_EDITION:
+        rc.clear_caches()
+    _CACHED_CAL_EDITION = edition
+    return edition
 
 
 def _validate_trade_timestamp(
@@ -430,12 +455,20 @@ def _load_validated_run_cached(
         reported_verified = _strict_int(report["verified_trades"], "verified_trades", minimum=0)
         if verified_count != reported_verified:
             raise ValueError("Verified trade count does not match replay report")
-    if summary["net_ticks"] is not None and not math.isclose(
-        cum_net, summary["net_ticks"], rel_tol=1e-6, abs_tol=1e-4
-    ):
+    if not math.isclose(cum_net, summary["net_ticks"], rel_tol=1e-6, abs_tol=1e-4):
         raise ValueError("Verified net ticks do not match replay report")
 
+    digest = hashlib.sha256()
+    digest.update((run_dir / "run.json").read_bytes())
+    digest.update(b"\0")
+    digest.update(trades_file.read_bytes())
+    if store_root_str is not None:
+        digest.update(b"\0")
+        digest.update((Path(store_root_str) / product / f"{pins[product]}.json").read_bytes())
+    run_version = digest.hexdigest()[:16]
+
     return _ValidatedRun(
+        version=run_version,
         summary=summary,
         cost_ticks=cost_ticks,
         trades=tuple(all_trades),
@@ -487,7 +520,7 @@ def _load_validated_run(
         trades_file_id,
         manifest_store_str,
         manifest_file_id,
-        cal_edition if cal_edition is not None else rc.edition(),
+        _sync_calendar_edition(cal_edition),
     )
 
 
@@ -516,7 +549,7 @@ def list_runs(
     if not root.is_dir():
         return dict(product=product, runs=[])
     resolved_root = root.resolve()
-    cal_edition = rc.edition()
+    cal_edition = _sync_calendar_edition()
     found: list[tuple[int, str, dict]] = []
     for entry in root.iterdir():
         if not entry.is_dir() or entry.name.startswith("."):
@@ -592,6 +625,7 @@ def load_trades(
 
     return dict(
         run_id=run_dir.name,
+        version=validated.version,
         product=summary["product"],
         condition=summary["condition"],
         start=start_i,

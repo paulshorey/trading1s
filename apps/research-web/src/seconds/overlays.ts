@@ -152,8 +152,9 @@ export function pivotOverlayLayers(
   const layers: Layer[] = [];
   if (leads.length) layers.push({ type: "segments", items: leads });
   if (confirmations.length)
-    layers.push({ type: "markers", items: confirmations });
-  if (extremes.length) layers.push({ type: "markers", items: extremes });
+    layers.push({ type: "markers", items: confirmations, scale: true });
+  if (extremes.length)
+    layers.push({ type: "markers", items: extremes, scale: true });
   return layers;
 }
 

@@ -19,7 +19,7 @@ Hover over a decision to see the delivery, any session exclusion or coverage gap
 
 ### Inspecting charts with AI agents
 
-Click any candle in `/signals/` to pin a decision second (the URL hash records `p`, `a`, `b`, `c`, `candle`, `s`, `at`, `w`, `pv`, `run` and `pins`), jump directly to a UTC timestamp, toggle calendar events, overlay causal confirmed **Pivots** (`1m`, `15m`, `60m` on Price and the matching `rsi_<frame>` pane when selected), overlay published **Replay** runs (entry/exit markers, dotted trade paths, volatility-scaled stop/target boxes, a compact **Replay Equity (net ticks)** pane and `◀ Trade` / `Trade ▶` stepping), search conditions with **Find where**, copy a structured Markdown snapshot via **Copy for AI** / **Snapshot**, or save and generalize positive and negative pattern examples in **Tags** (`data/research/annotations.jsonl`, development dates only).
+Click any candle in `/signals/` to pin a decision second (the URL hash records `p`, `a`, `b`, `c`, `candle`, `s`, `at`, `w`, `pv`, `run` and `pins`), jump directly to a UTC timestamp, toggle calendar events, overlay causal confirmed **Pivots** (`1m`, `15m`, `60m` on Price and the matching `rsi_<frame>` pane, where markers track pivots of the phase-averaged RSI), overlay published **Replay** runs (entry/exit markers, dotted trade paths, volatility-scaled stop/target boxes, a compact **Replay Equity (net ticks)** pane and `◀ Trade` / `Trade ▶` stepping), search conditions with **Find where**, copy a structured Markdown snapshot via **Copy for AI** / **Snapshot**, or save and generalize positive and negative pattern examples in **Tags** (`data/research/annotations.jsonl`, development dates only).
 
 ```sh
 uv run research second-inspect --url '/signals/#...'

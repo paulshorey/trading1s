@@ -106,16 +106,27 @@ try {
   const initialPivotLabels = await page.evaluate(() => [
     ...window.__pivotTexts,
   ]);
-  for (const lbl of ["HH", "HL", "LL"]) {
+  for (const lbl of ["HH", "HL", "LL", "phase-avg RSI"]) {
     if (!initialPivotLabels.includes(lbl)) {
       failures.push(
-        `expected pivot label ${lbl} drawn on revB canvas, saw ${JSON.stringify(initialPivotLabels.slice(-30))}`,
+        `expected pivot label ${lbl} drawn on revB canvas, saw ${JSON.stringify(initialPivotLabels.slice(-40))}`,
       );
     }
   }
+  const hasScaledPivotTick = (texts) =>
+    texts.some((t) => {
+      const n = Number(t);
+      return Number.isFinite(n) && n >= 1820 && n <= 1835;
+    });
+  if (!hasScaledPivotTick(initialPivotLabels)) {
+    failures.push(
+      `confirmed out-of-range pivot (1825.0) did not expand Price y-axis scale (${JSON.stringify(initialPivotLabels.slice(-40))})`,
+    );
+  }
   // Drag right by ~25% of plot width (shifting right edge from +50 back to ~+40, BEFORE HL's
-  // confirmation at +45 while its extreme at +35 stays on screen). Assert HL disappears BEFORE
-  // settling (while mouse is still down), then drag back left across +45 and assert HL returns.
+  // confirmation at +45 while its extreme at +35 stays on screen). Assert HL disappears AND
+  // its 1825.0 level stops influencing y-scale BEFORE settling (while mouse is still down), then
+  // drag back left across +45 and assert HL and the expanded y-scale both return.
   const pivotPlotBox = await page.locator(".plot").boundingBox();
   if (!pivotPlotBox) {
     failures.push("missing .plot bounding box for pivot drag check");
@@ -126,8 +137,8 @@ try {
     await page.mouse.move(startX, midY);
     await page.mouse.down();
     await page.mouse.move(startX + shiftPx, midY, { steps: 4 });
-    // Wait one animation frame (< 140ms settle delay) for React to update content, then clear
-    // and nudge 1px while still dragging so we inspect ONLY the frame with right edge < +45.
+    // Wait one animation frame (< 140ms settle delay) for paint, then clear and nudge 1px while
+    // still dragging so we inspect ONLY the frame with right edge < +45.
     await page.waitForTimeout(30);
     await page.evaluate(() => {
       window.__pivotTexts = [];
@@ -140,6 +151,11 @@ try {
     if (draggedBackLabels.includes("HL")) {
       failures.push(
         `causal pivot cutoff failed mid-drag: HL (confirmed +45) still drawn after panning right edge before +45 (${JSON.stringify(draggedBackLabels)})`,
+      );
+    }
+    if (hasScaledPivotTick(draggedBackLabels)) {
+      failures.push(
+        `unconfirmed pivot (1825.0) influenced Price y-axis scale before confirmation (${JSON.stringify(draggedBackLabels)})`,
       );
     }
     if (!draggedBackLabels.includes("HH")) {
@@ -160,6 +176,11 @@ try {
     if (!draggedForwardLabels.includes("HL")) {
       failures.push(
         `causal pivot cutoff failed on forward drag: HL did not reappear when panning right edge back across +45 (${JSON.stringify(draggedForwardLabels)})`,
+      );
+    }
+    if (!hasScaledPivotTick(draggedForwardLabels)) {
+      failures.push(
+        `confirmed pivot (1825.0) did not re-expand Price y-axis scale on forward drag (${JSON.stringify(draggedForwardLabels)})`,
       );
     }
     await page.mouse.up();
@@ -1529,6 +1550,93 @@ try {
         "Replay Equity (net ticks) pane title was not drawn on matching pins",
       );
     }
+
+    // Simulate server rejection after initial load (e.g. manifest removed), failed retry, and
+    // restoration: Explorer must immediately invalidate equity/navigation on rejection, stay
+    // invalidated across failed retries, and recover once valid responses resume.
+    expectCompareError = true;
+    const rejectTrades = async (route) => {
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Pinned dataset manifest not found" }),
+      });
+    };
+    await page.route("**/api/seconds/trades*", rejectTrades);
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    // Pan slightly to trigger a fresh meta=0 window request that fails on the server.
+    const replayPlotBox = await page.locator(".plot").boundingBox();
+    if (replayPlotBox) {
+      const rx = replayPlotBox.x + replayPlotBox.width * 0.5;
+      const ry = replayPlotBox.y + replayPlotBox.height * 0.3;
+      await page.mouse.move(rx, ry);
+      await page.mouse.down();
+      await page.mouse.move(rx - 40, ry, { steps: 3 });
+      await page.mouse.up();
+    }
+    await page.getByText(/Pinned dataset manifest not found/).waitFor();
+    const retryBtn = page.getByRole("button", { name: "Retry replay" });
+    await retryBtn.waitFor();
+    if (
+      (await nextTradeBtn.count()) !== 0 ||
+      (await prevTradeBtn.count()) !== 0
+    ) {
+      failures.push(
+        "Trade step buttons stayed visible after server rejected replay window",
+      );
+    }
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await page.waitForTimeout(150);
+    // Failed retry while still rejected must keep equity & nav cleared.
+    await retryBtn.click();
+    await page.waitForTimeout(150);
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push("Trade step buttons reappeared during failed replay retry");
+    }
+    const rejectedEquityDrawn = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (rejectedEquityDrawn) {
+      failures.push(
+        "Replay Equity pane stayed drawn after server rejected replay",
+      );
+    }
+
+    // Restore valid server responses and retry -> equity and trade navigation must recover.
+    await page.unroute("**/api/seconds/trades*", rejectTrades);
+    expectCompareError = false;
+    const recoveredWindowResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes(`run=${replayRunId}`) &&
+        r.url().includes("meta=0") &&
+        r.status() === 200,
+    );
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await retryBtn.click();
+    await recoveredWindowResp;
+    await nextTradeBtn.waitFor();
+    await prevTradeBtn.waitFor();
+    await page.waitForTimeout(150);
+    const recoveredEquityRendered = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (!recoveredEquityRendered) {
+      failures.push(
+        "Replay Equity pane did not recover after server restoration and retry",
+      );
+    }
+
     await page.getByLabel("Replay run").selectOption("");
     await page.waitForFunction(
       () => !new URLSearchParams(location.hash.slice(1)).has("run"),

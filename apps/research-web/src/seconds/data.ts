@@ -202,6 +202,7 @@ export type ReplayTrade = {
 };
 export type ReplayTradesResponse = {
   run_id: string;
+  version?: string;
   product: string;
   condition: string;
   start: number | null;

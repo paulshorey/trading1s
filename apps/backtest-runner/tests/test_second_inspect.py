@@ -1341,7 +1341,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
                         (day1_start + 45) * SECOND,
                         (day1_start + 35) * SECOND,
                         (day1_start + 45) * SECOND,
-                        1801.5,
+                        1825.0,
                         0.2,
                         1,
                     )

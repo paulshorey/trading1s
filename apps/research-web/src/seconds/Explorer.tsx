@@ -47,7 +47,6 @@ import {
 } from "@/seconds/data";
 import {
   buildSymbolSpans,
-  countConfirmedAt,
   formatRunOption,
   isReplayCompatible,
   pivotOverlayLayers,
@@ -250,7 +249,8 @@ function content(
     );
     const ref = referenceLines(name);
     if (ref) layers.unshift(ref);
-    if (pivotFrame && name === `rsi_${pivotFrame}`) {
+    const hasRsiPivots = pivotFrame > 0 && name === `rsi_${pivotFrame}`;
+    if (hasRsiPivots) {
       layers.push(...pivotOverlayLayers(rsiPivots, pivotEdge, symbolSpans));
     }
     panes.push({
@@ -258,6 +258,15 @@ function content(
       title: name,
       weight: 1,
       layers,
+      legend: hasRsiPivots
+        ? () => [
+            {
+              label: `pivots (${pivotFrame}m)`,
+              value: "phase-avg RSI",
+              color: "#c9a0ff",
+            },
+          ]
+        : undefined,
     });
   }
 
@@ -421,6 +430,8 @@ export function Explorer({
     parsePivotFrame(hash.get("pv")),
   );
   const [replayRun, setReplayRun] = useState(() => hash.get("run") ?? "");
+  const [replayNonce, setReplayNonce] = useState(0);
+  const lastReplacedVersionRef = useRef<string | null>(null);
   const [drawer, setDrawer] = useState<
     | { kind: "snapshot"; initial?: InspectResponse }
     | { kind: "casebook" }
@@ -570,12 +581,6 @@ export function Explorer({
   );
 
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
-  const liveEdgeRef = useRef(
-    Math.floor(axis.toT(Math.min(axis.total, initial.u1))),
-  );
-  const lastPriceCountRef = useRef(0);
-  const lastRsiCountRef = useRef(0);
-  const [pivotEdgeTick, setPivotEdgeTick] = useState(0);
   const pivotEnd = Math.floor(axis.toT(Math.min(axis.total, view.u1)));
 
   const pricePivotsResult = useData<PivotsResponse>(
@@ -618,69 +623,81 @@ export function Explorer({
     [wantsRsiPivots, rsiPivotsResult],
   );
 
-  const knownPricePivots = useMemo(() => {
-    const count = countConfirmedAt(pricePivots, liveEdgeRef.current);
-    lastPriceCountRef.current = count;
-    return pricePivots.slice(0, count);
-  }, [pricePivots, pivotEdgeTick]);
-
-  const knownRsiPivots = useMemo(() => {
-    const count = countConfirmedAt(rsiPivots, liveEdgeRef.current);
-    lastRsiCountRef.current = count;
-    return rsiPivots.slice(0, count);
-  }, [rsiPivots, pivotEdgeTick]);
-
-  function followEdge(nextView: View) {
-    const edge = Math.floor(axis.toT(Math.min(axis.total, nextView.u1)));
-    liveEdgeRef.current = edge;
-    if (!pivotFrame) return;
-    const nextPrice = countConfirmedAt(pricePivots, edge);
-    const nextRsi = countConfirmedAt(rsiPivots, edge);
-    if (
-      nextPrice !== lastPriceCountRef.current ||
-      nextRsi !== lastRsiCountRef.current
-    ) {
-      setPivotEdgeTick((n) => n + 1);
-    }
-  }
-
   const runsResult = useData<ReplayRunsResponse>(
     "seconds/runs?" + new URLSearchParams({ product }),
   );
   const runs = useMemo(() => runsResult?.data?.runs ?? [], [runsResult]);
 
-  const replayMetaResult = useData<ReplayTradesResponse>(
-    replayRun
-      ? "seconds/trades?" +
-          new URLSearchParams({
-            run: replayRun,
-            meta: "1",
-          })
-      : null,
-  );
+  const replayMetaQuery = useMemo(() => {
+    if (!replayRun) return null;
+    const q = new URLSearchParams({ run: replayRun, meta: "1" });
+    if (replayNonce > 0) q.set("r", String(replayNonce));
+    return "seconds/trades?" + q;
+  }, [replayRun, replayNonce]);
+  const replayMetaResult = useData<ReplayTradesResponse>(replayMetaQuery);
   const replayMeta = replayRun ? (replayMetaResult?.data ?? null) : null;
-  const replayCompatible =
+  const replayMetaError = replayRun ? (replayMetaResult?.error ?? null) : null;
+  const replayMetaCompatible =
     replayMeta !== null &&
     isReplayCompatible(replayMeta, product, timeline.pins);
-  const replayMismatch = replayMeta !== null && !replayCompatible;
+  const replayMismatch = replayMeta !== null && !replayMetaCompatible;
 
-  const replayWindowResult = useData<ReplayTradesResponse>(
-    replayRun && replayCompatible
-      ? "seconds/trades?" +
-          new URLSearchParams({
-            run: replayRun,
-            start: String(start),
-            end: String(end),
-            limit: "500",
-            meta: "0",
-          })
-      : null,
-  );
+  const replayWindowQuery = useMemo(() => {
+    if (!replayRun || !replayMetaCompatible) return null;
+    const q = new URLSearchParams({
+      run: replayRun,
+      start: String(start),
+      end: String(end),
+      limit: "500",
+      meta: "0",
+    });
+    if (replayNonce > 0) q.set("r", String(replayNonce));
+    return "seconds/trades?" + q;
+  }, [replayRun, replayMetaCompatible, start, end, replayNonce]);
+  const replayWindowResult = useData<ReplayTradesResponse>(replayWindowQuery);
+  const replayWindow =
+    replayRun && replayMetaCompatible
+      ? (replayWindowResult?.data ?? null)
+      : null;
+  const replayWindowError =
+    replayRun && replayMetaCompatible
+      ? (replayWindowResult?.error ?? null)
+      : null;
+  const replayWindowMatches =
+    replayWindow === null ||
+    (isReplayCompatible(replayWindow, product, timeline.pins) &&
+      (!replayMeta?.version ||
+        !replayWindow.version ||
+        replayWindow.version === replayMeta.version));
+  const replayVersionChanged =
+    replayWindow !== null &&
+    Boolean(
+      replayMeta?.version &&
+        replayWindow.version &&
+        replayWindow.version !== replayMeta.version,
+    );
+
+  useEffect(() => {
+    if (
+      replayVersionChanged &&
+      replayWindow?.version &&
+      lastReplacedVersionRef.current !== replayWindow.version
+    ) {
+      lastReplacedVersionRef.current = replayWindow.version;
+      setReplayNonce((n) => n + 1);
+    }
+  }, [replayVersionChanged, replayWindow?.version]);
+
+  const replayActive =
+    replayMetaCompatible &&
+    !replayMetaError &&
+    !replayWindowError &&
+    replayWindowMatches;
   const replayTrades = useMemo(
-    () => (replayCompatible ? (replayWindowResult?.data?.trades ?? []) : []),
-    [replayCompatible, replayWindowResult],
+    () => (replayActive && replayWindow ? replayWindow.trades : []),
+    [replayActive, replayWindow],
   );
-  const activeReplayEquity = replayCompatible ? replayMeta : null;
+  const activeReplayEquity = replayActive ? replayMeta : null;
 
   const model = useMemo(
     () =>
@@ -689,7 +706,7 @@ export function Explorer({
         selected,
         timeline,
         step,
-        liveEdgeRef.current,
+        pivotEnd,
         sessions,
         symbolSpans,
         pinned,
@@ -697,8 +714,8 @@ export function Explorer({
         annotations,
         where,
         pivotFrame,
-        knownPricePivots,
-        knownRsiPivots,
+        pricePivots,
+        rsiPivots,
         replayTrades,
         activeReplayEquity,
       ),
@@ -707,6 +724,7 @@ export function Explorer({
       selected,
       timeline,
       step,
+      pivotEnd,
       sessions,
       symbolSpans,
       pinned,
@@ -714,20 +732,16 @@ export function Explorer({
       annotations,
       where,
       pivotFrame,
-      knownPricePivots,
-      knownRsiPivots,
+      pricePivots,
+      rsiPivots,
       replayTrades,
       activeReplayEquity,
     ],
   );
   useLayoutEffect(() => {
     chart.current?.setView(initial);
-    const current = chart.current?.getView() ?? initial;
-    liveEdgeRef.current = Math.floor(
-      axis.toT(Math.min(axis.total, current.u1)),
-    );
-    if (chart.current) setView(current);
-  }, [axis, initial]);
+    if (chart.current) setView(chart.current.getView());
+  }, [initial]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -802,11 +816,7 @@ export function Explorer({
     cancelStep();
     setFlash("");
     const session = sessions.find((s) => s.day === day);
-    if (session) {
-      const nextView = sessionOpenView(axis, session);
-      followEdge(nextView);
-      chart.current?.setView(nextView, true);
-    }
+    if (session) chart.current?.setView(sessionOpenView(axis, session), true);
   }
 
   function jumpToTimestamp(target: number, halfSpan = 900) {
@@ -815,7 +825,6 @@ export function Explorer({
       u0: Math.max(0, u - halfSpan),
       u1: Math.min(axis.total, u + halfSpan),
     };
-    followEdge(nextView);
     chart.current?.setView(nextView, true);
     setView(nextView);
     setPinned(target);
@@ -967,7 +976,7 @@ export function Explorer({
 
   function stepTrade(direction: "prev" | "next") {
     cancelStep();
-    if (!replayCompatible || !replayMeta) return;
+    if (!replayActive || !replayMeta) return;
     const entries = replayMeta.trade_entry_t;
     const exits = replayMeta.trade_exit_t;
     const symbols = replayMeta.trade_symbols;
@@ -1006,7 +1015,6 @@ export function Explorer({
     const u0 = Math.max(0, axis.toU(entryT) - pad);
     const u1 = Math.min(axis.total, axis.toU(exitT) + pad);
     const nextView = { u0, u1: Math.max(u0 + 10, u1) };
-    followEdge(nextView);
     chart.current?.setView(nextView, true);
     setView(nextView);
     setPinned(entryT);
@@ -1032,12 +1040,10 @@ export function Explorer({
             : null))
       : null;
 
-  const replayError = replayRun
-    ? (replayMetaResult?.error ??
-      replayWindowResult?.error ??
-      runsResult?.error ??
-      null)
-    : (runsResult?.error ?? null);
+  const replayFetchError = replayRun
+    ? (replayMetaError ?? replayWindowError ?? null)
+    : null;
+  const replayError = replayFetchError ?? runsResult?.error ?? null;
   const replayHint = replayError
     ? replayError
     : replayRun
@@ -1045,11 +1051,13 @@ export function Explorer({
         ? replayMeta.product !== product
           ? `Replay targets ${replayMeta.product}, not ${product}`
           : "Replay uses different dataset pins"
-        : replayWindowResult?.data?.truncated
-          ? `Showing 500 of ${replayWindowResult.data.total_trades} trades (zoom in)`
-          : replayCompatible && replayMeta?.trade_entry_t.length === 0
-            ? "0 closed trades in run"
-            : null
+        : !replayWindowMatches
+          ? "Replay run changed on disk; refreshing…"
+          : replayWindow?.truncated
+            ? `Showing 500 of ${replayWindow.total_trades} trades (zoom in)`
+            : replayActive && replayMeta?.trade_entry_t.length === 0
+              ? "0 closed trades in run"
+              : null
       : null;
 
   const inputOptions = (
@@ -1311,7 +1319,7 @@ export function Explorer({
               ))}
             </select>
           </label>
-          {replayRun && replayCompatible && (
+          {replayRun && replayActive && (
             <span className="trade-nav">
               <button
                 type="button"
@@ -1336,6 +1344,15 @@ export function Explorer({
               onClick={openReplayOnRunPins}
             >
               Open on run pins
+            </button>
+          )}
+          {replayRun && replayFetchError && (
+            <button
+              type="button"
+              className="overlay-action"
+              onClick={() => setReplayNonce((n) => n + 1)}
+            >
+              Retry replay
             </button>
           )}
           <button
@@ -1535,7 +1552,6 @@ export function Explorer({
               cancelStep();
               setFlash("");
             }
-            followEdge(v);
             if (settled) setView(v);
           }}
           onCursor={(c) => setCursor(c?.index ?? null)}

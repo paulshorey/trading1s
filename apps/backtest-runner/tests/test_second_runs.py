@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -10,6 +11,7 @@ from backtest_runner import second_data, second_runs, second_study
 from backtest_runner.feature_archive import fingerprint
 from backtest_runner.second_archive import FORMAT
 from backtest_runner.session_pilot import digest
+from strategy_core import reference_calendar as rc
 from strategy_core.market import PX, SECOND
 
 
@@ -636,13 +638,17 @@ const leadLayer = pivLayers.find((l) => l.type === "segments");
 assert.equal(leadLayer.items.length, 1, "cross-roll lead leaked onto GCZ1");
 assert.equal(leadLayer.items[0].t0, payload.same_day_pivot.extreme_t);
 const markerLayers = pivLayers.filter((l) => l.type === "markers");
+assert.equal(markerLayers[0].scale, true, "confirmations layer must participate in y-scale");
+assert.equal(markerLayers[1].scale, true, "extremes layer must participate in y-scale");
 const confirmations = markerLayers[0].items;
 const extremes = markerLayers[1].items;
 assert.equal(confirmations.length, 2, "both GCG2 confirmations should be visible");
 assert.equal(confirmations[0].t, payload.incoming_pivot.confirmed_t);
+assert.equal(confirmations[0].knownAt, payload.incoming_pivot.confirmed_t);
 assert.equal(confirmations[0].text, "HH");
 assert.equal(extremes.length, 1, "cross-roll extreme leaked onto GCZ1");
 assert.equal(extremes[0].t, payload.same_day_pivot.extreme_t);
+assert.equal(extremes[0].knownAt, payload.same_day_pivot.confirmed_t);
 
 // 3. Causal cutoff floors fractional right edges and hides unconfirmed pivots.
 assert.equal(
@@ -822,7 +828,27 @@ def test_truncated_or_mismatched_ledger_rejected_and_recovers(tmp_path):
     with pytest.raises(ValueError, match="Verified net ticks do not match"):
         second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
 
-    # Restore original ledger -> both endpoints succeed again.
+    # Removing or nulling required aggregate fields (`net_ticks`, `trades`) on run.json while
+    # the ledger is altered must NEVER bypass reconciliation.
+    report_path = runs_root / run_id / "run.json"
+    orig_report_text = report_path.read_text()
+    for mutated in (
+        lambda r: r.pop("net_ticks", None),
+        lambda r: r.__setitem__("net_ticks", None),
+        lambda r: r.pop("trades", None),
+    ):
+        report_obj = json.loads(orig_report_text)
+        mutated(report_obj)
+        report_path.write_text(json.dumps(report_obj))
+        assert (
+            second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+            == []
+        )
+        with pytest.raises(ValueError, match=r"missing|invalid"):
+            second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
+    # Restore original report and ledger -> both endpoints succeed again.
+    report_path.write_text(orig_report_text)
     ledger_path.write_text("\n".join(orig_lines) + "\n")
     assert [
         r["id"]
@@ -836,6 +862,41 @@ def test_truncated_or_mismatched_ledger_rejected_and_recovers(tmp_path):
         ]
         == 3
     )
+
+
+def test_calendar_change_invalidates_cached_segments_and_matches_fresh_read(tmp_path, monkeypatch):
+    ref_copy = tmp_path / "reference"
+    shutil.copytree(rc.DATA, ref_copy)
+    monkeypatch.setattr(rc, "DATA", ref_copy)
+    rc.clear_caches()
+    try:
+        runs_root = tmp_path / "runs"
+        # Trade at 19:00 UTC on 2021-11-23 (valid under regular 22:00 UTC close, outside 18:00 UTC).
+        start_s = int(datetime(2021, 11, 23, 19, 0, 0, tzinfo=UTC).timestamp())
+        run_id, _, _ = _publish_bracket_replay(
+            tmp_path, runs_root, product="GC", side=1, start_s=start_s
+        )
+        assert second_runs.load_trades(runs_root, run_id)["total_trades"] == 3
+
+        # Edit session_exceptions.csv to pull 2021-11-23 close earlier to 12:00 CT (18:00 UTC).
+        exc_path = ref_copy / "session_exceptions.csv"
+        exc_path.write_text(
+            exc_path.read_text()
+            + "metals,2021-11-23,0,2021-11-22T17:00,2021-11-23T12:00,America/Chicago,"
+            "holiday,document,test-early-close,test\n"
+        )
+
+        # Retry in the SAME process: edition change must clear calendar caches and reject the trade.
+        with pytest.raises(ValueError, match="scheduled development segments"):
+            second_runs.load_trades(runs_root, run_id)
+
+        # Confirm a fresh process read (caches explicitly cleared) reaches the exact same decision.
+        rc.clear_caches()
+        with pytest.raises(ValueError, match="scheduled development segments"):
+            second_runs.load_trades(runs_root, run_id)
+    finally:
+        monkeypatch.undo()
+        rc.clear_caches()
 
 
 def test_non_bracket_roll_recovery_preserves_unknown_exit_reason(tmp_path):
