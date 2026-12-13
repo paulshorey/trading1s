@@ -228,11 +228,12 @@ def _window_any(mask, window):
         return np.zeros(0, dtype=bool)
     if window <= 0:
         return arr.copy()
+    width = min(int(window), n) + 1
     csum = np.empty(n + 1, dtype=np.int64)
     csum[0] = 0
     np.cumsum(arr, dtype=np.int64, out=csum[1:])
     idx = np.arange(1, n + 1, dtype=np.int64)
-    start = np.maximum(0, idx - (window + 1))
+    start = np.maximum(0, idx - width)
     return (csum[idx] - csum[start]) > 0
 
 
@@ -276,6 +277,8 @@ def _eval_clause(clause, get_col):
         _, inner, window = clause
         inner_match, inner_defined = _eval_simple(inner, get_col)
         defined = _window_all(inner_defined, window)
+        if not defined.any():
+            return defined.copy(), defined
         return _window_any(inner_match, window) & defined, defined
     if kind in ("crossed_above", "crossed_below"):
         _, lhs_name, rhs = clause
@@ -321,6 +324,8 @@ def _eval_clause(clause, get_col):
             pair_known[1:] = pk
             transition[1:] = pk & (l_clean[:-1] != target) & (l_clean[1:] == target)
         defined = _window_all(pair_known, window)
+        if not defined.any():
+            return defined.copy(), defined
         return _window_any(transition, window) & defined, defined
     raise ValueError(f"Unknown clause: {clause!r}")
 

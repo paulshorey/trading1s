@@ -205,6 +205,14 @@ def test_was_true_window_boundaries_and_missing_values():
     assert m0.tolist() == [False, False, True, False, False, False, False, False, False, False]
     assert d0.tolist() == [True, True, True, True, True, True, False, True, True, True]
 
+    # Oversized windows (exceeding series length or int64 max) never overflow and return all-False.
+    for expr in (
+        "was_true(a < 20, 9223372036854775807)",
+        "flipped(a, 10, 9223372036854775807)",
+    ):
+        mh, dh = conditions.evaluate(conditions.parse(expr), cols.__getitem__)
+        assert not mh.any() and not dh.any() and len(mh) == len(cols["a"])
+
 
 def test_crossed_above_and_crossed_below_threshold_and_feature():
     cols = dict(
