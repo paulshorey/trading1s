@@ -7,6 +7,13 @@ feature-to-feature comparisons (`rsi_15 > rsi_60`), and causal temporal clauses
 and true, so a missing input never counts as a match or as a miss: such a row is outside
 the condition's domain.
 
+Temporal clauses operate on one-second decision series (scheduled decision seconds within
+a clearing date; rejected by the archived minute panel). Every temporal clause requires a
+complete, finite causal lookback window in the evaluated series — `[t - window, t]` for
+`was_true`, `[t - 1, t]` for `crossed_above`/`crossed_below`, and `[t - window - 1, t]`
+for `flipped` — so missing history or truncated session prefixes never bias defined counts
+or match shares, and every defined row also has finite current operands at `t`.
+
 These are exploration tools. An outcome summary has no fills and counts as one look at
 the outcomes of that condition: the caller must record it.
 """
@@ -114,6 +121,11 @@ def _parse_clause(part):
 
 def _is_simple(clause):
     return len(clause) == 3 and isinstance(clause[1], str) and clause[1] in OPERATORS
+
+
+def has_temporal(clauses):
+    """Whether any clause requires sequential lookback over scheduled decision seconds."""
+    return any(not _is_simple(clause) for clause in clauses)
 
 
 def parse(text):
@@ -224,6 +236,25 @@ def _window_any(mask, window):
     return (csum[idx] - csum[start]) > 0
 
 
+def _window_all(mask, window):
+    """Causal rolling AND requiring all (window + 1) rows in [t - window, t] to be true."""
+    arr = np.asarray(mask, dtype=bool)
+    n = len(arr)
+    if n == 0:
+        return np.zeros(0, dtype=bool)
+    if window <= 0:
+        return arr.copy()
+    width = window + 1
+    if n < width:
+        return np.zeros(n, dtype=bool)
+    csum = np.empty(n + 1, dtype=np.int64)
+    csum[0] = 0
+    np.cumsum(arr, dtype=np.int64, out=csum[1:])
+    out = np.zeros(n, dtype=bool)
+    out[window:] = (csum[width:] - csum[:-width]) == width
+    return out
+
+
 def _eval_simple(clause, get_col):
     name, operator, rhs = clause
     lhs = get_col(name)
@@ -244,7 +275,8 @@ def _eval_clause(clause, get_col):
     if kind == "was_true":
         _, inner, window = clause
         inner_match, inner_defined = _eval_simple(inner, get_col)
-        return _window_any(inner_match, window), _window_any(inner_defined, window)
+        defined = _window_all(inner_defined, window)
+        return _window_any(inner_match, window) & defined, defined
     if kind in ("crossed_above", "crossed_below"):
         _, lhs_name, rhs = clause
         lhs = get_col(lhs_name)
@@ -288,7 +320,8 @@ def _eval_clause(clause, get_col):
             pk = known[:-1] & known[1:]
             pair_known[1:] = pk
             transition[1:] = pk & (l_clean[:-1] != target) & (l_clean[1:] == target)
-        return _window_any(transition, window), _window_any(pair_known, window)
+        defined = _window_all(pair_known, window)
+        return _window_any(transition, window) & defined, defined
     raise ValueError(f"Unknown clause: {clause!r}")
 
 

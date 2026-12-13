@@ -28,7 +28,7 @@ uv run research second-find GC --where "rsi_low_class_15 = 1; price_low_class_15
 uv run research second-annotations compare --tag rsi_hl_bull_div
 ```
 
-Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/pivots` (`product`, `start`, `end`, `frame` in `1,15,60`, `series` in `price,rsi`, `limit`, `pins`; returns `available=false` and empty `pivots` on partitions built before `pivots.npz`), `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
+Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect`, `GET /api/seconds/events`, `GET /api/seconds/pivots` (`product`, `start`, `end`, `frame` in `1,15,60`, `series` in `price,rsi`, `limit`, `pins`; matches confirmations in `(start, end]` and returns `available=false` and empty `pivots` on partitions built before `pivots.npz`), `GET /api/seconds/find`, `GET/POST/DELETE /api/seconds/annotations` (writes require `X-Research-Client: research-web`), and `GET /api/seconds/annotations/compare`.
 
 ## Which rows qualify
 
@@ -40,7 +40,7 @@ Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect
 
 ## Freeze a strategy
 
-Save a JSON specification with `product`, `pins` from the catalog, exact first and last clearing dates, `condition` (semicolon-separated clauses supporting numeric comparisons `mom_60 > 0`, feature-to-feature comparisons `rsi_15 > rsi_60`, and strictly causal sequence operators `was_true(clause, window_seconds)`, `crossed_above(feat, rhs)`, `crossed_below(feat, rhs)`, and `flipped(feat, target, window_seconds)`), `inputs`, and positive integer `horizon_seconds`. Optional settings are `sample_seconds` (default 1; 60 samples minute closes), `side` (+1 or −1) and `round_trip_ticks` (default zero). Sampling uses the scheduled ordinal. The union of explicit inputs and condition inputs defines readiness.
+Save a JSON specification with `product`, `pins` from the catalog, exact first and last clearing dates, `condition` (semicolon-separated clauses supporting numeric comparisons `mom_60 > 0`, feature-to-feature comparisons `rsi_15 > rsi_60`, and strictly causal sequence operators `was_true(clause, window_seconds)`, `crossed_above(feat, rhs)`, `crossed_below(feat, rhs)`, and `flipped(feat, target, window_seconds)` evaluated over scheduled decision seconds within each clearing date with complete finite lookback windows; temporal operators are rejected by the archived minute panel), `inputs`, and positive integer `horizon_seconds`. Optional settings are `sample_seconds` (default 1; 60 samples minute closes), `side` (+1 or −1) and `round_trip_ticks` (default zero). Sampling uses the scheduled ordinal. The union of explicit inputs and condition inputs, together with temporal lookback readiness, defines readiness.
 
 ```sh
 uv run research second-study strategy.json data/research/second-studies

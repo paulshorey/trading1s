@@ -226,3 +226,94 @@ def test_bulk_vs_checkpoint_restart_and_single_second_parity_across_pivots_and_g
     for k, bulk_recs in bulk.last_pivots.items():
         joined = np.concatenate(collected_pivots[k]) if collected_pivots[k] else np.empty(0, RECORD)
         np.testing.assert_equal(joined, bulk_recs, err_msg=f"last_pivots mismatch for {k}")
+
+
+def _multi_frame_session(n=220_000, tick=1):
+    """Build a multi-scale session confirming price and RSI pivots on 1m, 15m and 60m."""
+    t = np.arange(n, dtype=np.float64)
+    wave = (
+        600.0 * np.sin(t / 3200.0)
+        + 320.0 * np.sin(t / 1100.0 + 0.5)
+        + 150.0 * np.sin(t / 310.0 + 1.1)
+        + 80.0 * np.cos(t / 70.0)
+        + 0.002 * t
+    )
+    close = np.rint(50_000 + wave).astype(np.int64) * tick
+    high = close + 3 * tick
+    low = close - 3 * tick
+    vol = (10 + (np.arange(n, dtype=np.int64) % 9)).astype(np.int64)
+    missing = np.zeros(n, dtype=np.int64)
+    raw = np.column_stack((close, high, low, close, vol, missing))
+    ends = (np.arange(1, n + 1, dtype=np.int64)) * SECOND
+    return raw, ends
+
+
+def test_all_frames_warm_pivots_scale_invariance_and_checkpoint_suffix_parity():
+    raw, ends = _multi_frame_session(n=220_000, tick=1)
+    bulk = core.Delivery(1)
+    expected, _ = bulk.advance(raw, ends, 1)
+
+    # Every frame (1m, 15m, 60m) must produce multiple confirmed price & RSI highs and lows,
+    # plus finite pivot deltas and recency values so no frame is tested on all-NaN columns.
+    for m in core.FRAMES:
+        for series in ("price", "rsi"):
+            for side in ("high", "low"):
+                recs = bulk.last_pivots[f"{series}_{side}_{m}"]
+                assert len(recs) >= 2, f"Expected >=2 confirmed pivots for {series}_{side}_{m}"
+                assert np.isfinite(expected[f"seconds_since_{series}_{side}_{m}"]).any()
+        for side in ("high", "low"):
+            assert np.isfinite(expected[f"rsi_{side}_level_{m}"]).any()
+            assert np.isfinite(expected[f"rsi_{side}_delta_{m}"]).any()
+            assert np.isfinite(expected[f"price_{side}_delta_atr_{m}"]).any()
+
+    # Exact price & size scale invariance across warmed 1m, 15m, and 60m features.
+    scaled = raw.copy()
+    scaled[:, :4] *= 7
+    scaled[:, 4] *= 5
+    scaled_delivery = core.Delivery(7)
+    other, _ = scaled_delivery.advance(scaled, ends, 1)
+    for name in core.inventory():
+        np.testing.assert_allclose(expected[name], other[name], atol=1e-10, err_msg=name)
+
+    # Checkpoint immediately before known 15m and 60m price & RSI pivot confirmations
+    # and replay short suffixes one second at a time, comparing both features and last_pivots.
+    targets = []
+    for key in ("price_high_15", "rsi_low_15", "price_high_60", "rsi_low_60"):
+        conf_ns = int(bulk.last_pivots[key][-1]["confirmed_ns"])
+        idx = int(ends.searchsorted(conf_ns))
+        targets.append((key, idx))
+
+    for key, idx in targets:
+        cut = idx - 2
+        stop = min(len(raw), idx + 3)
+        prefix = core.Delivery(1)
+        prefix.advance(raw[:cut], ends[:cut], 1)
+        state = export_state(prefix)
+
+        restarted = core.Delivery(1)
+        import_state(restarted, state)
+        emitted = {k: [] for k in bulk.last_pivots}
+        for i in range(cut, stop):
+            vals, _ = restarted.advance(raw[i : i + 1], ends[i : i + 1], 1 + i)
+            for feat in expected:
+                np.testing.assert_equal(
+                    vals[feat][0], expected[feat][i], err_msg=f"{key} {feat} at {i}"
+                )
+            for pk, recs in restarted.last_pivots.items():
+                emitted[pk].append(recs)
+        joined = np.concatenate(emitted[key]) if emitted[key] else np.empty(0, RECORD)
+        want = bulk.last_pivots[key]
+        want_slice = want[
+            (want["confirmed_ns"] >= ends[cut]) & (want["confirmed_ns"] <= ends[stop - 1])
+        ]
+        assert len(want_slice) >= 1
+        np.testing.assert_equal(joined, want_slice, err_msg=f"Emitted records mismatch for {key}")
+        for pk, bulk_recs in bulk.last_pivots.items():
+            got_pk = np.concatenate(emitted[pk]) if emitted[pk] else np.empty(0, RECORD)
+            want_pk = bulk_recs[
+                (bulk_recs["confirmed_ns"] >= ends[cut])
+                & (bulk_recs["confirmed_ns"] <= ends[stop - 1])
+            ]
+            np.testing.assert_equal(
+                got_pk, want_pk, err_msg=f"Emitted mismatch for {pk} near {key}"
+            )

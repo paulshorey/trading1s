@@ -402,11 +402,72 @@ def test_pivots_sidecar_reader_route_and_backward_compatibility(tmp_path):
     )
     assert [p["confirmed_t"] for p in narrow["pivots"]] == [base_s + 6, base_s + 11]
 
-    # Limit truncates cleanly and reports total + truncated=True.
+    # Left-open (start, end] consistency: splitting exactly at a confirmation partitions cleanly
+    # with zero duplicates, including a confirmation at the final second of the clearing date.
+    close_high = np.array(
+        [
+            (
+                (base_s + 20) * SECOND,
+                (base_s + 18) * SECOND,
+                (base_s + 20) * SECOND,
+                1818.0,
+                2.9,
+                1,
+            ),
+        ],
+        dtype=RECORD,
+    )
+    all_highs = np.concatenate([price_highs, close_high])
+    np.savez_compressed(
+        pivots_path,
+        price_high_15=all_highs,
+        price_low_15=price_lows,
+        rsi_high_15=np.empty(0, dtype=RECORD),
+        rsi_low_15=rsi_lows,
+    )
+    modern_meta_close = dict(legacy_meta, rows_sha=digest(mrows), pivots_sha=digest(pivots_path))
+    modern_seal_close = dict(
+        format=FORMAT, product="GC", days={day: modern_meta_close}, features={"mom_60": {}}
+    )
+    modern_pin_close = fingerprint(modern_seal_close)
+    (modern_root / "GC" / (modern_pin_close + ".json")).write_text(json.dumps(modern_seal_close))
+    ds_close = second_data.Dataset(modern_root, "GC", {"GC": modern_pin_close})
+    full_close = ds_close.pivots(base_s, base_s + 25, frame=15, series="price")
+    assert [p["confirmed_t"] for p in full_close["pivots"]] == [
+        base_s + 6,
+        base_s + 11,
+        base_s + 16,
+        base_s + 20,
+    ]
+    for split_t in (base_s + 11, base_s + 20):
+        left = ds_close.pivots(base_s, split_t, frame=15, series="price")
+        right = ds_close.pivots(split_t, base_s + 25, frame=15, series="price")
+        assert left["pivots"] + right["pivots"] == full_close["pivots"]
+        assert left["total"] + right["total"] == full_close["total"]
+    # Restore original pivots_path for the pin checks below.
+    np.savez_compressed(
+        pivots_path,
+        price_high_15=price_highs,
+        price_low_15=price_lows,
+        rsi_high_15=np.empty(0, dtype=RECORD),
+        rsi_low_15=rsi_lows,
+    )
+    second_data._verified.cache_clear()
+
+    # Limit truncates cleanly and reports total + truncated=True (including limit=1).
     limited = second_data.Dataset(modern_root, "GC", {"GC": modern_pin}).pivots(
         base_s, base_s + 20, frame=15, series="price", limit=2
     )
     assert len(limited["pivots"]) == 2 and limited["total"] == 3 and limited["truncated"] is True
+    limited1 = second_data.Dataset(modern_root, "GC", {"GC": modern_pin}).pivots(
+        base_s, base_s + 20, frame=15, series="price", limit=1
+    )
+    assert (
+        len(limited1["pivots"]) == 1
+        and limited1["pivots"][0]["confirmed_t"] == base_s + 6
+        and limited1["total"] == 3
+        and limited1["truncated"] is True
+    )
 
     # RSI series returns RSI pivots.
     rsi_resp = second_data.route(
@@ -525,6 +586,169 @@ def test_second_archive_build_writes_and_verifies_pivots_sidecar(tmp_path, monke
     assert second_archive.build([source_dir], destination=dest) == target
 
     # Corrupting pivots.npz is caught on cached build verification.
+    valid_pivots = (part_dir / "pivots.npz").read_bytes()
+    valid_day_json = (part_dir / "day.json").read_text()
+    current_before = (dest / "GC" / "current").read_text()
     (part_dir / "pivots.npz").write_bytes(b"corrupt")
     with pytest.raises(ValueError, match="Corrupt decision partition"):
         second_archive.build([source_dir], destination=dest)
+    assert (dest / "GC" / "current").read_text() == current_before
+
+    # Stripping pivots_sha from a current-builder cache folder's day.json must NOT bypass checks.
+    stripped = json.loads(valid_day_json)
+    stripped.pop("pivots_sha")
+    (part_dir / "day.json").write_text(json.dumps(stripped))
+    with pytest.raises(ValueError, match="Corrupt decision partition"):
+        second_archive.build([source_dir], destination=dest)
+    assert (dest / "GC" / "current").read_text() == current_before
+
+    # Restoring valid evidence allows the cached retry to succeed.
+    (part_dir / "pivots.npz").write_bytes(valid_pivots)
+    (part_dir / "day.json").write_text(valid_day_json)
+    assert second_archive.build([source_dir], destination=dest) == target
+
+
+def test_temporal_conditions_agree_across_find_and_study_and_respect_session_boundaries(tmp_path):
+    import json
+
+    from backtest_runner import second_data, second_find, second_study
+    from backtest_runner.feature_archive import fingerprint
+    from backtest_runner.second_archive import FORMAT
+    from backtest_runner.session_pilot import digest
+    from strategy_core.market import PX, SECOND
+
+    root = tmp_path / "seconds"
+    tick = int(0.1 * PX)
+    base_s = 1_637_600_000
+    days = {}
+
+    def add_day(day, segments, x_vals, status, delivery, first_ord):
+        folder = root / "GC" / day
+        folder.mkdir(parents=True)
+        n = len(x_vals)
+        raw = np.zeros((n, 6), np.int64)
+        raw[:, :4] = 1800 * PX
+        raw[:, 4] = 5
+        raw[:, 5] = 0
+        path = folder / "rows.npz"
+        np.savez(path, raw=raw, x=np.asarray(x_vals, dtype=np.float64))
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(path),
+            segments=[[a * SECOND, b * SECOND] for a, b in segments],
+            first=first_ord,
+            symbol="GCZ1" if delivery == "2021-12" else "GCG2",
+            delivery=delivery,
+            status=status,
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+
+    # Day 1 (split session: two 5s segments with a 60s closure in between):
+    # Indices 0..4 in seg1, 5..9 in seg2. Covers [0, nan], [1, nan], [1, 0], [0, 0]
+    # and a cross-closure transition 1 -> 0 across indices 4 -> 5.
+    add_day(
+        "2021-11-22",
+        [(base_s, base_s + 5), (base_s + 65, base_s + 70)],
+        [0.0, np.nan, 1.0, np.nan, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        "active",
+        "2021-12",
+        1,
+    )
+    # Day 2 (consecutive clearing date of same delivery): starts with [0.0, 0.0, 1.0, 0.0].
+    # History resets at the clearing-date boundary, so idx 0 is undefined for window=1.
+    add_day(
+        "2021-11-23",
+        [(base_s + 86400, base_s + 86404)],
+        [0.0, 0.0, 1.0, 0.0],
+        "active",
+        "2021-12",
+        11,
+    )
+    # Day 3 (pre_roll exclusion day) & Day 4 (incoming delivery active day):
+    add_day(
+        "2021-11-24",
+        [(base_s + 172800, base_s + 172804)],
+        [1.0, 1.0, 1.0, 1.0],
+        "pre_roll",
+        "2021-12",
+        15,
+    )
+    add_day(
+        "2021-11-25",
+        [(base_s + 259200, base_s + 259204)],
+        [0.0, 0.0, 0.0, 0.0],
+        "active",
+        "2022-02",
+        19,
+    )
+
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days=days,
+        features={"x": dict(unit="ratio", description="test x", readiness="finite")},
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+
+    cond = "was_true(x > 0, 1)"
+    found = second_find.find_condition(root, "GC", cond, pins={"GC": pin})
+    spec_path = tmp_path / "strategy.json"
+    spec_path.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin},
+                start="2021-11-22",
+                end="2021-11-25",
+                condition=cond,
+                inputs=["x"],
+                horizon_seconds=1,
+            )
+        )
+    )
+    strategy = second_study.Strategy(root, spec_path)
+
+    total_ready = 0
+    total_signal = 0
+    day_results = {}
+    for day in ("2021-11-22", "2021-11-23", "2021-11-24", "2021-11-25"):
+        _, ready, _, signal = strategy.decisions(day)
+        day_results[day] = (ready.tolist(), signal.tolist())
+        total_ready += int(ready.sum())
+        total_signal += int(signal.sum())
+
+    # Exact agreement between Find and Strategy on both defined/ready and matched counts.
+    assert found["defined_seconds"] == total_ready
+    assert found["matched_seconds"] == total_signal
+
+    # Day 1: [0, nan, 1, nan, 1, 0, 0, 1, 0, 0] with window=1:
+    # idx 0 (t<1): not ready; idx 1 ([0,nan]): not ready; idx 2 ([nan,1]): not ready;
+    # idx 3 ([1,nan]): not ready; idx 4 ([nan,1]): not ready;
+    # idx 5 ([1,0] across split-session closure): ready & MATCH;
+    # idx 6 ([0,0]): ready & miss; idx 7 ([0,1]): ready & MATCH;
+    # idx 8 ([1,0]): ready & MATCH; idx 9 ([0,0]): ready & miss.
+    assert day_results["2021-11-22"] == (
+        [False, False, False, False, False, True, True, True, True, True],
+        [False, False, False, False, False, True, False, True, True, False],
+    )
+    # Day 2: clearing-date boundary resets history -> idx 0 not ready even though same delivery.
+    assert day_results["2021-11-23"] == (
+        [False, True, True, True],
+        [False, False, True, True],
+    )
+    # Day 3 (pre_roll): ineligible.
+    assert day_results["2021-11-24"] == ([False] * 4, [False] * 4)
+    # Day 4 (post-roll new delivery): idx 0 not ready, idx 1..3 ready & miss.
+    assert day_results["2021-11-25"] == (
+        [False, True, True, True],
+        [False, False, False, False],
+    )

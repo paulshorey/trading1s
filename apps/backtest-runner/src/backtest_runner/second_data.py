@@ -310,9 +310,14 @@ class Dataset:
         end_ns = int(end) * SECOND
         keys = (f"{series}_high_{frame}", f"{series}_low_{frame}")
         items = []
+        total = 0
         overlapping = 0
         available_days = 0
-        for day, meta in self.spec["days"].items():
+
+        def _pivot_key(pivot):
+            return (pivot["confirmed_t"], pivot["extreme_t"], pivot["side"])
+
+        for day, meta in sorted(self.spec["days"].items()):
             if meta["segments"][0][0] >= end_ns or meta["segments"][-1][1] <= start_ns:
                 continue
             overlapping += 1
@@ -322,16 +327,29 @@ class Dataset:
             if not meta.get("symbol"):
                 continue
             loaded = pivot_records(self.root, self.product, meta, keys)
+            cutoff_t = items[-1]["confirmed_t"] if len(items) >= limit else None
+            added = False
             for side, key in (("high", keys[0]), ("low", keys[1])):
                 recs = loaded.get(key)
                 if recs is None or len(recs) == 0:
                     continue
                 mask = (
                     (recs["asof_ns"] >= 0)
-                    & (recs["confirmed_ns"] >= start_ns)
+                    & (recs["confirmed_ns"] > start_ns)
                     & (recs["confirmed_ns"] <= end_ns)
                 )
-                for rec in recs[mask]:
+                matched = recs[mask]
+                if len(matched) == 0:
+                    continue
+                total += len(matched)
+                if cutoff_t is not None:
+                    matched = matched[(matched["confirmed_ns"] // SECOND) <= cutoff_t]
+                    if len(matched) == 0:
+                        continue
+                if len(matched) > limit:
+                    order = np.lexsort((matched["extreme_ns"], matched["confirmed_ns"]))[:limit]
+                    matched = matched[order]
+                for rec in matched:
                     cls_val = int(rec["classification"])
                     level = float(rec["level"])
                     threshold = float(rec["threshold"])
@@ -347,13 +365,16 @@ class Dataset:
                             classification=None if cls_val == 2 else cls_val,
                         )
                     )
+                    added = True
+            if added:
+                items.sort(key=_pivot_key)
+                if len(items) > limit:
+                    del items[limit:]
         available = (
             available_days > 0
             if overlapping > 0
             else any("pivots_sha" in m for m in self.spec["days"].values())
         )
-        items.sort(key=lambda p: (p["confirmed_t"], p["extreme_t"], p["side"]))
-        total = len(items)
         return dict(
             product=self.product,
             frame=int(frame),
@@ -363,7 +384,7 @@ class Dataset:
             available=available,
             total=total,
             truncated=total > limit,
-            pivots=items[:limit],
+            pivots=items,
             pins=self.pins,
         )
 

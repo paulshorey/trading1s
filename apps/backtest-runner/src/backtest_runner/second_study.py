@@ -62,8 +62,8 @@ class Strategy:
 
     def decisions(self, day):
         rows = self.data.day(day, self.required)
-        ready = rows.ready(self.required)
-        match, _ = conditions.evaluate(self.clauses, rows.values.__getitem__)
+        match, defined = conditions.evaluate(self.clauses, rows.values.__getitem__)
+        ready = rows.ready(self.required) & defined
         ordinal = self.days[day]["first"] + np.arange(len(ready))
         signal = ready & match & (ordinal % self.stride == 0)
         return rows, ready, ordinal, signal

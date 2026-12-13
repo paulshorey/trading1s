@@ -164,29 +164,46 @@ def test_temporal_clauses_roundtrip_names_and_order_independent_key():
     assert conditions.parse(conditions.key(clauses)) == sorted(
         set(clauses), key=conditions._sort_key
     )
+    assert conditions.has_temporal(clauses) is True
+    assert conditions.has_temporal(conditions.parse("mom_60 > 0; rsi_15 > rsi_60")) is False
 
 
 def test_was_true_window_boundaries_and_missing_values():
     cols = dict(
-        a=np.array([np.nan, np.nan, 10.0, 50.0, 50.0, 50.0, np.nan, np.nan]),
-        b=np.array([20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0, 20.0]),
+        a=np.array([50.0, 50.0, 10.0, 50.0, 50.0, 50.0, np.nan, 50.0, 50.0, 50.0]),
+        b=np.full(10, 20.0),
     )
-    # a < 20 holds only at index 2. With window=2, [max(0, t-2), t] covers index 2 for t in {2,3,4}.
+    # a < 20 holds only at index 2. With window=2, complete 3-row window [t-2, t]:
+    # t=0..1 lack 3 observations -> defined=False;
+    # t=2..4 include index 2 and all 3 rows finite -> match=True, defined=True;
+    # t=5 has [3,4,5] finite, no match -> match=False, defined=True;
+    # t=6..8 include NaN at index 6 -> match=False, defined=False;
+    # t=9 has [7,8,9] finite, no match -> match=False, defined=True.
     match, defined = conditions.evaluate(conditions.parse("was_true(a < 20, 2)"), cols.__getitem__)
-    assert match.tolist() == [False, False, True, True, True, False, False, False]
-    # Defined requires at least one finite row in [max(0, t-2), t]:
-    # t=0..1 are all NaN -> False; t=2..7 all include at least one finite row (idx 5 in [5..7]).
-    assert defined.tolist() == [False, False, True, True, True, True, True, True]
+    assert match.tolist() == [False, False, True, True, True, False, False, False, False, False]
+    assert defined.tolist() == [False, False, True, True, True, True, False, False, False, True]
 
-    # With window=1, t=7 has window [6,7] which are both NaN -> defined=False!
+    # Missing current or historical values never count as a match or a defined miss.
+    for series, expected_m, expected_d in (
+        (np.array([0.0, np.nan]), [False, False], [False, False]),
+        (np.array([1.0, np.nan]), [False, False], [False, False]),
+        (np.array([np.nan, 0.0]), [False, False], [False, False]),
+        (np.array([np.nan, 1.0]), [False, False], [False, False]),
+        (np.array([1.0, 0.0]), [False, True], [False, True]),
+        (np.array([0.0, 0.0]), [False, False], [False, True]),
+    ):
+        m, d = conditions.evaluate(conditions.parse("was_true(x > 0, 1)"), lambda _, s=series: s)
+        assert m.tolist() == expected_m and d.tolist() == expected_d
+
+    # Feature-to-feature inner clause with window=1.
     m1, d1 = conditions.evaluate(conditions.parse("was_true(a < b, 1)"), cols.__getitem__)
-    assert m1.tolist() == [False, False, True, True, False, False, False, False]
-    assert d1.tolist() == [False, False, True, True, True, True, True, False]
+    assert m1.tolist() == [False, False, True, True, False, False, False, False, False, False]
+    assert d1.tolist() == [False, True, True, True, True, True, False, False, True, True]
 
     # window=0 checks only the current index.
     m0, d0 = conditions.evaluate(conditions.parse("was_true(a < 20, 0)"), cols.__getitem__)
-    assert m0.tolist() == [False, False, True, False, False, False, False, False]
-    assert d0.tolist() == [False, False, True, True, True, True, False, False]
+    assert m0.tolist() == [False, False, True, False, False, False, False, False, False, False]
+    assert d0.tolist() == [True, True, True, True, True, True, False, True, True, True]
 
 
 def test_crossed_above_and_crossed_below_threshold_and_feature():
@@ -217,28 +234,57 @@ def test_crossed_above_and_crossed_below_threshold_and_feature():
 
 def test_flipped_detects_causal_transitions_within_window():
     cols = dict(
-        flag=np.array([np.nan, 1.0, 0.0, 1.0, 1.0, 1.0, np.nan, 1.0, np.nan]),
+        flag=np.array([0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, np.nan, 1.0, 0.0, 1.0, 1.0]),
     )
-    # Transitions from finite != 1 to == 1 happen ONLY at index 3 (0 -> 1).
-    # Index 1 (nan -> 1) and index 7 (nan -> 1) are NOT flips from a finite value.
+    # Complete-window semantics for flipped(flag, 1, 2): requires all 3 transition pairs
+    # at [t-2, t-1, t] to be finite (i.e. flag[t-3..t] all finite).
+    # Transitions from finite != 1 to == 1 happen at index 3 (0 -> 1) and index 10 (0 -> 1).
+    # Index 8 (nan -> 1) is NOT a flip from a finite value.
     m, d = conditions.evaluate(conditions.parse("flipped(flag, 1, 2)"), cols.__getitem__)
-    # t=0:[0] no pair -> d=F; t=1:[0..1] pair(0,1) has nan -> d=F;
-    # t=2:[0..2] pair(1,2) finite -> d=T, m=F;
-    # t=3:[1..3] flip at 3 -> d=T, m=T;
-    # t=4:[2..4] flip at 3 in window -> d=T, m=T;
-    # t=5:[3..5] flip at 3 in window -> d=T, m=T;
-    # t=6:[4..6] pair(4,5) finite -> d=T, m=F (3 fell out);
-    # t=7:[5..7] index 5 has finite pair(4,5) -> d=T, m=F;
-    # t=8:[6..8] pairs(5,6), (6,7), (7,8) all have nan -> d=F, m=F!
-    assert m.tolist() == [False, False, False, True, True, True, False, False, False]
-    assert d.tolist() == [False, False, True, True, True, True, True, True, False]
+    # t=0..2: pair_known[0]=F -> d=F
+    # t=3: pairs (0,1),(1,2),(2,3) all finite, flip at 3 -> d=T, m=T
+    # t=4: pairs (1,2),(2,3),(3,4) all finite, flip at 3 -> d=T, m=T
+    # t=5: pairs (2,3),(3,4),(4,5) all finite, flip at 3 -> d=T, m=T
+    # t=6: pairs (3,4),(4,5),(5,6) all finite, no flip -> d=T, m=F
+    # t=7..10: NaN at index 7 breaks pairs (6,7) and (7,8) -> d=F through t=10
+    # t=11: pairs (8,9),(9,10),(10,11) all finite, flip at 10 in [9,10,11] -> d=T, m=T
+    assert m.tolist() == [
+        False,
+        False,
+        False,
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+    ]
+    assert d.tolist() == [
+        False,
+        False,
+        False,
+        True,
+        True,
+        True,
+        True,
+        False,
+        False,
+        False,
+        False,
+        True,
+    ]
 
     # rows= slices AFTER temporal evaluation so window semantics remain intact.
     ms, ds = conditions.evaluate(
-        conditions.parse("flipped(flag, 1, 2)"), cols.__getitem__, rows=np.array([2, 3, 5, 6, 8])
+        conditions.parse("flipped(flag, 1, 2)"),
+        cols.__getitem__,
+        rows=np.array([2, 3, 5, 6, 8, 11]),
     )
-    assert ms.tolist() == [False, True, True, False, False]
-    assert ds.tolist() == [True, True, True, True, False]
+    assert ms.tolist() == [False, True, True, False, False, True]
+    assert ds.tolist() == [False, True, True, True, False, True]
 
 
 def test_all_temporal_operators_are_strictly_causal():

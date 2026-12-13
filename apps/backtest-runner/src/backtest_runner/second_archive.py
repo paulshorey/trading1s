@@ -235,15 +235,15 @@ def _build(sources, root, through, first_source):
             if folder.exists():
                 meta = json.loads((folder / "day.json").read_text())
                 if (
-                    digest(folder / "rows.npz") != meta["rows_sha"]
+                    not (folder / "rows.npz").is_file()
+                    or not (folder / "state.npz").is_file()
+                    or not (folder / "pivots.npz").is_file()
+                    or not isinstance(meta.get("rows_sha"), str)
+                    or not isinstance(meta.get("state_sha"), str)
+                    or not isinstance(meta.get("pivots_sha"), str)
+                    or digest(folder / "rows.npz") != meta["rows_sha"]
                     or digest(folder / "state.npz") != meta["state_sha"]
-                    or (
-                        "pivots_sha" in meta
-                        and (
-                            not (folder / "pivots.npz").is_file()
-                            or digest(folder / "pivots.npz") != meta["pivots_sha"]
-                        )
-                    )
+                    or digest(folder / "pivots.npz") != meta["pivots_sha"]
                 ):
                     raise ValueError("Corrupt decision partition")
                 # Restore only the final cached day before processing new data.

@@ -75,6 +75,7 @@ def _make_seconds_revision(
     day: str = "2021-11-22",
     rows_value: int = 1,
     include_state: bool = True,
+    include_pivots: bool = False,
     write_current: bool = True,
 ) -> tuple[Path, str]:
     prod_dir = store / product
@@ -92,6 +93,10 @@ def _make_seconds_revision(
         state_path = part_dir / "state.npz"
         np.savez(state_path, daily_bars=np.full((2, 4), rows_value, dtype=np.int64))
         day_meta["state_sha"] = digest(state_path)
+    if include_pivots:
+        pivots_path = part_dir / "pivots.npz"
+        np.savez(pivots_path, price_high_15=np.full(2, rows_value, dtype=np.int64))
+        day_meta["pivots_sha"] = digest(pivots_path)
     (part_dir / "day.json").write_text(json.dumps(day_meta))
     spec = dict(
         format=FORMAT,
@@ -497,3 +502,34 @@ def test_prune_data_apply_aborts_when_candidate_changes_or_writer_active(tmp_pat
     assert any("quarantined at" in w for w in res3["warnings"])
     assert not dup3.exists()
     assert len(list(root3.glob(".prune-staging-seconds-951a835-*"))) == 1
+
+
+def test_prune_data_verifies_pivots_sidecar_and_preserves_corrupt_copy(tmp_path):
+    root = tmp_path / "research_pivots"
+    active_prod, _ = _make_seconds_revision(
+        root / "seconds", "GC", day="2021-11-22", rows_value=7, include_pivots=True
+    )
+    dup = root / "seconds-951a835"
+    dup_prod, _ = _make_seconds_revision(
+        dup, "GC", day="2021-11-22", rows_value=7, include_pivots=True
+    )
+
+    # Corrupt pivots.npz in the duplicate must preserve the duplicate.
+    dup_pivots = dup_prod / "2021-11-22" / "pivots.npz"
+    valid_bytes = dup_pivots.read_bytes()
+    dup_pivots.write_bytes(b"corrupt")
+    assert prune_data.prune_research_data(root, apply=True)["deleted_count"] == 0
+    assert dup.exists()
+
+    # Corrupt pivots.npz in active must also preserve the duplicate.
+    dup_pivots.write_bytes(valid_bytes)
+    active_pivots = active_prod / "2021-11-22" / "pivots.npz"
+    active_pivots.write_bytes(b"corrupt")
+    assert prune_data.prune_research_data(root, apply=True)["deleted_count"] == 0
+    assert dup.exists()
+
+    # After restoring valid pivots.npz, the verified duplicate is deleted cleanly.
+    active_pivots.write_bytes(valid_bytes)
+    res = prune_data.prune_research_data(root, apply=True)
+    assert res["deleted_count"] == 1
+    assert not dup.exists()
