@@ -54,6 +54,25 @@ export function causalViewEnd(
   return span.start + Math.floor(Math.min(offset, span.end - span.start));
 }
 
+/**
+ * Restore an explicit `[start, end]` URL range into chart axis coordinates without
+ * allowing `TimeChartEngine.clamp()`'s minimum span to advance the right edge `u1`
+ * past the saved causal cutoff. Any missing width is reconstructed on the left using
+ * the negative-coordinate padding `TimeChartEngine` already allows.
+ */
+export function restoreTimelineView(
+  axis: Pick<TradingAxis, "total" | "toU">,
+  start: number,
+  end: number,
+  minSpan = 10,
+): View {
+  const u1 = axis.toU(end);
+  const rawU0 = axis.toU(start);
+  const least = Math.min(Math.max(1, axis.total), minSpan);
+  const u0 = u1 - rawU0 < least ? u1 - least : rawU0;
+  return { u0, u1 };
+}
+
 export function buildSymbolSpans(
   sessions: readonly Pick<Session, "symbol" | "segments">[],
 ): SymbolSpan[] {

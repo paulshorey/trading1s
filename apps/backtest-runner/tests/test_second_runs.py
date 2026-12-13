@@ -1339,7 +1339,7 @@ const loadTs = async (p) => {
   }).outputText;
   return import("data:text/javascript;base64," + Buffer.from(js, "utf8").toString("base64"));
 };
-const [{ causalViewEnd }, { TradingAxis }] = await Promise.all([
+const [{ causalViewEnd, restoreTimelineView }, { TradingAxis }] = await Promise.all([
   loadTs(overlaysPath),
   loadTs(axisPath),
 ]);
@@ -1356,6 +1356,10 @@ assert.equal(causalViewEnd(axis, { u1: 61.0 }), 2001);
 assert.equal(causalViewEnd(axis, { u1: 61.8 }), 2001);
 assert.equal(causalViewEnd(axis, { u1: 120.0 }), 2060);
 assert.equal(causalViewEnd(axis, { u1: 125.0 }), 2060);
+assert.deepEqual(restoreTimelineView(axis, 1000, 1005, 10), { u0: -5, u1: 5 });
+assert.deepEqual(restoreTimelineView(axis, 1000, 1007, 10), { u0: -3, u1: 7 });
+assert.deepEqual(restoreTimelineView(axis, 1030, 1035, 10), { u0: 25, u1: 35 });
+assert.deepEqual(restoreTimelineView(axis, 1000, 1050, 10), { u0: 0, u1: 50 });
 """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script, str(overlays_ts), str(axis_ts)],

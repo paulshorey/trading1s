@@ -431,7 +431,7 @@ export function Explorer({
     ),
   ]);
   const [cursor, setCursor] = useState<number | null>(null);
-  const [pinned, setPinned] = useState<number | null>(() => {
+  const [rawPinned, setPinned] = useState<number | null>(() => {
     const v = Number(hash.get("at"));
     return Number.isFinite(v) && v > 0 ? Math.trunc(v) : null;
   });
@@ -604,6 +604,13 @@ export function Explorer({
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
   const causalEnd = Math.max(start + 1, causalViewEnd(axis, view));
   const pivotEnd = causalViewEnd(axis, view);
+  const pinned = rawPinned !== null && rawPinned <= pivotEnd ? rawPinned : null;
+
+  useEffect(() => {
+    if (rawPinned !== null && rawPinned > pivotEnd) {
+      setPinned(null);
+    }
+  }, [rawPinned, pivotEnd]);
 
   const pricePivotsResult = useData<PivotsResponse>(
     pivotFrame && pivotEnd > start
@@ -876,8 +883,12 @@ export function Explorer({
     }
     return null;
   }, [blocks, pivotEnd]);
-  const hoverPoint =
+  const hoverCandidate =
     pinned === null && cursor !== null ? lookup[cursor] : undefined;
+  const hoverPoint =
+    hoverCandidate && hoverCandidate.b.t[hoverCandidate.i] <= pivotEnd
+      ? hoverCandidate
+      : undefined;
 
   const toggle = (name: string) =>
     setSelected((s) =>
@@ -1656,9 +1667,10 @@ export function Explorer({
             if (c?.index === null || c?.index === undefined) return;
             const clicked = lookup[c.index];
             if (!clicked) return;
+            const ts = clicked.b.t[clicked.i];
+            if (ts > pivotEnd) return;
             cancelStep();
             setFlash("");
-            const ts = clicked.b.t[clicked.i];
             setPinned((prev) => (prev === ts ? null : ts));
           }}
           label="One-second decision chart"

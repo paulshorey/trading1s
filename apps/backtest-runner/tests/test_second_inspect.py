@@ -1338,6 +1338,19 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
         np.savez(dst, **arrays)
         pivots_dst = dst_dir / "pivots.npz"
         if day == "2021-11-22":
+            p_hi_1 = np.array(
+                [
+                    (
+                        (day1_start + 8) * SECOND,
+                        (day1_start + 4) * SECOND,
+                        (day1_start + 8) * SECOND,
+                        1800.8,
+                        0.2,
+                        1,
+                    )
+                ],
+                dtype=RECORD,
+            )
             p_hi = np.array(
                 [
                     (
@@ -1391,9 +1404,12 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
                 dtype=RECORD,
             )
         else:
-            p_hi = p_lo = r_hi = r_lo = np.empty(0, dtype=RECORD)
+            p_hi_1 = p_hi = p_lo = r_hi = r_lo = np.empty(0, dtype=RECORD)
+        p_lo_1 = np.empty(0, dtype=RECORD)
         np.savez_compressed(
             pivots_dst,
+            price_high_1=p_hi_1,
+            price_low_1=p_lo_1,
             price_high_15=p_hi,
             price_low_15=p_lo,
             rsi_high_15=r_hi,

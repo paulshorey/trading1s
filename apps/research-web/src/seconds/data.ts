@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { TradingAxis, type View } from "@lib/research-charts";
 import { api } from "@/api";
+import { restoreTimelineView } from "@/seconds/overlays";
 
 export type Pins = Record<string, string>;
 export type Feature = {
@@ -365,6 +366,7 @@ export function useData<T>(url: string | null) {
 export function useTimelineView(
   sessions: Session[],
   initialHash?: URLSearchParams,
+  minSpan = 10,
 ) {
   const [hash] = useState(
     () => initialHash ?? parseExplorerHash(location.hash),
@@ -387,14 +389,14 @@ export function useTimelineView(
       end > axis.spans[0].start &&
       t < axis.spans[axis.spans.length - 1].end
     )
-      return { u0: axis.toU(t), u1: axis.toU(end) };
+      return restoreTimelineView(axis, t, end, minSpan);
     const session =
       sessions.find((s) => s.status === "post_roll") ??
       sessions.find((s) => s.status === "active") ??
       sessions[0];
     const mid = axis.toU(session.segments[0][0]);
     return { u0: Math.max(0, mid - 450), u1: Math.min(axis.total, mid + 450) };
-  }, [sessions, axis, hash]);
+  }, [sessions, axis, hash, minSpan]);
   return { axis, hash, initial };
 }
 

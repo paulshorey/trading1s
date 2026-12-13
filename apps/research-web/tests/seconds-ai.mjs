@@ -281,7 +281,7 @@ try {
       if (!fracBox) {
         failures.push("fracPage plot boundingBox unavailable");
       } else {
-        const fPlotW = fracBox.width - 72;
+        const fPlotW = fracBox.width - 64;
         const fMidY = fracBox.y + fracBox.height * 0.25;
         const fracWinResp = fracPage.waitForResponse(
           (r) =>
@@ -325,6 +325,20 @@ try {
         if (fracOrigTexts.includes("HL")) {
           failures.push(
             `fractional right edge (~+44.6) leaked unconfirmed HL (${JSON.stringify(fracOrigTexts)})`,
+          );
+        }
+
+        // R1a) Click the visible partial rightmost candle ending at +45: must NOT pin +45!
+        await fracPage.mouse.click(fracBox.x + fPlotW - 2, fMidY);
+        await fracPage.waitForTimeout(120);
+        if (
+          (await fracPage
+            .locator(".decision-readout")
+            .getByRole("button", { name: /Pinned/ })
+            .count()) !== 0
+        ) {
+          failures.push(
+            "clicking partially visible future candle (+45) pinned past causal cutoff (+44)",
           );
         }
 
@@ -459,6 +473,295 @@ try {
         await fracPage.goto(confirmedUrl, { waitUntil: "domcontentloaded" });
         await fracPage.waitForFunction(() =>
           (window.__pivotTexts || []).includes("HL"),
+        );
+
+        // R1b) Pin +45 while visible, then Shift-drag back to ~+44.6: the existing pin past
+        //      the causal cutoff must clear so Copy for AI / Snapshot and Tags never leak +45
+        //      or fail validation.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 50),
+            at: String(day1Start + 45),
+            c: "rsi_15",
+            pv: "15",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage
+          .locator(".decision-readout")
+          .getByRole("button", { name: /Pinned/ })
+          .waitFor();
+        const pinPanWinResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/window") &&
+            r.url().includes(`end=${day1Start + 45}`) &&
+            r.status() === 200,
+        );
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + 1, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * (44.6 / 50), fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await pinPanWinResp;
+        await fracPage.waitForTimeout(320);
+        if (
+          (await fracPage
+            .locator(".decision-readout")
+            .getByRole("button", { name: /Pinned/ })
+            .count()) !== 0
+        ) {
+          failures.push(
+            "existing pin at +45 stayed active after zooming right edge before +45",
+          );
+        }
+        const postPanHash = await fracPage.evaluate(() => {
+          const h = new URLSearchParams(location.hash.slice(1));
+          return { b: Number(h.get("b")), at: h.get("at") };
+        });
+        if (postPanHash.b !== day1Start + 44 || postPanHash.at !== null) {
+          failures.push(
+            `hash still exported future pin after panning back (${JSON.stringify(postPanHash)})`,
+          );
+        }
+        const copyInspectResp = fracPage.waitForResponse(
+          (r) => r.url().includes("/api/seconds/inspect") && r.status() === 200,
+        );
+        await fracPage
+          .getByRole("button", { name: "Copy for AI", exact: true })
+          .click();
+        const copySnap = await copyInspectResp.then((r) => r.json());
+        if (
+          copySnap.meta.end !== day1Start + 44 ||
+          (copySnap.point && copySnap.point.t > day1Start + 44)
+        ) {
+          failures.push(
+            `Copy for AI exported focus beyond causal cutoff (${JSON.stringify({ end: copySnap.meta.end, pointT: copySnap.point?.t })})`,
+          );
+        }
+        await fracPage.keyboard.press("Escape");
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("pin_pan_cutoff");
+        await fracPage
+          .getByLabel("Pattern note")
+          .fill("Saved after panning past pin");
+        const savePostPanAnn = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const savedPostPan = await savePostPanAnn.then((r) => r.json());
+        if (
+          savedPostPan.end !== day1Start + 44 ||
+          savedPostPan.at > day1Start + 44
+        ) {
+          failures.push(
+            `Tag saved after panning past pin leaked future focus (${JSON.stringify(savedPostPan)})`,
+          );
+        }
+        const delPostPanResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Saved after panning past pin" })
+          .locator(".ai-ann-del")
+          .click();
+        await delPostPanResp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // R2) Short view at the beginning of the dataset (u0=-5, u1=5 -> [T, T+5]) with a
+        //     1m pivot confirmed at T+8 (between T+5 and T+10): original panned view, reload,
+        //     Snapshot link, and Tag link must all preserve right edge T+5 and hide HH;
+        //     advancing to T+8 reveals HH.
+        const startBoundaryUrl = `${base}/signals/#${new URLSearchParams({
+          p: "GC",
+          a: String(day1Start),
+          b: String(day1Start + 10),
+          c: "rsi_15",
+          pv: "1",
+          pins: JSON.stringify({ GC: revB }),
+        })}`;
+        await fracPage.goto("about:blank");
+        await fracPage.goto(startBoundaryUrl, {
+          waitUntil: "domcontentloaded",
+        });
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HH"),
+        );
+        // Drag right by >55% of plotW so TimeChartEngine clamps against left slack (-5..5).
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.2, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.85, fMidY, {
+          steps: 4,
+        });
+        await fracPage.mouse.up();
+        await fracPage.waitForTimeout(320);
+
+        const startHash = await fracPage.evaluate(() => {
+          const h = new URLSearchParams(location.hash.slice(1));
+          return {
+            a: Number(h.get("a")),
+            b: Number(h.get("b")),
+            url: location.href,
+          };
+        });
+        if (startHash.b !== day1Start + 5) {
+          failures.push(
+            `left-boundary short view expected b=${day1Start + 5}, got ${startHash.b}`,
+          );
+        }
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + 25, fMidY);
+        await fracPage.waitForTimeout(150);
+        const startOrigTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (startOrigTexts.includes("HH")) {
+          failures.push(
+            `left-boundary short view [T, T+5] leaked T+8 HH (${JSON.stringify(startOrigTexts)})`,
+          );
+        }
+
+        // Snapshot at [T, T+5].
+        await fracPage
+          .getByRole("button", { name: "Snapshot", exact: true })
+          .click();
+        await fracPage
+          .getByRole("button", { name: "Build & Copy Markdown" })
+          .click();
+        const startSnapPreview = fracPage.getByLabel(
+          "Snapshot Markdown preview",
+        );
+        await startSnapPreview.waitFor();
+        const startSnapMd = await startSnapPreview.inputValue();
+        const startSnapMatch = startSnapMd.match(
+          /\*\*Explorer URL:\*\*\s*(\S+)/,
+        );
+        const startSnapUrl = startSnapMatch ? startSnapMatch[1] : "";
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // Tag at [T, T+5] -> reopen -> verify HH stays hidden and b stays T+5.
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("start_boundary");
+        await fracPage.getByLabel("Pattern note").fill("Start boundary T+5");
+        const saveStartAnn = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const startAnn = await saveStartAnn.then((r) => r.json());
+        if (startAnn.end !== day1Start + 5) {
+          failures.push(
+            `left-boundary Tag saved end=${startAnn.end} instead of ${day1Start + 5}`,
+          );
+        }
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage
+          .locator(".ai-ann-jump", { hasText: "Start boundary T+5" })
+          .click();
+        await fracPage.waitForTimeout(250);
+        const startTagTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        const startTagB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        if (startTagB !== day1Start + 5 || startTagTexts.includes("HH")) {
+          failures.push(
+            `reopening start-boundary Tag advanced cutoff or leaked HH (b=${startTagB}, texts=${JSON.stringify(startTagTexts)})`,
+          );
+        }
+        const delStartResp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Start boundary T+5" })
+          .locator(".ai-ann-del")
+          .click();
+        await delStartResp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        // Reload current hash -> b stays T+5 and HH stays hidden.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(startHash.url, { waitUntil: "domcontentloaded" });
+        await fracPage.waitForTimeout(250);
+        const reloadedStartB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const reloadedStartTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (
+          reloadedStartB !== day1Start + 5 ||
+          reloadedStartTexts.includes("HH")
+        ) {
+          failures.push(
+            `reloading start-boundary hash advanced cutoff or leaked HH (b=${reloadedStartB}, texts=${JSON.stringify(reloadedStartTexts)})`,
+          );
+        }
+
+        // Reopen Snapshot link -> b stays T+5 and HH stays hidden.
+        if (startSnapUrl) {
+          await fracPage.goto("about:blank");
+          await fracPage.goto(startSnapUrl, { waitUntil: "domcontentloaded" });
+          await fracPage.waitForTimeout(250);
+          const snapStartB = await fracPage.evaluate(() =>
+            Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+          );
+          const snapStartTexts = await fracPage.evaluate(() => [
+            ...window.__pivotTexts,
+          ]);
+          if (snapStartB !== day1Start + 5 || snapStartTexts.includes("HH")) {
+            failures.push(
+              `reopening start-boundary Snapshot link advanced cutoff or leaked HH (b=${snapStartB}, texts=${JSON.stringify(snapStartTexts)})`,
+            );
+          }
+        }
+
+        // Advance to T+8 -> HH appears!
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 8),
+            c: "rsi_15",
+            pv: "1",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HH"),
         );
       }
     } finally {
