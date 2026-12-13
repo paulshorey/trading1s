@@ -469,6 +469,60 @@ def test_periodic_checkpoints_month_end_resume_and_walkback_parity(tmp_path, mon
         )
     day1_json.write_text(orig_day1_text)
 
+    # 9. Retrying a failed extension after sibling materialization rediscovers the sibling
+    #    checkpoint in O(1) without replaying prior sessions.
+    dest_retry = tmp_path / f"retry_ext_{storage}"
+    prefix_path = second_archive.build(
+        [source_dir],
+        destination=dest_retry,
+        through="2021-12-01",
+        storage=storage,
+        checkpoint_mode="periodic",
+    )
+    prefix_manifest = json.loads(prefix_path.read_text())
+    prefix_day3_state_id = prefix_manifest["days"]["2021-12-01"]["id"]
+    full_day3_nostate_id = full["days"]["2021-12-01"]["id"]
+    assert prefix_day3_state_id != full_day3_nostate_id
+    current_before_ext = (dest_retry / "GC" / "current").read_text()
+
+    monkeypatch.setattr(second_archive.np, "savez_compressed", fail_on_state)
+    with pytest.raises(OSError, match="simulated checkpoint write failure"):
+        second_archive.build(
+            [source_dir],
+            destination=dest_retry,
+            through="2021-12-02",
+            storage=storage,
+            checkpoint_mode="periodic",
+        )
+    monkeypatch.setattr(second_archive.np, "savez_compressed", real_savez)
+
+    # Prior publication stays current and readable; both physical variants of 2021-12-01 exist.
+    assert (dest_retry / "GC" / "current").read_text() == current_before_ext
+    assert (dest_retry / "GC" / prefix_day3_state_id / "state.npz").is_file()
+    assert (dest_retry / "GC" / full_day3_nostate_id / "day.json").is_file()
+    assert not (dest_retry / "GC" / full_day3_nostate_id / "state.npz").exists()
+    assert (
+        len(
+            second_data.Dataset(dest_retry, "GC", {"GC": prefix_path.stem})
+            .day("2021-12-01", ["rsi_15"])
+            .raw
+        )
+        == 900
+    )
+
+    # Retry reads ONLY the newly appended 2021-12-02 session and converges to full bit-for-bit.
+    read_calls.clear()
+    retried_path = second_archive.build(
+        [source_dir],
+        destination=dest_retry,
+        through="2021-12-02",
+        storage=storage,
+        checkpoint_mode="periodic",
+    )
+    assert read_calls == ["2021-12-02"]
+    assert retried_path.stem == full_path.stem
+    assert json.loads(retried_path.read_text()) == full
+
 
 def test_periodic_checkpoints_year_end_transition(tmp_path, monkeypatch):
     days = ("2021-12-30", "2021-12-31", "2022-01-03")

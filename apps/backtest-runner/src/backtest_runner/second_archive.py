@@ -261,7 +261,7 @@ def _materialize_without_state(root, alt_folder, alt_meta, folder, key, rows_nam
     return meta
 
 
-def _restore_streams(root, days, history):
+def _restore_streams(root, days, history, storage):
     streams = {}
     replay_start = 0
     for idx in range(len(history) - 1, -1, -1):
@@ -271,11 +271,14 @@ def _restore_streams(root, days, history):
             streams = _load_checkpoint_streams(root / last["id"] / "state.npz", last)
             replay_start = idx + 1
             break
-        if entry.get("state_source") is not None:
-            state_path, state_meta = entry["state_source"]
-            streams = _load_checkpoint_streams(state_path, state_meta)
-            replay_start = idx + 1
-            break
+        alt_key = entry.get("alt_state_key")
+        if alt_key is not None:
+            alt_folder = root / alt_key
+            if alt_folder.exists():
+                alt_meta = _verify_cached_partition(alt_folder, storage, True, expected_id=alt_key)
+                streams = _load_checkpoint_streams(alt_folder / "state.npz", alt_meta)
+                replay_start = idx + 1
+                break
     for entry in history[replay_start:]:
         ends = session_clock(entry["info"])
         active = {}
@@ -444,27 +447,25 @@ def _build(sources, root, through, first_source, *, storage="npz", checkpoint_mo
             )
             write_state = _should_write_state(day, following, final_day, checkpoint_mode)
             key = fingerprint([logical_key, write_state])
+            alt_state_key = fingerprint([logical_key, True]) if not write_state else None
             folder = root / key
-            state_source = None
             if folder.exists():
                 meta = _verify_cached_partition(folder, storage, write_state, expected_id=key)
                 # Restore only when needed before processing uncached data.
                 streams = None
             else:
-                alt_key = fingerprint([logical_key, True]) if not write_state else None
-                alt_folder = root / alt_key if alt_key is not None else None
+                alt_folder = root / alt_state_key if alt_state_key is not None else None
                 if alt_folder is not None and alt_folder.exists():
                     alt_meta = _verify_cached_partition(
-                        alt_folder, storage, True, expected_id=alt_key
+                        alt_folder, storage, True, expected_id=alt_state_key
                     )
                     meta = _materialize_without_state(
                         root, alt_folder, alt_meta, folder, key, rows_name
                     )
-                    state_source = (alt_folder / "state.npz", alt_meta)
                     streams = None
                 else:
                     if streams is None:
-                        streams = _restore_streams(root, days, history)
+                        streams = _restore_streams(root, days, history, storage)
                     with tempfile.TemporaryDirectory(dir=root) as tmp:
                         stage = Path(tmp) / "build"
                         stage.mkdir()
@@ -560,7 +561,7 @@ def _build(sources, root, through, first_source, *, storage="npz", checkpoint_mo
                     front=front,
                     cutoffs=cutoffs,
                     tick=tick,
-                    state_source=state_source,
+                    alt_state_key=alt_state_key,
                 )
             )
             previous, prior_info, prior_parts, prior_mappings = day, info, day_parts, mappings

@@ -233,7 +233,7 @@ class Dataset:
         )
 
     def session_warmup(self, day, required):
-        """Explain prior-session dependencies using only the previous delivery checkpoint."""
+        """Explain prior-session dependencies from pinned warmup counts or legacy checkpoints."""
         keys = set(required).intersection(SESSION_HISTORY)
         meta = self.spec["days"][day]
         if not keys or not meta["delivery"]:
