@@ -791,6 +791,26 @@ try {
           );
         }
 
+        // Wheel zoom-in at minimum span on restored [T, T+3] must NOT snap right edge forward
+        // to T+5 or reveal the T+4 LL pivot.
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.7, fMidY);
+        await fracPage.mouse.wheel(0, -240);
+        await fracPage.waitForTimeout(250);
+        const postWheelB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const postWheelTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (postWheelB !== day1Start + 3 || postWheelTexts.includes("LL")) {
+          failures.push(
+            `wheel zoom-in on restored [T, T+3] advanced cutoff or leaked T+4 LL (b=${postWheelB}, texts=${JSON.stringify(postWheelTexts)})`,
+          );
+        }
+
         // Snapshot at [T, T+3] -> reopen -> stays at T+3 and hides LL.
         await fracPage
           .getByRole("button", { name: "Snapshot", exact: true })
@@ -911,6 +931,72 @@ try {
         await fracPage.waitForFunction(() =>
           (window.__pivotTexts || []).includes("LL"),
         );
+
+        // R1c) Short Shift-drag selection (< minSpan=10s) ending before HL confirmation (+45):
+        //      from [0, 50], select [+38, +43] (5s span). Engine must anchor expansion to the
+        //      selected right edge (+43 -> [+33, +43]) instead of expanding right to +48,
+        //      keeping HL (confirmed +45, level 1825.0) hidden and Price unscaled until the
+        //      user deliberately pans forward across +45.
+        await fracPage.goto("about:blank");
+        await fracPage.goto(basePivotUrl, { waitUntil: "domcontentloaded" });
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HL"),
+        );
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + fPlotW * (38 / 50), fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * (43 / 50), fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await fracPage.waitForTimeout(350);
+        const shortSelB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + 25, fMidY);
+        await fracPage.waitForTimeout(150);
+        const shortSelTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        const shortSelScaled = shortSelTexts.some((t) => {
+          const n = Number(t);
+          return Number.isFinite(n) && n >= 1815 && n <= 1835;
+        });
+        if (
+          shortSelB > day1Start + 43 ||
+          shortSelTexts.includes("HL") ||
+          shortSelScaled
+        ) {
+          failures.push(
+            `short Shift-drag selection [+38, +43] expanded past +43 or leaked HL/y-scale (b=${shortSelB}, scaled=${shortSelScaled}, texts=${JSON.stringify(shortSelTexts)})`,
+          );
+        }
+        // Deliberate zoom-out anchored near the left keeps extreme (+35) on-screen while
+        // advancing the right edge past +45 -> HL and Price y-scale (1825.0) both return!
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.15, fMidY);
+        await fracPage.mouse.wheel(0, 360);
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("HL"),
+        );
+        const afterPanForwardTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        const afterPanScaled = afterPanForwardTexts.some((t) => {
+          const n = Number(t);
+          return Number.isFinite(n) && n >= 1815 && n <= 1835;
+        });
+        if (!afterPanScaled) {
+          failures.push(
+            `deliberate forward pan after short Shift-drag did not re-expand Price y-scale (${JSON.stringify(afterPanForwardTexts)})`,
+          );
+        }
       }
     } finally {
       await fracPage.close();

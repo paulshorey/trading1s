@@ -239,20 +239,25 @@ export class TimeChartEngine {
   private clamp(view: View, preserveRight = false): View {
     const total = Math.max(1, this.axis.total);
     const least = Math.min(total, this.options.minSpan ?? 30);
-    let span = Math.max(least, Math.min(view.u1 - view.u0, total * 1.2));
+    const rawSpan = view.u1 - view.u0;
+    let span = Math.max(least, Math.min(rawSpan, total * 1.2));
     if (!Number.isFinite(span)) span = total;
     const slack = span * 0.5;
+    const desiredU0 =
+      preserveRight && Number.isFinite(rawSpan) && rawSpan < span
+        ? view.u1 - span
+        : view.u0;
     const minU0 =
       preserveRight && view.u1 > 0 && view.u1 < slack
         ? Math.min(-slack, view.u1 - span)
         : -slack;
-    const u0 = Math.max(minU0, Math.min(view.u0, total + slack - span));
+    const u0 = Math.max(minU0, Math.min(desiredU0, total + slack - span));
     return { u0, u1: u0 + span };
   }
 
-  private userView(view: View) {
+  private userView(view: View, preserveRight = false) {
     cancelAnimationFrame(this.animation);
-    this.view = this.clamp(view);
+    this.view = this.clamp(view, preserveRight);
     this.invalidate(true);
     this.options.onView?.(this.getView(), false);
     clearTimeout(this.settle);
@@ -1102,10 +1107,12 @@ export class TimeChartEngine {
     const span = from.u1 - from.u0;
     const allowed = this.clamp({ u0: 0, u1: span * factor });
     const k = (allowed.u1 - allowed.u0) / span;
-    this.userView({
+    if (Math.abs(k - 1) < 1e-9) return;
+    const next = {
       u0: anchor - (anchor - from.u0) * k,
       u1: anchor + (from.u1 - anchor) * k,
-    });
+    };
+    this.userView(next, factor < 1 && next.u1 <= from.u1 + 1e-9);
   }
 
   private onDown = (event: PointerEvent) => {
