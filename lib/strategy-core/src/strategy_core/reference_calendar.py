@@ -515,26 +515,6 @@ def edition() -> str:
     return digest.hexdigest()
 
 
-def clear_caches() -> None:
-    """Drop cached calendar tables after reference CSV files change on disk."""
-    for fn in (
-        products,
-        product_term,
-        _templates,
-        _exceptions,
-        _year_segments,
-        event_types,
-        _rules,
-        _dated,
-        _venue_days,
-        _scope_segments,
-        _event_year,
-        _instants,
-        contracts,
-    ):
-        fn.cache_clear()
-
-
 def problems(start: date = FIRST, end: date = LAST) -> list[str]:
     """Check every file against the others and resolve every row. An empty list passes."""
     if start > end:

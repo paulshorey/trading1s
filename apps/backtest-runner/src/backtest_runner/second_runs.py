@@ -107,12 +107,15 @@ def _validate_exit_reasons(raw) -> dict[str, int] | None:
     return out
 
 
-def _validate_run_report(run_dir: Path) -> tuple[dict, Path, date, date, dict[str, str]]:
+def _validate_run_report(
+    run_dir: Path,
+) -> tuple[dict, bytes, Path, date, date, dict[str, str]]:
     run_file = run_dir / "run.json"
     trades_file = run_dir / "trades.jsonl"
     if not run_file.is_file() or not trades_file.is_file():
         raise FileNotFoundError(f"Replay run not found: {run_dir.name}")
-    report = json.loads(run_file.read_text())
+    run_bytes = run_file.read_bytes()
+    report = json.loads(run_bytes.decode("utf-8"))
     if not isinstance(report, dict):
         raise ValueError("Invalid replay run metadata")
     if report.get("format") != RUN_FORMAT or report.get("mode") != "replay":
@@ -131,7 +134,7 @@ def _validate_run_report(run_dir: Path) -> tuple[dict, Path, date, date, dict[st
         raise ValueError("Replay run has invalid side")
     if not isinstance(spec.get("condition"), str):
         raise ValueError("Replay run is missing condition")
-    return report, trades_file, start_d, end_d, pins
+    return report, run_bytes, trades_file, start_d, end_d, pins
 
 
 def _build_summary(run_dir: Path, report: dict, start_d: date, end_d: date, pins: dict[str, str]):
@@ -139,7 +142,15 @@ def _build_summary(run_dir: Path, report: dict, start_d: date, end_d: date, pins
     if "trades" not in report:
         raise ValueError("Replay run is missing trades")
     trades = _strict_int(report["trades"], "trades", minimum=0)
-    total_trades = _strict_int(report.get("total_trades", trades), "total_trades", minimum=0)
+    stop_vol = _optional_finite_float(spec.get("stop_vol"), "stop_vol")
+    target_vol = _optional_finite_float(spec.get("target_vol"), "target_vol")
+    is_bracket = stop_vol is not None or target_vol is not None
+    if is_bracket:
+        if "total_trades" not in report:
+            raise ValueError("Bracket replay run is missing total_trades")
+        total_trades = _strict_int(report["total_trades"], "total_trades", minimum=0)
+    else:
+        total_trades = _strict_int(report.get("total_trades", trades), "total_trades", minimum=0)
     if "net_ticks" not in report:
         raise ValueError("Replay run is missing net_ticks")
     net_ticks = _required_finite_float(report["net_ticks"], "net_ticks")
@@ -151,8 +162,6 @@ def _build_summary(run_dir: Path, report: dict, start_d: date, end_d: date, pins
         gross_ticks = net_ticks + trades * cost_ticks
     win_rate = _optional_finite_float(report.get("win_rate"), "win_rate")
     exit_reasons = _validate_exit_reasons(report.get("exit_reasons"))
-    stop_vol = _optional_finite_float(spec.get("stop_vol"), "stop_vol")
-    target_vol = _optional_finite_float(spec.get("target_vol"), "target_vol")
     return dict(
         id=run_dir.name,
         product=spec["product"],
@@ -228,10 +237,20 @@ def _calendar_segments_index(product: str, start_d: date, end_d: date) -> _Segme
 
 def _manifest_segments_index(
     store_root: Path, product: str, pin: str, start_iso: str, end_iso: str
-) -> _SegmentIndex:
-    from .second_data import manifest
+) -> tuple[_SegmentIndex, bytes]:
+    from .feature_archive import fingerprint
+    from .second_archive import FORMAT
 
-    spec = manifest(store_root, product, pin)
+    manifest_path = store_root / product / f"{pin}.json"
+    manifest_bytes = manifest_path.read_bytes()
+    spec = json.loads(manifest_bytes.decode("utf-8"))
+    if (
+        not isinstance(spec, dict)
+        or spec.get("format") != FORMAT
+        or spec.get("product") != product
+        or fingerprint(spec) != pin
+    ):
+        raise ValueError("Invalid decision dataset")
     days_map = spec.get("days")
     if not isinstance(days_map, dict):
         raise ValueError("Pinned dataset manifest is missing days")
@@ -242,7 +261,7 @@ def _manifest_segments_index(
             if not isinstance(segs, list):
                 raise ValueError("Pinned dataset manifest has invalid segments")
             by_day[day_iso] = [(int(lo), int(hi)) for lo, hi in segs]
-    return _index_segments(by_day)
+    return _index_segments(by_day), manifest_bytes
 
 
 @dataclass(frozen=True)
@@ -258,16 +277,12 @@ class _ValidatedRun:
     trade_symbols: tuple[str | None, ...]
 
 
-_CACHED_CAL_EDITION: str | None = None
+def _calendar_edition(cal_edition: str | None = None) -> str:
+    if cal_edition is not None:
+        return cal_edition
+    from .second_data import calendar_edition
 
-
-def _sync_calendar_edition(cal_edition: str | None = None) -> str:
-    global _CACHED_CAL_EDITION
-    edition = rc.edition() if cal_edition is None else cal_edition
-    if _CACHED_CAL_EDITION is not None and edition != _CACHED_CAL_EDITION:
-        rc.clear_caches()
-    _CACHED_CAL_EDITION = edition
-    return edition
+    return calendar_edition()
 
 
 def _validate_trade_timestamp(
@@ -308,7 +323,7 @@ def _load_validated_run_cached(
 ) -> _ValidatedRun:
     del run_file_id, trades_file_id, manifest_file_id, cal_edition
     run_dir = Path(run_dir_str)
-    report, trades_file, start_d, end_d, pins = _validate_run_report(run_dir)
+    report, run_bytes, trades_file, start_d, end_d, pins = _validate_run_report(run_dir)
     summary = _build_summary(run_dir, report, start_d, end_d, pins)
     spec = report["spec"]
     product = spec["product"]
@@ -323,109 +338,110 @@ def _load_validated_run_cached(
     )
 
     cal_index = _calendar_segments_index(product, start_d, end_d)
-    manifest_index = (
-        _manifest_segments_index(Path(store_root_str), product, pins[product], start_iso, end_iso)
-        if store_root_str is not None
-        else None
-    )
+    manifest_index: _SegmentIndex | None = None
+    manifest_bytes: bytes | None = None
+    if store_root_str is not None:
+        manifest_index, manifest_bytes = _manifest_segments_index(
+            Path(store_root_str), product, pins[product], start_iso, end_iso
+        )
 
     checked_days: set[str] = set()
     all_trades: list[dict] = []
 
-    with trades_file.open() as stream:
-        for raw_line in stream:
-            line = raw_line.strip()
-            if not line:
-                continue
-            raw = json.loads(line)
-            if not isinstance(raw, dict):
-                raise ValueError("Malformed trade entry")
-            day = raw.get("day")
-            if not isinstance(day, str):
-                raise ValueError("Trade entry is missing clearing date")
-            if day not in checked_days:
-                d = date.fromisoformat(day)
-                periods.research_dates("development", d, d)
-                if not (start_d <= d <= end_d):
-                    raise ValueError("Trade clearing date falls outside replay run range")
-                checked_days.add(day)
+    trades_bytes = trades_file.read_bytes()
+    for raw_line in trades_bytes.decode("utf-8").splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        raw = json.loads(line)
+        if not isinstance(raw, dict):
+            raise ValueError("Malformed trade entry")
+        day = raw.get("day")
+        if not isinstance(day, str):
+            raise ValueError("Trade entry is missing clearing date")
+        if day not in checked_days:
+            d = date.fromisoformat(day)
+            periods.research_dates("development", d, d)
+            if not (start_d <= d <= end_d):
+                raise ValueError("Trade clearing date falls outside replay run range")
+            checked_days.add(day)
 
-            side_raw = raw.get("side", default_side)
-            if isinstance(side_raw, bool) or side_raw not in (-1, 1):
-                raise ValueError("Trade entry has invalid side")
-            side = int(side_raw)
+        side_raw = raw.get("side", default_side)
+        if isinstance(side_raw, bool) or side_raw not in (-1, 1):
+            raise ValueError("Trade entry has invalid side")
+        side = int(side_raw)
 
-            decision_ns = _strict_int(raw.get("decision_ns"), "decision_ns")
-            entry_ns = _strict_int(raw.get("entry_ns"), "entry_ns")
-            exit_ns = _strict_int(raw.get("exit_ns"), "exit_ns")
-            if not (decision_ns <= entry_ns <= exit_ns):
-                raise ValueError("Trade timestamps are not chronological")
-            _validate_trade_timestamp(
-                decision_ns,
-                day=day,
-                label="decision_ns",
-                same_day=True,
-                cal_index=cal_index,
-                manifest_index=manifest_index,
-            )
-            _validate_trade_timestamp(
-                entry_ns,
-                day=day,
-                label="entry_ns",
-                same_day=True,
-                cal_index=cal_index,
-                manifest_index=manifest_index,
-            )
-            _validate_trade_timestamp(
-                exit_ns,
-                day=day,
-                label="exit_ns",
-                same_day=False,
-                cal_index=cal_index,
-                manifest_index=manifest_index,
-            )
+        decision_ns = _strict_int(raw.get("decision_ns"), "decision_ns")
+        entry_ns = _strict_int(raw.get("entry_ns"), "entry_ns")
+        exit_ns = _strict_int(raw.get("exit_ns"), "exit_ns")
+        if not (decision_ns <= entry_ns <= exit_ns):
+            raise ValueError("Trade timestamps are not chronological")
+        _validate_trade_timestamp(
+            decision_ns,
+            day=day,
+            label="decision_ns",
+            same_day=True,
+            cal_index=cal_index,
+            manifest_index=manifest_index,
+        )
+        _validate_trade_timestamp(
+            entry_ns,
+            day=day,
+            label="entry_ns",
+            same_day=True,
+            cal_index=cal_index,
+            manifest_index=manifest_index,
+        )
+        _validate_trade_timestamp(
+            exit_ns,
+            day=day,
+            label="exit_ns",
+            same_day=False,
+            cal_index=cal_index,
+            manifest_index=manifest_index,
+        )
 
-            net_ticks = _optional_finite_float(raw.get("net_ticks"), "net_ticks")
-            gross_ticks = _optional_finite_float(raw.get("gross_ticks"), "gross_ticks")
-            if gross_ticks is None and net_ticks is not None:
-                gross_ticks = net_ticks + cost_ticks
-            raw_entry_px = _optional_finite_float(raw.get("price"), "price")
-            entry_price = None if raw_entry_px is None else raw_entry_px / PX
-            if "exit_price" in raw:
-                exit_price = _px_to_float(raw.get("exit_price"), "exit_price")
+        net_ticks = _optional_finite_float(raw.get("net_ticks"), "net_ticks")
+        gross_ticks = _optional_finite_float(raw.get("gross_ticks"), "gross_ticks")
+        if gross_ticks is None and net_ticks is not None:
+            gross_ticks = net_ticks + cost_ticks
+        raw_entry_px = _optional_finite_float(raw.get("price"), "price")
+        entry_price = None if raw_entry_px is None else raw_entry_px / PX
+        if "exit_price" in raw:
+            exit_price = _px_to_float(raw.get("exit_price"), "exit_price")
+        else:
+            raw_tick = _optional_finite_float(raw.get("tick"), "tick")
+            if raw_entry_px is not None and raw_tick is not None and gross_ticks is not None:
+                exit_price = (raw_entry_px + side * gross_ticks * raw_tick) / PX
             else:
-                raw_tick = _optional_finite_float(raw.get("tick"), "tick")
-                if raw_entry_px is not None and raw_tick is not None and gross_ticks is not None:
-                    exit_price = (raw_entry_px + side * gross_ticks * raw_tick) / PX
-                else:
-                    exit_price = None
-            crossed_unknown = bool(raw.get("crossed_unknown", False))
-            symbol_raw = raw.get("symbol")
-            if symbol_raw is not None and not isinstance(symbol_raw, str):
-                raise ValueError("Trade entry has invalid symbol")
-            raw_exit_reason = raw.get("exit_reason")
-            if raw_exit_reason is not None and not isinstance(raw_exit_reason, str):
-                raise ValueError("Trade entry has invalid exit_reason")
-            exit_reason = raw_exit_reason if raw_exit_reason else None
-            all_trades.append(
-                dict(
-                    decision_t=decision_ns // SECOND,
-                    entry_t=entry_ns // SECOND,
-                    exit_t=exit_ns // SECOND,
-                    side=side,
-                    entry_price=entry_price,
-                    exit_price=exit_price,
-                    stop_price=_px_to_float(raw.get("stop_price"), "stop_price"),
-                    target_price=_px_to_float(raw.get("target_price"), "target_price"),
-                    net_ticks=net_ticks,
-                    gross_ticks=gross_ticks,
-                    exit_reason=exit_reason,
-                    ambiguous=bool(raw.get("ambiguous", False)),
-                    crossed_unknown=crossed_unknown,
-                    symbol=symbol_raw,
-                    day=day,
-                )
+                exit_price = None
+        crossed_unknown = bool(raw.get("crossed_unknown", False))
+        symbol_raw = raw.get("symbol")
+        if symbol_raw is not None and not isinstance(symbol_raw, str):
+            raise ValueError("Trade entry has invalid symbol")
+        raw_exit_reason = raw.get("exit_reason")
+        if raw_exit_reason is not None and not isinstance(raw_exit_reason, str):
+            raise ValueError("Trade entry has invalid exit_reason")
+        exit_reason = raw_exit_reason if raw_exit_reason else None
+        all_trades.append(
+            dict(
+                decision_t=decision_ns // SECOND,
+                entry_t=entry_ns // SECOND,
+                exit_t=exit_ns // SECOND,
+                side=side,
+                entry_price=entry_price,
+                exit_price=exit_price,
+                stop_price=_px_to_float(raw.get("stop_price"), "stop_price"),
+                target_price=_px_to_float(raw.get("target_price"), "target_price"),
+                net_ticks=net_ticks,
+                gross_ticks=gross_ticks,
+                exit_reason=exit_reason,
+                ambiguous=bool(raw.get("ambiguous", False)),
+                crossed_unknown=crossed_unknown,
+                symbol=symbol_raw,
+                day=day,
             )
+        )
 
     all_trades.sort(key=lambda t: (t["exit_t"], t["entry_t"], t["decision_t"]))
     equity_t: list[int] = []
@@ -435,11 +451,14 @@ def _load_validated_run_cached(
     trade_symbols: list[str | None] = []
     cum_net = 0.0
     verified_count = 0
+    interrupted_count = 0
     for trade in all_trades:
         trade_entry_t.append(trade["entry_t"])
         trade_exit_t.append(trade["exit_t"])
         trade_symbols.append(trade["symbol"])
-        if not trade["crossed_unknown"]:
+        if trade["crossed_unknown"]:
+            interrupted_count += 1
+        else:
             verified_count += 1
             if trade["net_ticks"] is None:
                 raise ValueError("Verified trade entry is missing net_ticks")
@@ -455,16 +474,22 @@ def _load_validated_run_cached(
         reported_verified = _strict_int(report["verified_trades"], "verified_trades", minimum=0)
         if verified_count != reported_verified:
             raise ValueError("Verified trade count does not match replay report")
+    if "coverage_interrupted_trades" in report:
+        reported_interrupted = _strict_int(
+            report["coverage_interrupted_trades"], "coverage_interrupted_trades", minimum=0
+        )
+        if interrupted_count != reported_interrupted:
+            raise ValueError("Coverage-interrupted trade count does not match replay report")
     if not math.isclose(cum_net, summary["net_ticks"], rel_tol=1e-6, abs_tol=1e-4):
         raise ValueError("Verified net ticks do not match replay report")
 
     digest = hashlib.sha256()
-    digest.update((run_dir / "run.json").read_bytes())
+    digest.update(run_bytes)
     digest.update(b"\0")
-    digest.update(trades_file.read_bytes())
-    if store_root_str is not None:
+    digest.update(trades_bytes)
+    if manifest_bytes is not None:
         digest.update(b"\0")
-        digest.update((Path(store_root_str) / product / f"{pins[product]}.json").read_bytes())
+        digest.update(manifest_bytes)
     run_version = digest.hexdigest()[:16]
 
     return _ValidatedRun(
@@ -485,7 +510,7 @@ def _run_product_and_pin(
     run_dir_str: str, run_file_id: tuple[int, int, int, int]
 ) -> tuple[str, str]:
     del run_file_id
-    report, _, _, _, pins = _validate_run_report(Path(run_dir_str))
+    report, _, _, _, _, pins = _validate_run_report(Path(run_dir_str))
     product = report["spec"]["product"]
     return product, pins[product]
 
@@ -520,7 +545,7 @@ def _load_validated_run(
         trades_file_id,
         manifest_store_str,
         manifest_file_id,
-        _sync_calendar_edition(cal_edition),
+        _calendar_edition(cal_edition),
     )
 
 
@@ -549,7 +574,7 @@ def list_runs(
     if not root.is_dir():
         return dict(product=product, runs=[])
     resolved_root = root.resolve()
-    cal_edition = _sync_calendar_edition()
+    cal_edition = _calendar_edition()
     found: list[tuple[int, str, dict]] = []
     for entry in root.iterdir():
         if not entry.is_dir() or entry.name.startswith("."):

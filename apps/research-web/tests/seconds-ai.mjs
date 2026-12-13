@@ -1551,11 +1551,25 @@ try {
       );
     }
 
-    // Simulate server rejection after initial load (e.g. manifest removed), failed retry, and
-    // restoration: Explorer must immediately invalidate equity/navigation on rejection, stay
-    // invalidated across failed retries, and recover once valid responses resume.
+    // Simulate server rejection after initial load (e.g. manifest removed), pending second pan
+    // while still invalid, failed retry, and restoration: Explorer must immediately invalidate
+    // equity/navigation on rejection, keep controls hidden while a subsequent window fetch is
+    // pending or fails, and recover only after a matching version succeeds.
     expectCompareError = true;
+    let holdNextWindow = false;
+    let releaseHeldWindow;
+    let sawHeldWindow;
+    let heldWindowSeen = new Promise((resolve) => {
+      sawHeldWindow = resolve;
+    });
     const rejectTrades = async (route) => {
+      if (holdNextWindow && route.request().url().includes("meta=0")) {
+        holdNextWindow = false;
+        sawHeldWindow();
+        await new Promise((resolve) => {
+          releaseHeldWindow = resolve;
+        });
+      }
       await route.fulfill({
         status: 404,
         contentType: "application/json",
@@ -1566,7 +1580,7 @@ try {
     await page.evaluate(() => {
       window.__vlineTexts = [];
     });
-    // Pan slightly to trigger a fresh meta=0 window request that fails on the server.
+    // Pan #1 triggers a fresh meta=0 window request that fails on the server.
     const replayPlotBox = await page.locator(".plot").boundingBox();
     if (replayPlotBox) {
       const rx = replayPlotBox.x + replayPlotBox.width * 0.5;
@@ -1587,10 +1601,45 @@ try {
         "Trade step buttons stayed visible after server rejected replay window",
       );
     }
+    // Pan #2 while manifest is still missing: hold the second meta=0 request pending and assert
+    // that controls and equity stay hidden (never reopening on pending replayWindow === null).
+    holdNextWindow = true;
+    heldWindowSeen = new Promise((resolve) => {
+      sawHeldWindow = resolve;
+    });
     await page.evaluate(() => {
       window.__vlineTexts = [];
     });
-    await page.waitForTimeout(150);
+    if (replayPlotBox) {
+      const rx = replayPlotBox.x + replayPlotBox.width * 0.5;
+      const ry = replayPlotBox.y + replayPlotBox.height * 0.3;
+      await page.mouse.move(rx, ry);
+      await page.mouse.down();
+      await page.mouse.move(rx + 40, ry, { steps: 3 });
+      await page.mouse.up();
+    }
+    await heldWindowSeen;
+    await page.waitForTimeout(100);
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push(
+        "Trade step buttons reopened while subsequent replay window fetch was pending",
+      );
+    }
+    const pendingEquityDrawn = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (pendingEquityDrawn) {
+      failures.push(
+        "Replay Equity pane reopened while subsequent replay window fetch was pending",
+      );
+    }
+    releaseHeldWindow?.();
+    await retryBtn.waitFor();
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
     // Failed retry while still rejected must keep equity & nav cleared.
     await retryBtn.click();
     await page.waitForTimeout(150);

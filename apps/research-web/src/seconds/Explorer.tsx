@@ -664,11 +664,9 @@ export function Explorer({
       ? (replayWindowResult?.error ?? null)
       : null;
   const replayWindowMatches =
-    replayWindow === null ||
-    (isReplayCompatible(replayWindow, product, timeline.pins) &&
-      (!replayMeta?.version ||
-        !replayWindow.version ||
-        replayWindow.version === replayMeta.version));
+    replayWindow !== null &&
+    isReplayCompatible(replayWindow, product, timeline.pins) &&
+    Boolean(replayMeta?.version && replayWindow.version === replayMeta.version);
   const replayVersionChanged =
     replayWindow !== null &&
     Boolean(
@@ -1051,7 +1049,7 @@ export function Explorer({
         ? replayMeta.product !== product
           ? `Replay targets ${replayMeta.product}, not ${product}`
           : "Replay uses different dataset pins"
-        : !replayWindowMatches
+        : replayVersionChanged
           ? "Replay run changed on disk; refreshing…"
           : replayWindow?.truncated
             ? `Showing 500 of ${replayWindow.total_trades} trades (zoom in)`

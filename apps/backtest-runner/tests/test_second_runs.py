@@ -2,7 +2,7 @@ import json
 import os
 import shutil
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -574,6 +574,45 @@ def test_overnight_entry_cross_session_roll_recovery_and_overlay_delivery_identi
     assert tr["exit_price"] == pytest.approx(1003.0)
     assert loaded["equity_t"] == []
 
+    # Truncating the bracket roll-recovery ledger to empty must fail, and removing `total_trades`
+    # from run.json must NOT let the empty ledger pass by falling back to verified `trades=0`.
+    report_path = runs_root / run_id / "run.json"
+    ledger_path = runs_root / run_id / "trades.jsonl"
+    orig_report = report_path.read_text()
+    orig_ledger = ledger_path.read_text()
+    ledger_path.write_text("")
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+    with pytest.raises(ValueError, match="Trade ledger count does not match"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
+    stripped = json.loads(orig_report)
+    stripped.pop("total_trades", None)
+    report_path.write_text(json.dumps(stripped))
+    assert (
+        second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)["runs"]
+        == []
+    )
+    with pytest.raises(ValueError, match="missing total_trades"):
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)
+
+    report_path.write_text(orig_report)
+    ledger_path.write_text(orig_ledger)
+    assert [
+        r["id"]
+        for r in second_data.route("runs", {"product": ["GC"]}, root=store, runs_root=runs_root)[
+            "runs"
+        ]
+    ] == [run_id]
+    assert (
+        second_data.route("trades", {"run": [run_id]}, root=store, runs_root=runs_root)[
+            "total_trades"
+        ]
+        == 1
+    )
+
     # Verify overlay layer behavior on this roll-recovery trade, an incoming-delivery pivot across
     # the roll, causal pivot cutoffs, and replay pin checks using the actual TypeScript module.
     repo_root = Path(__file__).resolve().parents[3]
@@ -864,39 +903,134 @@ def test_truncated_or_mismatched_ledger_rejected_and_recovers(tmp_path):
     )
 
 
-def test_calendar_change_invalidates_cached_segments_and_matches_fresh_read(tmp_path, monkeypatch):
+def test_calendar_edition_shared_across_events_and_replay_routes(tmp_path, monkeypatch):
+    def _clear_process_calendar_caches():
+        second_data.calendar_edition.cache_clear()
+        for fn in (
+            rc.products,
+            rc.product_term,
+            rc._templates,
+            rc._exceptions,
+            rc._year_segments,
+            rc.event_types,
+            rc._rules,
+            rc._dated,
+            rc._venue_days,
+            rc._scope_segments,
+            rc._event_year,
+            rc._instants,
+            rc.contracts,
+        ):
+            fn.cache_clear()
+
     ref_copy = tmp_path / "reference"
     shutil.copytree(rc.DATA, ref_copy)
     monkeypatch.setattr(rc, "DATA", ref_copy)
-    rc.clear_caches()
+    _clear_process_calendar_caches()
     try:
         runs_root = tmp_path / "runs"
         # Trade at 19:00 UTC on 2021-11-23 (valid under regular 22:00 UTC close, outside 18:00 UTC).
         start_s = int(datetime(2021, 11, 23, 19, 0, 0, tzinfo=UTC).timestamp())
-        run_id, _, _ = _publish_bracket_replay(
+        run_id, _, pin = _publish_bracket_replay(
             tmp_path, runs_root, product="GC", side=1, start_s=start_s
         )
+        store = tmp_path / "store_GC_1"
+        # Stamp the test manifest with the running process's edition A so /events accepts it.
+        manifest_path = store / "GC" / f"{pin}.json"
+        edition_a = second_data.calendar_edition()
+        seal = json.loads(manifest_path.read_text())
+        seal["edition"] = edition_a
+        pin_a = fingerprint(seal)
+        (store / "GC" / f"{pin_a}.json").write_text(json.dumps(seal))
+        (store / "GC" / "current").write_text(pin_a)
+
+        # Warm /events and replay routes under edition A.
+        ev_a = second_data.route(
+            "events",
+            {
+                "product": ["GC"],
+                "start": [str(start_s)],
+                "end": [str(start_s + 60)],
+                "pins": [json.dumps({"GC": pin_a})],
+            },
+            root=store,
+        )
+        assert ev_a["edition"] == edition_a
         assert second_runs.load_trades(runs_root, run_id)["total_trades"] == 3
 
-        # Edit session_exceptions.csv to pull 2021-11-23 close earlier to 12:00 CT (18:00 UTC).
+        # Edit session_exceptions.csv on disk while process is running: replay discovery/trades
+        # must stay pinned to the same process calendar edition and NOT clear rc caches behind
+        # /events's back.
         exc_path = ref_copy / "session_exceptions.csv"
         exc_path.write_text(
             exc_path.read_text()
             + "metals,2021-11-23,0,2021-11-22T17:00,2021-11-23T12:00,America/Chicago,"
             "holiday,document,test-early-close,test\n"
         )
+        assert second_runs.list_runs(runs_root, "GC")["runs"][0]["id"] == run_id
+        assert second_runs.load_trades(runs_root, run_id)["total_trades"] == 3
+        assert second_data.calendar_edition() == edition_a
+        assert rc.segments("GC", date(2021, 11, 23), date(2021, 11, 23))[0].close.hour == 22
+        ev_still_a = second_data.route(
+            "events",
+            {
+                "product": ["GC"],
+                "start": [str(start_s)],
+                "end": [str(start_s + 60)],
+                "pins": [json.dumps({"GC": pin_a})],
+            },
+            root=store,
+        )
+        assert ev_still_a["events"] == ev_a["events"]
 
-        # Retry in the SAME process: edition change must clear calendar caches and reject the trade.
-        with pytest.raises(ValueError, match="scheduled development segments"):
-            second_runs.load_trades(runs_root, run_id)
-
-        # Confirm a fresh process read (caches explicitly cleared) reaches the exact same decision.
-        rc.clear_caches()
+        # After a process restart (caches cleared), BOTH /events and /trades switch to edition B.
+        _clear_process_calendar_caches()
+        with pytest.raises(ValueError, match="current reference calendar"):
+            second_data.route(
+                "events",
+                {
+                    "product": ["GC"],
+                    "start": [str(start_s)],
+                    "end": [str(start_s + 60)],
+                    "pins": [json.dumps({"GC": pin_a})],
+                },
+                root=store,
+            )
         with pytest.raises(ValueError, match="scheduled development segments"):
             second_runs.load_trades(runs_root, run_id)
     finally:
         monkeypatch.undo()
-        rc.clear_caches()
+        _clear_process_calendar_caches()
+
+
+def test_version_hashes_exact_parsed_ledger_bytes(tmp_path, monkeypatch):
+    runs_root = tmp_path / "runs"
+    run_id, _, _ = _publish_bracket_replay(tmp_path, runs_root, product="GC", side=1)
+    run_dir = runs_root / run_id
+    ledger_path = run_dir / "trades.jsonl"
+    orig_bytes = ledger_path.read_bytes()
+
+    # Build a second distinct valid ledger B with identical aggregates (extra trailing newline).
+    ledger_b_bytes = orig_bytes + b"\n"
+    orig_read_bytes = Path.read_bytes
+    swapped = {"done": False}
+
+    def _swap_after_ledger_read(self):
+        data = orig_read_bytes(self)
+        if not swapped["done"] and self == ledger_path:
+            swapped["done"] = True
+            ledger_path.write_bytes(ledger_b_bytes)
+        return data
+
+    second_runs._load_validated_run_cached.cache_clear()
+    monkeypatch.setattr(Path, "read_bytes", _swap_after_ledger_read)
+    resp_a = second_runs.load_trades(runs_root, run_id, include_trades=False, include_summary=True)
+    monkeypatch.undo()
+    assert swapped["done"] is True
+
+    # Subsequent window load reads ledger B; its version MUST differ from A's version.
+    resp_b = second_runs.load_trades(runs_root, run_id, include_trades=True, include_summary=False)
+    assert resp_a["version"] != resp_b["version"]
 
 
 def test_non_bracket_roll_recovery_preserves_unknown_exit_reason(tmp_path):
