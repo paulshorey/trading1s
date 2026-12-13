@@ -1,6 +1,6 @@
 # The first decision model (the yardstick): spec
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 The current specification of the one trained model's first version. It is step 6 of the

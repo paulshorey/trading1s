@@ -53,7 +53,8 @@ def main() -> None:
     )
     p = sub.add_parser(
         "yardstick",
-        help="The first decision model's forecast and horizon map (docs/project/yardstick-spec.md)",
+        help="The first decision model's forecast and horizon map "
+        "(docs/project/archive/yardstick-spec.md)",
         description="Builds the decision dataset from stored rows and the DBN files, fits the "
         "walk-forward forecast of the move ahead, and reports its skill. The run is recorded "
         "in research.run; models go to data/models/.",
@@ -66,7 +67,8 @@ def main() -> None:
     p.add_argument("--no-horizons", action="store_true", help="Skip the horizon map")
     p = sub.add_parser(
         "policy",
-        help="The first decision model's policy in the engine (docs/project/yardstick-spec.md)",
+        help="The first decision model's policy in the engine "
+        "(docs/project/archive/yardstick-spec.md)",
         description="Replays every policy cell of the spec on the test months with the models "
         "of one `research yardstick` run. The run is recorded in research.run.",
     )

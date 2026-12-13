@@ -1,4 +1,6 @@
-"""The first decision model, Part B: the policy in the engine (docs/project/yardstick-spec.md).
+"""The first decision model, Part B: the policy in the engine.
+
+See docs/project/archive/yardstick-spec.md.
 
     uv run research policy RUN_ID GC SI
 
@@ -150,7 +152,7 @@ class ModelPolicy:
 STRATEGIES["model"] = ModelPolicy
 
 
-REPLAY_NOTE = "docs/project/series-structure-spec.md (Replaying an earlier run)"
+REPLAY_NOTE = "docs/project/archive/series-structure-spec.md (Replaying an earlier run)"
 
 
 def used(kept: dict) -> list[str]:

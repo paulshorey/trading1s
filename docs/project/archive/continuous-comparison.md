@@ -1,6 +1,6 @@
 # GC pivot distance and RSI change
 
-> Archived GC development experiment using the three-frame feature archive. See the [one-second decision guide](one-second-decisions.md) for the current workflow.
+> Archived GC development experiment using the three-frame feature archive. See the [one-second decision guide](../one-second-decisions.md) for the current workflow.
 
 ## Frozen comparison
 

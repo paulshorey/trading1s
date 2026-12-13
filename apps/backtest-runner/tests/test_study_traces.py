@@ -10,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from backtest_runner import bar_cli, panel, robustness, studies, study_traces
+from backtest_runner import api_server, bar_cli, panel, robustness, studies, study_traces
 from backtest_runner.panel_chart import CUTOFF_NS, PanelCharts
 from test_robustness import SHARED, fakes, store_all
 from test_studies import stored
@@ -577,8 +577,8 @@ def test_bracket_and_volatility_runs_publish_verified_traces_and_serve_panel_rou
 
     # Serve through PanelCharts and bar_cli.panel_route.
     charts = PanelCharts(root)
-    monkeypatch.setattr(bar_cli, "panel_charts", lambda: charts)
-    monkeypatch.setattr(bar_cli, "studies_dir", lambda: out)
+    monkeypatch.setattr(api_server, "panel_charts", lambda: charts)
+    monkeypatch.setattr(api_server, "studies_dir", lambda: out)
 
     timeline = bar_cli.panel_route("timeline", {"product": ["GC"]})
     rev = timeline["revision"]

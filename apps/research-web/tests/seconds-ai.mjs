@@ -28,7 +28,7 @@ try {
   page.on("console", (message) => {
     if (
       expectCompareError &&
-      /status of 500|net::ERR_FAILED/.test(message.text())
+      /status of (400|404|500)|net::ERR_FAILED/.test(message.text())
     )
       return;
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
@@ -355,9 +355,9 @@ try {
     );
   }
 
-  // 4b. Delayed Next cancelled by Escape AND by live chart gesture (wheel/pan):
+  // 4b. Delayed Next cancelled by Escape, by wheel-zoom, AND by Shift-drag start:
   //     late Next response must NOT restore pin, and a fresh Next afterward works cleanly.
-  let delayNextCount = 2;
+  let delayNextCount = 3;
   let releaseNext;
   let sawDelayedNext;
   let nextSeen = new Promise((resolve) => {
@@ -406,9 +406,55 @@ try {
     );
   }
 
+  // Also test cancelling a delayed Next at Shift-drag start.
+  nextSeen = new Promise((resolve) => {
+    sawDelayedNext = resolve;
+  });
+  await page.getByRole("button", { name: /Next/ }).click();
+  await nextSeen;
+  if (plotBox) {
+    await page.keyboard.down("Shift");
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.4,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    await page.mouse.down();
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.6,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    releaseNext?.();
+    await page.waitForTimeout(150);
+    await page.mouse.up();
+    await page.keyboard.up("Shift");
+  } else {
+    releaseNext?.();
+  }
+  if ((await readout.getByRole("button", { name: /Pinned/ }).count()) !== 0) {
+    failures.push(
+      "delayed Next response restored Pinned state after Shift-drag start",
+    );
+  }
+
   await page.getByLabel("Jump to UTC timestamp").fill("2021-11-22 14:00:01");
   await page.getByLabel("Jump to UTC timestamp").press("Enter");
   await page.getByText(/Pinned 2021-11-22 14:00:01 UTC/).waitFor();
+  // Stale flash clears when the user pans/wheels the chart view.
+  if (plotBox) {
+    await page.mouse.move(
+      plotBox.x + plotBox.width * 0.5,
+      plotBox.y + plotBox.height * 0.5,
+    );
+    await page.mouse.wheel(0, -120);
+    await page.waitForTimeout(80);
+    if (
+      (await page.getByText(/Pinned 2021-11-22 14:00:01 UTC/).count()) !== 0
+    ) {
+      failures.push(
+        "stale UTC jump flash did not clear after chart view gesture",
+      );
+    }
+  }
   await page.getByRole("button", { name: /Next/ }).click();
   await readout.getByText(/14:00:43/).waitFor();
 
@@ -542,14 +588,32 @@ try {
   }
 
   // 5c. Lost-response committed POST & DELETE reconciliation + client-ID idempotency:
-  //     Commit POST on the server, abort the response, verify list reconciles automatically
-  //     to 4 items AND retrying Save sends the identical ID without duplicating.
-  //     Then commit DELETE on the server, abort the response, verify list reconciles back to 3.
+  //     (i) Commit POST for Draft A, abort response -> intervening failed validation (400)
+  //         and Draft B -> retry Draft A must still send identical ID without duplicating.
+  //     (ii) Commit POST for Draft C, abort response (do NOT acknowledge via retry) ->
+  //          immediately commit DELETE for Draft C, abort response -> list reconciles ->
+  //          saving Draft C again must generate a fresh ID (proving lost DELETE cleared it).
   let lostPostOnce = true;
-  let lostDeleteOnce = true;
+  let rejectRetryAWith404Once = true;
+  let lostPostCOnce = true;
+  let lostDeleteCOnce = true;
+  let failListAfterDeleteC = false;
+  let lostPostDOnce = true;
+  let rejectDeleteDWith400Once = true;
   const seenLostPostIds = [];
+  const seenDraftCIds = [];
+  const seenDraftDIds = [];
   await page.route("**/api/seconds/annotations*", async (route) => {
     const req = route.request();
+    if (req.method() === "GET" && failListAfterDeleteC) {
+      failListAfterDeleteC = false;
+      await route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Simulated list reload failure" }),
+      });
+      return;
+    }
     if (req.method() === "POST") {
       const body = req.postDataJSON();
       if (body?.note === "Lost response note") {
@@ -560,12 +624,58 @@ try {
           await route.abort("failed"); // lost response
           return;
         }
+        if (rejectRetryAWith404Once) {
+          rejectRetryAWith404Once = false;
+          await route.fulfill({
+            status: 404,
+            contentType: "application/json",
+            body: JSON.stringify({ error: "Dataset temporarily unavailable" }),
+          });
+          return;
+        }
+      } else if (body?.note === "Lost post then lost delete") {
+        seenDraftCIds.push(body.id);
+        if (lostPostCOnce) {
+          lostPostCOnce = false;
+          await route.fetch(); // committed on server
+          await route.abort("failed"); // lost response
+          return;
+        }
+      } else if (body?.note === "Lost post then 400 delete") {
+        seenDraftDIds.push(body.id);
+        if (lostPostDOnce) {
+          lostPostDOnce = false;
+          await route.fetch(); // committed on server
+          await route.abort("failed"); // lost response
+          return;
+        }
       }
-    } else if (req.method() === "DELETE" && lostDeleteOnce) {
-      lostDeleteOnce = false;
-      await route.fetch(); // committed delete on server
-      await route.abort("failed"); // lost response
-      return;
+    } else if (req.method() === "DELETE") {
+      const url = new URL(req.url());
+      if (
+        lostDeleteCOnce &&
+        seenDraftCIds[0] &&
+        url.searchParams.get("id") === seenDraftCIds[0]
+      ) {
+        lostDeleteCOnce = false;
+        failListAfterDeleteC = true;
+        await route.fetch(); // committed delete on server
+        await route.abort("failed"); // lost response
+        return;
+      }
+      if (
+        rejectDeleteDWith400Once &&
+        seenDraftDIds[0] &&
+        url.searchParams.get("id") === seenDraftDIds[0]
+      ) {
+        rejectDeleteDWith400Once = false;
+        await route.fulfill({
+          status: 400,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "Simulated pre-delete 400 rejection" }),
+        });
+        return;
+      }
     }
     await route.continue();
   });
@@ -579,9 +689,35 @@ try {
   // List must reconcile automatically even though POST response was lost!
   await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
   await jumpedDrawer.getByText(/Lost response note/).waitFor();
+
+  // Intervening invalid tag attempt (400) and another draft B before retrying A.
+  await jumpedDrawer.getByLabel("Pattern tag").fill("bad tag!!");
+  await jumpedDrawer.getByLabel("Pattern note").fill("Invalid attempt");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await jumpedDrawer.getByText(/Tag must be 1\.\.64 lowercase/i).waitFor();
+
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer.getByLabel("Pattern note").fill("Intervening draft B");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await page.getByRole("button", { name: /Tags \(5\)/ }).waitFor();
   expectCompareError = false;
 
-  // Retry clicking Save with the identical draft: must send same ID and stay at 4 (no duplicate).
+  // Retry Draft A after intervening attempts:
+  // First retry fails with transient 404 -> must KEEP A's unresolved ID!
+  expectCompareError = true;
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer.getByLabel("Pattern note").fill("Lost response note");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await jumpedDrawer.getByText(/Dataset temporarily unavailable/i).waitFor();
+  expectCompareError = false;
+
+  // Next retry of Draft A succeeds: must still send same ID and stay at 5 (no duplicate).
   await jumpedDrawer
     .getByRole("button", { name: /Tag pinned second|Tag view end/ })
     .click();
@@ -589,23 +725,120 @@ try {
     .getByText(/Saved positive example under #rsi_hl/)
     .waitFor();
   if (
-    seenLostPostIds.length !== 2 ||
+    seenLostPostIds.length !== 3 ||
     !seenLostPostIds[0] ||
-    seenLostPostIds[0] !== seenLostPostIds[1]
+    seenLostPostIds[0] !== seenLostPostIds[1] ||
+    seenLostPostIds[0] !== seenLostPostIds[2]
   ) {
     failures.push(
-      `retried save after lost response did not reuse stable id: ${JSON.stringify(seenLostPostIds)}`,
+      `retried save after lost response + 404 retry did not reuse stable id: ${JSON.stringify(seenLostPostIds)}`,
     );
   }
-  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await page.getByRole("button", { name: /Tags \(5\)/ }).waitFor();
 
-  // Delete that committed item with a lost response: list must reconcile back to 3 immediately.
-  expectCompareError = true;
+  // Clean up Draft A and Draft B so we start Draft C from 3 items.
   await jumpedDrawer
     .getByRole("button", { name: `Delete annotation ${seenLostPostIds[0]}` })
     .click();
-  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  const listAfterA = await page.evaluate(async () => {
+    const r = await fetch("/api/seconds/annotations?product=GC");
+    return r.json();
+  });
+  const draftB = listAfterA.annotations.find(
+    (a) => a.note === "Intervening draft B",
+  );
+  if (draftB) {
+    await jumpedDrawer
+      .getByRole("button", { name: `Delete annotation ${draftB.id}` })
+      .click();
+    await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+  }
+
+  // (ii) Lost POST for Draft C (never acknowledged via retry) -> lost DELETE -> failed list
+  //      reload -> immediate Save attempt must STILL mint a fresh ID (old ID fenced before
+  //      reload succeeds) -> Retry reloads cleanly.
+  expectCompareError = true;
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer
+    .getByLabel("Pattern note")
+    .fill("Lost post then lost delete");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenDraftCIds[0]}` })
+    .click();
+  // List reload intentionally failed with 500!
+  await page.getByRole("button", { name: /Tags \(!\)/ }).waitFor();
   expectCompareError = false;
+
+  // Save Draft C BEFORE clicking Retry: old ID must already be fenced and NOT reused.
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer
+    .getByLabel("Pattern note")
+    .fill("Lost post then lost delete");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  if (
+    seenDraftCIds.length !== 2 ||
+    !seenDraftCIds[0] ||
+    !seenDraftCIds[1] ||
+    seenDraftCIds[0] === seenDraftCIds[1]
+  ) {
+    failures.push(
+      `re-saving after lost POST + lost DELETE + failed reload reused deleted id: ${JSON.stringify(seenDraftCIds)}`,
+    );
+  }
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenDraftCIds[1]}` })
+    .click();
+  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
+
+  // (iii) Lost POST for Draft D -> pre-delete 400 rejection -> retry Save must STILL reuse
+  //       Draft D's original ID and leave exactly 1 row on the server (no duplicate).
+  expectCompareError = true;
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer
+    .getByLabel("Pattern note")
+    .fill("Lost post then 400 delete");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenDraftDIds[0]}` })
+    .click();
+  await jumpedDrawer.getByText(/Simulated pre-delete 400 rejection/i).waitFor();
+  expectCompareError = false;
+
+  await jumpedDrawer.getByLabel("Pattern tag").fill("rsi_hl");
+  await jumpedDrawer
+    .getByLabel("Pattern note")
+    .fill("Lost post then 400 delete");
+  await jumpedDrawer
+    .getByRole("button", { name: /Tag pinned second|Tag view end/ })
+    .click();
+  await jumpedDrawer
+    .getByText(/Saved positive example under #rsi_hl/)
+    .waitFor();
+  if (
+    seenDraftDIds.length !== 2 ||
+    !seenDraftDIds[0] ||
+    seenDraftDIds[0] !== seenDraftDIds[1]
+  ) {
+    failures.push(
+      `pre-delete 400 rejection did not restore pending id: ${JSON.stringify(seenDraftDIds)}`,
+    );
+  }
+  await page.getByRole("button", { name: /Tags \(4\)/ }).waitFor();
+  await jumpedDrawer
+    .getByRole("button", { name: `Delete annotation ${seenDraftDIds[0]}` })
+    .click();
+  await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
 
   // 6. Clipboard & drawer cancellation guards:
   //    (a) delayed Copy for AI interrupted by opening Tags must NOT replace Tags with Snapshot;
@@ -628,7 +861,7 @@ try {
       configurable: true,
     });
   });
-  let delayInspectRemaining = 3;
+  let delayInspectRemaining = 4;
   let releaseInspect;
   let sawInspect;
   let inspectSeen = new Promise((resolve) => {
@@ -704,6 +937,77 @@ try {
     failures.push("SnapshotDrawer wrote clipboard after unmount");
   }
 
+  // (c2) Open Snapshot -> start delayed Build & Copy Markdown -> click toolbar Copy for AI:
+  //      toolbar Copy for AI must cancel drawer build, leave drawer button re-enabled, and
+  //      only write clipboard once.
+  await page.evaluate(() => {
+    window.__clipWrites = [];
+    window.__rejectClip = false;
+  });
+  await page.getByRole("button", { name: "Snapshot", exact: true }).click();
+  await snapDrawer.waitFor();
+  inspectSeen = new Promise((resolve) => {
+    sawInspect = resolve;
+  });
+  await snapDrawer
+    .getByRole("button", { name: "Build & Copy Markdown" })
+    .click();
+  await inspectSeen;
+  await page.getByRole("button", { name: "Copy for AI", exact: true }).click();
+  await page.getByText("Copied AI snapshot!").waitFor();
+  releaseInspect?.();
+  await page.waitForTimeout(150);
+  if ((await page.evaluate(() => window.__clipWrites.length)) !== 1) {
+    failures.push(
+      `unified copy cancellation expected 1 clipboard write, saw ${await page.evaluate(() => window.__clipWrites.length)}`,
+    );
+  }
+  if (
+    await snapDrawer
+      .getByRole("button", { name: "Build & Copy Markdown" })
+      .isDisabled()
+  ) {
+    failures.push(
+      "SnapshotDrawer button stayed disabled after toolbar Copy for AI cancelled it",
+    );
+  }
+
+  // (c3) Build snapshot #1 -> start delayed build #2 -> click Copy CLI command while
+  //      build #2 is in flight -> button must immediately leave "Building…" and allow build #3.
+  await snapDrawer
+    .getByRole("button", { name: "Build & Copy Markdown" })
+    .click();
+  await snapDrawer.getByRole("button", { name: "Copy CLI command" }).waitFor();
+  delayInspectRemaining = 1;
+  inspectSeen = new Promise((resolve) => {
+    sawInspect = resolve;
+  });
+  await snapDrawer
+    .getByRole("button", { name: "Build & Copy Markdown" })
+    .click();
+  await inspectSeen;
+  await snapDrawer.getByRole("button", { name: "Copy CLI command" }).click();
+  await snapDrawer.getByText("Copied CLI command.").waitFor();
+  if (
+    await snapDrawer
+      .getByRole("button", { name: "Build & Copy Markdown" })
+      .isDisabled()
+  ) {
+    failures.push(
+      "SnapshotDrawer button stayed stuck on Building… after Copy CLI command",
+    );
+  }
+  releaseInspect?.();
+  await page.waitForTimeout(100);
+  // Building again after CLI copy cancellation must succeed cleanly.
+  await snapDrawer
+    .getByRole("button", { name: "Build & Copy Markdown" })
+    .click();
+  await snapDrawer
+    .getByText("Copied Markdown snapshot to clipboard.")
+    .waitFor();
+  await snapDrawer.getByRole("button", { name: "Close" }).click();
+
   // (d) Open Tags -> start delayed Compare -> toggle chart input -> release:
   //     must NOT write clipboard, must hide preview, and must re-enable Compare.
   await page.evaluate(() => {
@@ -775,6 +1079,164 @@ try {
   ) {
     failures.push(
       "reopening Snapshot after Escape still showed stale fallback preview",
+    );
+  }
+
+  // 7. VLine priority ordering (coincident and nearby markers on live canvas):
+  //    Inject a calendar event slightly before (nearby) and at (coincident with) the pinned
+  //    timestamp, plus a distant event. Higher-priority Pinned must paint on top and win
+  //    overlapping label space over both the coincident and earlier nearby events.
+  await page.keyboard.press("Escape");
+  await page.getByLabel("Jump to UTC timestamp").fill("2021-11-22 14:00:45");
+  await page.getByLabel("Jump to UTC timestamp").press("Enter");
+  await page.getByText(/Pinned 2021-11-22 14:00:45 UTC/).waitFor();
+  const pinnedSec = day1Start + 45;
+  await page.route("**/api/seconds/events*", async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        edition: "test",
+        events: [
+          [pinnedSec - 1, "NearbyEvent", "macro", "scheduled"],
+          [pinnedSec, "CoincidentEvent", "macro", "scheduled"],
+          [pinnedSec - 40, "DistantEvent", "macro", "scheduled"],
+        ],
+        omitted: {},
+      }),
+    });
+  });
+  await page.evaluate(() => {
+    window.__vlineTexts = [];
+    window.__vlineStrokes = [];
+    const origFill = CanvasRenderingContext2D.prototype.fillText;
+    const origStroke = CanvasRenderingContext2D.prototype.stroke;
+    const origMoveTo = CanvasRenderingContext2D.prototype.moveTo;
+    let lastMoveX = null;
+    CanvasRenderingContext2D.prototype.moveTo = function (x, y) {
+      lastMoveX = x;
+      return origMoveTo.call(this, x, y);
+    };
+    CanvasRenderingContext2D.prototype.fillText = function (
+      text,
+      x,
+      y,
+      ...rest
+    ) {
+      window.__vlineTexts.push({ text: String(text), x });
+      return origFill.call(this, text, x, y, ...rest);
+    };
+    CanvasRenderingContext2D.prototype.stroke = function (...rest) {
+      window.__vlineStrokes.push({
+        color: String(this.strokeStyle).toLowerCase(),
+        x: lastMoveX,
+      });
+      return origStroke.call(this, ...rest);
+    };
+  });
+  // Toggle Events off and back on to force a fresh fetch + chart redraw with our injected events.
+  const eventsBtn = page.getByRole("checkbox", { name: "Events" });
+  await eventsBtn.click();
+  await page.evaluate(() => {
+    window.__vlineTexts = [];
+    window.__vlineStrokes = [];
+  });
+  await eventsBtn.click();
+  await page.waitForTimeout(250);
+  const vlineCheck = await page.evaluate(() => {
+    const texts = window.__vlineTexts.map((e) => e.text);
+    const strokes = window.__vlineStrokes;
+    const pinnedIdx = strokes.findLastIndex((s) => s.color === "#a3dcca");
+    const eventIdx = strokes.findLastIndex(
+      (s) => s.color.includes("137, 183, 232") || s.color === "#89b7e866",
+    );
+    return {
+      hasPinned: texts.includes("Pinned"),
+      hasNearbyEvent: texts.includes("NearbyEvent"),
+      hasCoincidentEvent: texts.includes("CoincidentEvent"),
+      hasDistantEvent: texts.includes("DistantEvent"),
+      pinnedIdx,
+      eventIdx,
+    };
+  });
+  if (!vlineCheck.hasPinned) {
+    failures.push(
+      `VLine priority check: Pinned label missing (${JSON.stringify(vlineCheck)})`,
+    );
+  }
+  if (vlineCheck.hasCoincidentEvent) {
+    failures.push(
+      "VLine priority check: CoincidentEvent label overlapped Pinned",
+    );
+  }
+  if (vlineCheck.hasNearbyEvent) {
+    failures.push(
+      "VLine priority check: earlier NearbyEvent stole label from Pinned",
+    );
+  }
+  if (!vlineCheck.hasDistantEvent) {
+    failures.push(
+      "VLine priority check: non-overlapping DistantEvent label was omitted",
+    );
+  }
+  if (
+    vlineCheck.pinnedIdx < 0 ||
+    vlineCheck.eventIdx < 0 ||
+    vlineCheck.pinnedIdx <= vlineCheck.eventIdx
+  ) {
+    failures.push(
+      `VLine priority check: Pinned stroke did not paint after Event stroke (${JSON.stringify(vlineCheck)})`,
+    );
+  }
+
+  // Unpin so Annotation (#rsi_hl, priority 2) competes directly against CoincidentEvent and
+  // earlier NearbyEvent (priority 1): Annotation must win label space and paint on top.
+  await page.evaluate(() => {
+    window.__vlineTexts = [];
+    window.__vlineStrokes = [];
+  });
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  const annVlineCheck = await page.evaluate(() => {
+    const texts = window.__vlineTexts.map((e) => e.text);
+    const strokes = window.__vlineStrokes;
+    const annIdx = strokes.findLastIndex(
+      (s) => s.color.includes("112, 206, 177") || s.color === "#70ceb1cc",
+    );
+    const eventIdx = strokes.findLastIndex(
+      (s) => s.color.includes("137, 183, 232") || s.color === "#89b7e866",
+    );
+    return {
+      hasAnn: texts.includes("#rsi_hl"),
+      hasNearbyEvent: texts.includes("NearbyEvent"),
+      hasCoincidentEvent: texts.includes("CoincidentEvent"),
+      hasDistantEvent: texts.includes("DistantEvent"),
+      annIdx,
+      eventIdx,
+    };
+  });
+  if (!annVlineCheck.hasAnn) {
+    failures.push(
+      `VLine priority check: Annotation label missing after unpin (${JSON.stringify(annVlineCheck)})`,
+    );
+  }
+  if (annVlineCheck.hasCoincidentEvent || annVlineCheck.hasNearbyEvent) {
+    failures.push(
+      `VLine priority check: Event stole label from Annotation (${JSON.stringify(annVlineCheck)})`,
+    );
+  }
+  if (!annVlineCheck.hasDistantEvent) {
+    failures.push(
+      "VLine priority check: DistantEvent label missing after unpin",
+    );
+  }
+  if (
+    annVlineCheck.annIdx < 0 ||
+    annVlineCheck.eventIdx < 0 ||
+    annVlineCheck.annIdx <= annVlineCheck.eventIdx
+  ) {
+    failures.push(
+      `VLine priority check: Annotation stroke did not paint after Event stroke (${JSON.stringify(annVlineCheck)})`,
     );
   }
 

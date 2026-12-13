@@ -20,7 +20,7 @@ here is implemented or measured.
 1. **Use MBP-1.** At second and sub-second scales, TBBO's blind spot (no book between
    trades) is exactly where most of the useful metrics live: about half of the inventory
    below needs MBP-1. TBBO's book is older than one second at 64% of random moments in GC
-   and 85% in SI ([engine](../../project/engine.md#data-limits-mbp-1)). In one GC hour
+   and 85% in SI ([engine](../../project/archive/engine.md#data-limits-mbp-1)). In one GC hour
    (October 15, 2026, 13:30–14:30 UTC), the front contract had 289,988 top-of-book changes
    and 10,157 trades (10,861 across all GC instruments, including other months and spreads): TBBO shows the book at about one change in 29.
 2. **History costs about the same.** For 2024, quoted for this account on November 6, 2026:

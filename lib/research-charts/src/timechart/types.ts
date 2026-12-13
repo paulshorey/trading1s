@@ -41,6 +41,8 @@ export type VLine = {
   color: string;
   dash?: number[];
   label?: string;
+  /** Higher-priority lines paint on top and win label overlap pruning (default 0). */
+  priority?: number;
   data?: unknown;
 };
 

@@ -11,8 +11,8 @@ angles) and 33 page extractions, of which 25 returned full text and 8 only an ab
 publisher preview ([provenance](2026-11-05-provenance.json); access levels under
 [Sources and access](#sources-and-access)). This
 extends the [reviewed findings of November 3](2026-11-03-reviewed-findings.md) and the
-PR D–F plan ([plan, section 3](../../project/plan-1h-and-pivots.md#3-pivot-and-structure-design),
-[pivot/structure contract](../../project/pivot-structure-design.md)). It changes no recorded
+PR D–F plan ([plan, section 3](../../project/archive/plan-1h-and-pivots.md#3-pivot-and-structure-design),
+[pivot/structure contract](../../project/archive/pivot-structure-design.md)). It changes no recorded
 decision. Nothing here is implemented, and no detector or model has been measured on GC or SI.
 
 The question: how to recognize a pivot high or low as soon as possible after it happens,
@@ -94,12 +94,12 @@ question, not the same question faster. That is why the contract keeps six fixed
 ### 2.1 Probability of confirmation (gambler's ruin)
 
 Measure distances in units of the candidate's frozen `θ`, as in the
-[PR F label](../../project/plan-1h-and-pivots.md#35-labels-and-benchmark-pr-f): `R` is the
+[PR F label](../../project/archive/plan-1h-and-pivots.md#35-labels-and-benchmark-pr-f): `R` is the
 reversal barrier and `C` the invalidation buffer beyond the extreme `E`. The first-passage
 formula needs where price is now, so let `x` be the reversal from `E` of the latest
 validated trade price at or before the decision row's close, ÷ `θ`. On a row without trades
 that is the carried price of the
-[empty-window decision](../../project/plan-1h-and-pivots.md#6-decisions), flagged and with
+[empty-window decision](../../project/archive/plan-1h-and-pivots.md#6-decisions), flagged and with
 its age recorded. It carries across scheduled closures with the detector state, but never
 across missing data, which ends the epoch and drops the candidate. This is not the label's `progress` (`q`), which is
 the _largest_ reversal since `E` and is what makes a candidate eligible at a stage. `q`
@@ -587,7 +587,7 @@ index futures ([arXiv:2507.22712](https://arxiv.org/abs/2507.22712)).
 
 ## 8. Implementation plan
 
-The order of the [plan](../../project/plan-1h-and-pivots.md#6-decisions) stays: D
+The order of the [plan](../../project/archive/plan-1h-and-pivots.md#6-decisions) stays: D
 (structure), E (structure signals), F (labels and benchmark). This adds a small F0 and a
 G track after F. Training follows the
 [training-across-contracts decision](../../project/handoff.md#training-across-contracts-decided-november-2-2026):

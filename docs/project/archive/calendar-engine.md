@@ -1,6 +1,6 @@
 # Reference calendar in the OHLCV engine
 
-The source-shard recipe below feeds the [one-second publisher](one-second-decisions.md#build-and-inspect). The GC entry filter and its results describe the archived calendar comparison.
+The source-shard recipe below feeds the [one-second publisher](../one-second-decisions.md#build-and-inspect). The GC entry filter and its results describe the archived calendar comparison.
 
 ## Source partitions (Step 1)
 

@@ -469,8 +469,7 @@ export function buildPanelContent(input: {
       id: "study:equity",
       title: `Ledger equity · 1 pos (${bracketTrace.options?.horizon ?? 60}m)`,
       weight: 1.0,
-      format: (v) =>
-        (v < 0 ? "−$" : "$") + compact(Math.abs(v)),
+      format: (v) => (v < 0 ? "−$" : "$") + compact(Math.abs(v)),
       layers: [
         { type: "hlines", items: [{ y: 0, color: GUIDE }] },
         { type: "line", t: steps.t, y: steps.y, color, width: 1.5 },
@@ -588,6 +587,7 @@ export function buildPanelContent(input: {
         color: "#c9d4da",
         dash: [6, 3],
         label: `roll → ${front}`,
+        priority: 2,
       });
   else notes.push(`${rolls.length} rolls are hidden at this range.`);
   if (events && settings.events) {
@@ -601,6 +601,7 @@ export function buildPanelContent(input: {
           (event[2] === "scheduled" ? "" : "aa"),
         dash: [2, 3],
         label: title(event[1]),
+        priority: 1,
       });
     }
     const hidden = Object.keys(events.omitted).length;

@@ -1,6 +1,6 @@
 # Trade-metrics reference
 
-> Historical MBP-1 project reference. The [OHLCV-1s plan](plan.md) defines current work.
+> Historical MBP-1 project reference. The [OHLCV-1s plan](../plan.md) defines current work.
 
 
 What a stored trade metric means, how it is computed from trades and the book at each trade,
@@ -15,11 +15,11 @@ in code (`lib/strategy-core/src/strategy_core/`, mainly `metrics.py`, `stage_bar
 holds every stored column with its role (feature, context, or key) and a description (also
 a PostgreSQL column comment). Where this page names a metric that no stored column
 carries, it says so ([not stored](#not-stored)). The stored tables and how they are built
-are in [ingestion](ingestion.md).
+are in [ingestion](../ingestion.md).
 
 The rest of the original specification (the logical database schema, live-session and
 recovery rules, the 183-entry metric inventory, future labels, and sources) is archived in
-[trade-metrics-appendix.md](../archive/trade-metrics-appendix.md).
+[trade-metrics-appendix.md](../../archive/trade-metrics-appendix.md).
 
 ## 1. Principles
 

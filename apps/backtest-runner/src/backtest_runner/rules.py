@@ -203,7 +203,7 @@ TRIED = (
         definition="1h and 1m close changes share a sign and the 10m price pivots show a "
         "higher high and low (or lower for a short). Switches add the 10m RSI pivots and "
         "1m relative volume above one.",
-        guide="docs/project/gc-bar-simulator.md",
+        guide="docs/project/archive/gc-bar-simulator.md",
         switch="off",
         state="lost",
         results=[
@@ -222,7 +222,7 @@ TRIED = (
         note=ENGINE_NOTE,
         definition="price_rsi_volume with no entry in the last 300 seconds of a segment or "
         "within 300 seconds of an FOMC statement, CPI or employment report.",
-        guide="docs/project/calendar-engine.md",
+        guide="docs/project/archive/calendar-engine.md",
         switch="off",
         state="lost",
         results=[["price_rsi_volume_calendar", 7555, "−$27.43 a trade"]],
@@ -237,7 +237,7 @@ TRIED = (
         definition="The 10m price trend with 1m and 1h close changes of its sign. Switches "
         "veto a breached or invalidated trend, or ask one or all RSI trends, or all price "
         "trends, to agree.",
-        guide="docs/project/structure-training.md",
+        guide="docs/project/archive/structure-training.md",
         switch="off",
         state="lost",
         results=[
@@ -263,7 +263,7 @@ TRIED = (
         note=ENGINE_NOTE,
         definition="The structure control's signal. Switches ask for at least one ATR from "
         "the supporting level, and for an RSI change in the trade's direction.",
-        guide="docs/project/continuous-comparison.md",
+        guide="docs/project/archive/continuous-comparison.md",
         switch="off",
         state="lost",
         results=[
