@@ -12,7 +12,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 
 import numpy as np
-from strategy_core import calendar_features, conditions, research_stats
+from strategy_core import calendar_features, conditions, research_stats, second_model
 from strategy_core import reference_calendar as rc
 
 from . import decision_view, periods, second_archive, second_data, second_study
@@ -44,6 +44,7 @@ def _calculation_provenance():
                 second_archive.__file__,
                 conditions.__file__,
                 research_stats.__file__,
+                second_model.__file__,
                 calendar_features.__file__,
                 rc.__file__,
             )

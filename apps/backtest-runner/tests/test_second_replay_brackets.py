@@ -860,6 +860,42 @@ def test_bracket_replay_open_first_mirrored_and_tick_grid_quantization(tmp_path)
     assert trades_i[0]["exit_reason"] == "target"
     assert trades_i[0]["exit_ns"] == 3 * SECOND
 
+    # Boolean JSON `"side": true` must be rejected consistently across study, replay, and bracket
+    # fit (not coerced to +1 in study/replay and rejected only in forward_bracket).
+    from backtest_runner import second_fit
+
+    bad_side_cfg = sub_i / "bool_side.json"
+    bad_side_cfg.write_text(
+        json.dumps(
+            dict(
+                product="GC",
+                pins={"GC": pin_i},
+                condition="gate = 1",
+                inputs=["gate"],
+                start="2021-11-23",
+                end="2021-11-23",
+                horizon_seconds=4,
+                side=True,
+                round_trip_ticks=0.0,
+                stop_vol=1.0,
+                target_vol=1.15,
+            )
+        )
+    )
+    with pytest.raises(ValueError, match="side"):
+        second_study.run(sub_i, bad_side_cfg, sub_i / "runs_bool_study", replay=False)
+    with pytest.raises(ValueError, match="side"):
+        second_study.run(sub_i, bad_side_cfg, sub_i / "runs_bool_replay", replay=True)
+    with pytest.raises(ValueError, match="side"):
+        second_fit.run(
+            sub_i,
+            bad_side_cfg,
+            sub_i / "runs_bool_fit",
+            test_start=date(2021, 11, 23),
+            model_type="ridge",
+            target="bracket",
+        )
+
 
 def test_screen_rejects_missing_product_coverage_and_what_followed_uses_common_unit(tmp_path):
     store = tmp_path / "seconds"

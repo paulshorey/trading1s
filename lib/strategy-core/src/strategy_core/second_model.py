@@ -201,6 +201,28 @@ def horizon_vol_ticks(vol_ticks, horizon):
     return max(1.0, float(vol_ticks) * math.sqrt(horizon / 60.0))
 
 
+def horizon_vol_scale(vol_ticks, horizon):
+    """Vectorized horizon-scaled volatility in ticks with 1-tick floor; NaN where invalid."""
+    vol = np.asarray(vol_ticks, dtype=np.float64)
+    return np.where(
+        np.isfinite(vol) & (vol > 0.0),
+        np.maximum(1.0, vol * math.sqrt(horizon / 60.0)),
+        np.nan,
+    )
+
+
+def bracket_scale_and_distances(vol_ticks, horizon, stop_vol, target_vol):
+    """Vectorized `(scale, stop_dist, target_dist)` matching core horizon-vol quantization."""
+    scale = horizon_vol_scale(vol_ticks, horizon)
+    stop_dist = np.where(
+        np.isfinite(scale), np.maximum(1.0, np.rint(float(stop_vol) * scale)), np.nan
+    )
+    target_dist = np.where(
+        np.isfinite(scale), np.maximum(1.0, np.rint(float(target_vol) * scale)), np.nan
+    )
+    return scale, stop_dist, target_dist
+
+
 def bracket_distances_ticks(vol_ticks, horizon, stop_vol, target_vol):
     """Volatility-scaled stop and target distances quantized to whole ticks (min 1 tick)."""
     scale = horizon_vol_ticks(vol_ticks, horizon)

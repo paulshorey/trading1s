@@ -6,10 +6,10 @@ re-derived for each resample from per-date sums, which keeps a screen of hundred
 pairs fast. Nothing here fits a model.
 """
 
-import math
-
 import numpy as np
 from scipy.stats import rankdata
+
+from .second_model import horizon_vol_scale
 
 DEVELOPMENT_ERAS = {"2010-2014": (2010, 2014), "2015-2018": (2015, 2018), "2019-2022": (2019, 2022)}
 
@@ -116,16 +116,6 @@ def walk_forward_years(years, first_test, minimum_train=4):
 
 def _finite_float(value):
     return float(value) if value is not None and np.isfinite(value) else None
-
-
-def horizon_vol_scale(vol_ticks, horizon):
-    """Horizon-scaled volatility in ticks with 1-tick floor; NaN where `vol_ticks` is invalid."""
-    vol = np.asarray(vol_ticks, dtype=np.float64)
-    return np.where(
-        np.isfinite(vol) & (vol > 0.0),
-        np.maximum(1.0, vol * math.sqrt(horizon / 60.0)),
-        np.nan,
-    )
 
 
 def normalize_horizon_ticks(ticks, vol_ticks, horizon, *, cost_ticks=None):

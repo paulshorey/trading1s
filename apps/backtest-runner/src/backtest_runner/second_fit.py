@@ -391,15 +391,16 @@ def run(
             )
             keep = signal & np.isfinite(hit) & np.isfinite(pnl)
             y = hit[keep]
-            vol_kept = np.asarray(rows.values["vol_ticks"][keep], dtype=np.float64)
-            scale = np.maximum(1.0, vol_kept * math.sqrt(strategy.horizon / 60.0))
+            scale, stop_dist, target_dist = second_model.bracket_scale_and_distances(
+                rows.values["vol_ticks"][keep], strategy.horizon, sv, tv
+            )
             extra = dict(
                 pnl_ticks=pnl[keep],
                 exit_reason=reason[keep],
                 ambiguous=ambig[keep],
                 scale=scale,
-                stop_dist=np.maximum(1.0, np.rint(sv * scale)),
-                target_dist=np.maximum(1.0, np.rint(tv * scale)),
+                stop_dist=stop_dist,
+                target_dist=target_dist,
             )
         keep_idx = np.flatnonzero(keep)
         x, _ = second_model.build_lagged_matrix(rows.values, names, checked_lags, keep_idx)

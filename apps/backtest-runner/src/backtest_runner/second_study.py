@@ -127,7 +127,9 @@ class Strategy:
         self.cost = spec.get("round_trip_ticks", 0)
         if (
             not all(type(v) is int and v > 0 for v in (self.stride, self.horizon))
+            or isinstance(self.side, bool)
             or self.side not in (-1, 1)
+            or isinstance(self.cost, bool)
             or not np.isfinite(self.cost)
             or self.cost < 0
         ):
