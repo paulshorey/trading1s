@@ -430,7 +430,8 @@ export function Explorer({
     parsePivotFrame(hash.get("pv")),
   );
   const [replayRun, setReplayRun] = useState(() => hash.get("run") ?? "");
-  const [replayNonce, setReplayNonce] = useState(0);
+  const [replayNonce, setReplayNonce] = useState(1);
+  const [runsNonce, setRunsNonce] = useState(0);
   const lastReplacedVersionRef = useRef<string | null>(null);
   const [drawer, setDrawer] = useState<
     | { kind: "snapshot"; initial?: InspectResponse }
@@ -623,15 +624,21 @@ export function Explorer({
     [wantsRsiPivots, rsiPivotsResult],
   );
 
-  const runsResult = useData<ReplayRunsResponse>(
-    "seconds/runs?" + new URLSearchParams({ product }),
-  );
+  const runsQuery = useMemo(() => {
+    const q = new URLSearchParams({ product });
+    if (runsNonce > 0) q.set("r", String(runsNonce));
+    return "seconds/runs?" + q;
+  }, [product, runsNonce]);
+  const runsResult = useData<ReplayRunsResponse>(runsQuery);
   const runs = useMemo(() => runsResult?.data?.runs ?? [], [runsResult]);
 
   const replayMetaQuery = useMemo(() => {
     if (!replayRun) return null;
-    const q = new URLSearchParams({ run: replayRun, meta: "1" });
-    if (replayNonce > 0) q.set("r", String(replayNonce));
+    const q = new URLSearchParams({
+      run: replayRun,
+      meta: "1",
+      r: String(replayNonce),
+    });
     return "seconds/trades?" + q;
   }, [replayRun, replayNonce]);
   const replayMetaResult = useData<ReplayTradesResponse>(replayMetaQuery);
@@ -650,8 +657,8 @@ export function Explorer({
       end: String(end),
       limit: "500",
       meta: "0",
+      r: String(replayNonce),
     });
-    if (replayNonce > 0) q.set("r", String(replayNonce));
     return "seconds/trades?" + q;
   }, [replayRun, replayMetaCompatible, start, end, replayNonce]);
   const replayWindowResult = useData<ReplayTradesResponse>(replayWindowQuery);
@@ -683,6 +690,7 @@ export function Explorer({
     ) {
       lastReplacedVersionRef.current = replayWindow.version;
       setReplayNonce((n) => n + 1);
+      setRunsNonce((n) => n + 1);
     }
   }, [replayVersionChanged, replayWindow?.version]);
 
@@ -1300,6 +1308,8 @@ export function Explorer({
               value={replayRun}
               onChange={(e) => {
                 setFlash("");
+                lastReplacedVersionRef.current = null;
+                setReplayNonce((n) => n + 1);
                 setReplayRun(e.target.value);
               }}
             >
@@ -1344,11 +1354,14 @@ export function Explorer({
               Open on run pins
             </button>
           )}
-          {replayRun && replayFetchError && (
+          {replayError && (
             <button
               type="button"
               className="overlay-action"
-              onClick={() => setReplayNonce((n) => n + 1)}
+              onClick={() => {
+                if (replayRun) setReplayNonce((n) => n + 1);
+                setRunsNonce((n) => n + 1);
+              }}
             >
               Retry replay
             </button>

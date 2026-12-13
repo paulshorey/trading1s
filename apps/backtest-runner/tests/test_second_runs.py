@@ -15,7 +15,7 @@ from strategy_core import reference_calendar as rc
 from strategy_core.market import PX, SECOND
 
 
-def _make_dataset(root, product, day_specs, features, *, tick):
+def _make_dataset(root, product, day_specs, features, *, tick, edition=None):
     prod_dir = root / product
     days = {}
     ordinal = 1
@@ -44,7 +44,7 @@ def _make_dataset(root, product, day_specs, features, *, tick):
     seal = dict(
         format=FORMAT,
         product=product,
-        edition="fixture",
+        edition=second_data.calendar_edition() if edition is None else edition,
         days=days,
         features={k: {} for k in features},
     )
@@ -647,11 +647,20 @@ def test_overnight_entry_cross_session_roll_recovery_and_overlay_delivery_identi
     )
     script = """
 import assert from "node:assert/strict";
-import { pathToFileURL } from "node:url";
+import { readFileSync } from "node:fs";
+import ts from "typescript";
 
 const [overlaysPath, rawPayload] = process.argv.slice(1);
 const payload = JSON.parse(rawPayload);
-const mod = await import(pathToFileURL(overlaysPath).href);
+const transpiled = ts.transpileModule(readFileSync(overlaysPath, "utf8"), {
+  compilerOptions: {
+    module: ts.ModuleKind.ESNext,
+    target: ts.ScriptTarget.ES2022,
+  },
+}).outputText;
+const dataUrl =
+  "data:text/javascript;base64," + Buffer.from(transpiled, "utf8").toString("base64");
+const mod = await import(dataUrl);
 const spans = mod.buildSymbolSpans(payload.sessions);
 
 // 1. Roll-recovery trade: GCZ1 enters on day1 (matches GCZ1) and exits on day2 (GCG2 displayed).
@@ -738,6 +747,7 @@ assert.equal(eqLine.y[eqLine.y.length - 1], 3.5);
 """
     proc = subprocess.run(
         ["node", "--input-type=module", "-e", script, str(overlays_ts), json.dumps(payload)],
+        cwd=repo_root,
         capture_output=True,
         text=True,
         check=False,
@@ -929,37 +939,48 @@ def test_calendar_edition_shared_across_events_and_replay_routes(tmp_path, monke
     _clear_process_calendar_caches()
     try:
         runs_root = tmp_path / "runs"
-        # Trade at 19:00 UTC on 2021-11-23 (valid under regular 22:00 UTC close, outside 18:00 UTC).
-        start_s = int(datetime(2021, 11, 23, 19, 0, 0, tzinfo=UTC).timestamp())
-        run_id, _, pin = _publish_bracket_replay(
-            tmp_path, runs_root, product="GC", side=1, start_s=start_s
-        )
-        store = tmp_path / "store_GC_1"
-        # Stamp the test manifest with the running process's edition A so /events accepts it.
-        manifest_path = store / "GC" / f"{pin}.json"
+        # Build two edition-A runs on 2021-11-23:
+        # - run_mid at 14:00 UTC (inside BOTH the regular 22:00 UTC and early 18:00 UTC closes)
+        # - run_late at 19:00 UTC (valid under 22:00 UTC, outside 18:00 UTC)
+        mid_s = int(datetime(2021, 11, 23, 14, 0, 0, tzinfo=UTC).timestamp())
+        late_s = int(datetime(2021, 11, 23, 19, 0, 0, tzinfo=UTC).timestamp())
         edition_a = second_data.calendar_edition()
-        seal = json.loads(manifest_path.read_text())
-        seal["edition"] = edition_a
-        pin_a = fingerprint(seal)
-        (store / "GC" / f"{pin_a}.json").write_text(json.dumps(seal))
-        (store / "GC" / "current").write_text(pin_a)
+        run_mid, _, pin_mid = _publish_bracket_replay(
+            tmp_path, runs_root, product="GC", side=1, start_s=mid_s
+        )
+        store_mid = tmp_path / "store_GC_1"
+        run_late, _, _ = _publish_bracket_replay(
+            tmp_path, runs_root, product="GC", side=-1, start_s=late_s
+        )
 
-        # Warm /events and replay routes under edition A.
+        # Warm /events and both replay routes under edition A.
         ev_a = second_data.route(
             "events",
             {
                 "product": ["GC"],
-                "start": [str(start_s)],
-                "end": [str(start_s + 60)],
-                "pins": [json.dumps({"GC": pin_a})],
+                "start": [str(mid_s)],
+                "end": [str(mid_s + 60)],
+                "pins": [json.dumps({"GC": pin_mid})],
             },
-            root=store,
+            root=store_mid,
         )
         assert ev_a["edition"] == edition_a
-        assert second_runs.load_trades(runs_root, run_id)["total_trades"] == 3
+        assert [
+            r["id"]
+            for r in second_data.route(
+                "runs", {"product": ["GC"]}, root=store_mid, runs_root=runs_root
+            )["runs"]
+        ] == [run_mid]
+        assert (
+            second_data.route("trades", {"run": [run_mid]}, root=store_mid, runs_root=runs_root)[
+                "total_trades"
+            ]
+            == 3
+        )
+        assert second_runs.load_trades(runs_root, run_late)["total_trades"] == 3
 
         # Edit session_exceptions.csv on disk while process is running: replay discovery/trades
-        # must stay pinned to the same process calendar edition and NOT clear rc caches behind
+        # stay pinned to the same process calendar edition and do NOT clear rc caches behind
         # /events's back.
         exc_path = ref_copy / "session_exceptions.csv"
         exc_path.write_text(
@@ -967,37 +988,52 @@ def test_calendar_edition_shared_across_events_and_replay_routes(tmp_path, monke
             + "metals,2021-11-23,0,2021-11-22T17:00,2021-11-23T12:00,America/Chicago,"
             "holiday,document,test-early-close,test\n"
         )
-        assert second_runs.list_runs(runs_root, "GC")["runs"][0]["id"] == run_id
-        assert second_runs.load_trades(runs_root, run_id)["total_trades"] == 3
+        assert [
+            r["id"]
+            for r in second_data.route(
+                "runs", {"product": ["GC"]}, root=store_mid, runs_root=runs_root
+            )["runs"]
+        ] == [run_mid]
+        assert second_runs.load_trades(runs_root, run_late)["total_trades"] == 3
         assert second_data.calendar_edition() == edition_a
         assert rc.segments("GC", date(2021, 11, 23), date(2021, 11, 23))[0].close.hour == 22
         ev_still_a = second_data.route(
             "events",
             {
                 "product": ["GC"],
-                "start": [str(start_s)],
-                "end": [str(start_s + 60)],
-                "pins": [json.dumps({"GC": pin_a})],
+                "start": [str(mid_s)],
+                "end": [str(mid_s + 60)],
+                "pins": [json.dumps({"GC": pin_mid})],
             },
-            root=store,
+            root=store_mid,
         )
         assert ev_still_a["events"] == ev_a["events"]
 
-        # After a process restart (caches cleared), BOTH /events and /trades switch to edition B.
+        # After a process restart (caches cleared -> edition B), /events AND BOTH replay routes
+        # reject the older-edition manifest explicitly even though run_mid's 14:00 UTC trades fall
+        # inside both schedules; standalone run_late is also rejected by the new 18:00 UTC close.
         _clear_process_calendar_caches()
         with pytest.raises(ValueError, match="current reference calendar"):
             second_data.route(
                 "events",
                 {
                     "product": ["GC"],
-                    "start": [str(start_s)],
-                    "end": [str(start_s + 60)],
-                    "pins": [json.dumps({"GC": pin_a})],
+                    "start": [str(mid_s)],
+                    "end": [str(mid_s + 60)],
+                    "pins": [json.dumps({"GC": pin_mid})],
                 },
-                root=store,
+                root=store_mid,
             )
+        assert (
+            second_data.route("runs", {"product": ["GC"]}, root=store_mid, runs_root=runs_root)[
+                "runs"
+            ]
+            == []
+        )
+        with pytest.raises(ValueError, match="current reference calendar"):
+            second_data.route("trades", {"run": [run_mid]}, root=store_mid, runs_root=runs_root)
         with pytest.raises(ValueError, match="scheduled development segments"):
-            second_runs.load_trades(runs_root, run_id)
+            second_runs.load_trades(runs_root, run_late)
     finally:
         monkeypatch.undo()
         _clear_process_calendar_caches()

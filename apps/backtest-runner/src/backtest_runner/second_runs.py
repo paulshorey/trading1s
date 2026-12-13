@@ -236,7 +236,12 @@ def _calendar_segments_index(product: str, start_d: date, end_d: date) -> _Segme
 
 
 def _manifest_segments_index(
-    store_root: Path, product: str, pin: str, start_iso: str, end_iso: str
+    store_root: Path,
+    product: str,
+    pin: str,
+    start_iso: str,
+    end_iso: str,
+    cal_edition: str,
 ) -> tuple[_SegmentIndex, bytes]:
     from .feature_archive import fingerprint
     from .second_archive import FORMAT
@@ -251,6 +256,8 @@ def _manifest_segments_index(
         or fingerprint(spec) != pin
     ):
         raise ValueError("Invalid decision dataset")
+    if spec.get("edition") != cal_edition:
+        raise ValueError("Rebuild to use the current reference calendar")
     days_map = spec.get("days")
     if not isinstance(days_map, dict):
         raise ValueError("Pinned dataset manifest is missing days")
@@ -321,7 +328,7 @@ def _load_validated_run_cached(
     manifest_file_id: tuple[int, int, int, int] | None,
     cal_edition: str,
 ) -> _ValidatedRun:
-    del run_file_id, trades_file_id, manifest_file_id, cal_edition
+    del run_file_id, trades_file_id, manifest_file_id
     run_dir = Path(run_dir_str)
     report, run_bytes, trades_file, start_d, end_d, pins = _validate_run_report(run_dir)
     summary = _build_summary(run_dir, report, start_d, end_d, pins)
@@ -342,7 +349,7 @@ def _load_validated_run_cached(
     manifest_bytes: bytes | None = None
     if store_root_str is not None:
         manifest_index, manifest_bytes = _manifest_segments_index(
-            Path(store_root_str), product, pins[product], start_iso, end_iso
+            Path(store_root_str), product, pins[product], start_iso, end_iso, cal_edition
         )
 
     checked_days: set[str] = set()

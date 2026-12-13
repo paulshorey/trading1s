@@ -1695,6 +1695,226 @@ try {
         "Trade step buttons remained visible after turning Replay off",
       );
     }
+
+    // Reopen the SAME run at the same viewport while holding its fresh requests pending and then
+    // rejecting them: stale cached state from before Replay was turned off must NOT flash back.
+    expectCompareError = true;
+    let holdReopen = true;
+    let releaseReopen;
+    let sawReopen;
+    const reopenSeen = new Promise((resolve) => {
+      sawReopen = resolve;
+    });
+    const blockReopen = async (route) => {
+      if (holdReopen) {
+        holdReopen = false;
+        sawReopen();
+        await new Promise((resolve) => {
+          releaseReopen = resolve;
+        });
+      }
+      await route.fulfill({
+        status: 404,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "Pinned dataset manifest not found" }),
+      });
+    };
+    await page.route("**/api/seconds/trades*", blockReopen);
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await page.getByLabel("Replay run").selectOption(replayRunId);
+    await reopenSeen;
+    await page.waitForTimeout(100);
+    if ((await nextTradeBtn.count()) !== 0) {
+      failures.push(
+        "Stale trade buttons flashed back while reopened replay request was pending",
+      );
+    }
+    const staleReopenEquity = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (staleReopenEquity) {
+      failures.push(
+        "Stale Replay Equity pane flashed back while reopened replay request was pending",
+      );
+    }
+    releaseReopen?.();
+    await page.getByText(/Pinned dataset manifest not found/).waitFor();
+    await retryBtn.waitFor();
+    await page.unroute("**/api/seconds/trades*", blockReopen);
+    expectCompareError = false;
+    const reopenRecoveredWindow = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes(`run=${replayRunId}`) &&
+        r.url().includes("meta=0") &&
+        r.status() === 200,
+    );
+    await retryBtn.click();
+    await reopenRecoveredWindow;
+    await nextTradeBtn.waitFor();
+
+    // Simulate a replacement ledger with updated trade count (3) and net ticks (+4.5t): when
+    // Explorer sees the new version on pan, it must refresh BOTH trades and `/api/seconds/runs`
+    // so the Replay picker option agrees with the refreshed equity curve.
+    const replacedVersion = "replaced-ledger-v2";
+    const replacedTradeList = [
+      {
+        decision_t: day1Start + 10,
+        entry_t: day1Start + 10,
+        exit_t: day1Start + 20,
+        side: 1,
+        entry_price: 1800.5,
+        exit_price: 1800.9,
+        stop_price: 1800.3,
+        target_price: 1800.9,
+        net_ticks: 3.5,
+        gross_ticks: 4.0,
+        exit_reason: "target",
+        ambiguous: false,
+        crossed_unknown: false,
+        symbol: "GCZ1",
+        day: "2021-11-22",
+      },
+      {
+        decision_t: day1Start + 30,
+        entry_t: day1Start + 30,
+        exit_t: day1Start + 40,
+        side: 1,
+        entry_price: 1801.5,
+        exit_price: 1801.3,
+        stop_price: 1801.3,
+        target_price: 1801.9,
+        net_ticks: -2.5,
+        gross_ticks: -2.0,
+        exit_reason: "stop",
+        ambiguous: false,
+        crossed_unknown: false,
+        symbol: "GCZ1",
+        day: "2021-11-22",
+      },
+      {
+        decision_t: day1Start + 45,
+        entry_t: day1Start + 45,
+        exit_t: day1Start + 55,
+        side: 1,
+        entry_price: 1802.0,
+        exit_price: 1802.4,
+        stop_price: 1801.8,
+        target_price: 1802.4,
+        net_ticks: 3.5,
+        gross_ticks: 4.0,
+        exit_reason: "target",
+        ambiguous: false,
+        crossed_unknown: false,
+        symbol: "GCZ1",
+        day: "2021-11-22",
+      },
+    ];
+    const serveReplacedTrades = async (route) => {
+      const url = new URL(route.request().url());
+      const isMeta = url.searchParams.get("meta") === "1";
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          run_id: replayRunId,
+          version: replacedVersion,
+          product: "GC",
+          condition: "rsi_low_class_15 = 1",
+          start: isMeta ? null : day1Start,
+          end: isMeta ? null : day1Start + 60,
+          side: 1,
+          horizon_seconds: 10,
+          pins: { GC: revB },
+          total_trades: 3,
+          truncated: false,
+          trades: isMeta ? [] : replacedTradeList,
+          equity_t: isMeta
+            ? [day1Start + 20, day1Start + 40, day1Start + 55]
+            : [],
+          equity_net_ticks: isMeta ? [3.5, 1.0, 4.5] : [],
+          trade_entry_t: isMeta
+            ? [day1Start + 10, day1Start + 30, day1Start + 45]
+            : [],
+          trade_exit_t: isMeta
+            ? [day1Start + 20, day1Start + 40, day1Start + 55]
+            : [],
+          trade_symbols: isMeta ? ["GCZ1", "GCZ1", "GCZ1"] : [],
+        }),
+      });
+    };
+    const serveReplacedRuns = async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          product: "GC",
+          runs: [
+            {
+              id: replayRunId,
+              product: "GC",
+              condition: "rsi_low_class_15 = 1",
+              start: "2021-11-22",
+              end: "2021-11-22",
+              horizon_seconds: 10,
+              side: 1,
+              trades: 3,
+              total_trades: 3,
+              net_ticks: 4.5,
+              gross_ticks: 6.0,
+              win_rate: 2 / 3,
+              exit_reasons: { target: 2, stop: 1, time: 0 },
+              stop_vol: 1.0,
+              target_vol: 2.0,
+              pins: { GC: revB },
+            },
+          ],
+        }),
+      });
+    };
+    await page.route("**/api/seconds/trades*", serveReplacedTrades);
+    await page.route("**/api/seconds/runs*", serveReplacedRuns);
+    const refreshedRunsResp = page.waitForResponse(
+      (r) => r.url().includes("/api/seconds/runs") && r.status() === 200,
+    );
+    if (replayPlotBox) {
+      const rx = replayPlotBox.x + replayPlotBox.width * 0.5;
+      const ry = replayPlotBox.y + replayPlotBox.height * 0.3;
+      await page.mouse.move(rx, ry);
+      await page.mouse.down();
+      await page.mouse.move(rx - 30, ry, { steps: 3 });
+      await page.mouse.up();
+    }
+    await refreshedRunsResp;
+    await page.waitForFunction((rid) => {
+      const sel = document.querySelector('select[aria-label="Replay run"]');
+      const opt = sel
+        ? Array.from(sel.options).find((o) => o.value === rid)
+        : null;
+      return Boolean(
+        opt &&
+          opt.textContent?.includes("3t") &&
+          opt.textContent?.includes("+4.5t"),
+      );
+    }, replayRunId);
+    await nextTradeBtn.waitFor();
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
+    await page.waitForTimeout(150);
+    await nextTradeBtn.click();
+    await page.getByText(/Trade \d+ of 3 · GCZ1/).waitFor();
+    await page.unroute("**/api/seconds/trades*", serveReplacedTrades);
+    await page.unroute("**/api/seconds/runs*", serveReplacedRuns);
+
+    await page.getByLabel("Replay run").selectOption("");
+    await page.waitForFunction(
+      () => !new URLSearchParams(location.hash.slice(1)).has("run"),
+    );
   }
 
   // Verify savedAId is still intact in the casebook.
