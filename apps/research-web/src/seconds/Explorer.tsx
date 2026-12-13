@@ -74,6 +74,14 @@ type Block = {
 };
 const format = timeFormatter("UTC");
 const levels = [1, 5, 15, 30, 60, 300, 900, 3600, 14400, 86400];
+
+function effectiveStep(v: View, manual: number): number {
+  const span = v.u1 - v.u0;
+  const minStep = span / 4500;
+  return (
+    levels.find((l) => l >= Math.max(minStep, manual || span / 1200)) ?? 86400
+  );
+}
 const statusName: Record<string, string> = {
   active: "Active",
   pre_roll: "Pre-roll exclusion",
@@ -538,11 +546,7 @@ export function Explorer({
     };
   }, []);
 
-  const minStep = (view.u1 - view.u0) / 4500;
-  const step =
-    levels.find(
-      (v) => v >= Math.max(minStep, manual || (view.u1 - view.u0) / 1200),
-    ) ?? 86400;
+  const step = effectiveStep(view, manual);
   const { start, end } = viewBounds(axis, view);
 
   const params = new URLSearchParams({
@@ -909,11 +913,13 @@ export function Explorer({
         : committedViewRef.current;
     const liveStart = Math.floor(axis.toT(liveView.u0));
     const liveEnd = axis.causalEnd(liveView.u1);
+    const liveStep = effectiveStep(liveView, manual);
     const livePinned =
       rawPinned !== null && rawPinned <= liveEnd ? rawPinned : null;
     return {
       start: liveStart,
       end: liveEnd,
+      step: liveStep,
       pinned: livePinned,
       lastVisibleT: liveEnd > liveStart ? liveEnd : null,
     };
@@ -994,7 +1000,7 @@ export function Explorer({
         product,
         start: live.start,
         end: live.end,
-        step,
+        step: live.step,
         candle,
         selected,
         pinned: live.pinned,

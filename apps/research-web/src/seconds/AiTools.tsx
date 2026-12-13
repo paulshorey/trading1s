@@ -44,6 +44,7 @@ async function copyText(text: string): Promise<boolean> {
 export type LiveBounds = {
   start: number;
   end: number;
+  step: number;
   pinned: number | null;
   lastVisibleT: number | null;
 };
@@ -140,7 +141,7 @@ export function SnapshotDrawer({
         product,
         start: live ? live.start : start,
         end: live ? live.end : end,
-        step,
+        step: live ? live.step : step,
         candle,
         selected,
         pinned: live ? live.pinned : pinned,
@@ -417,6 +418,7 @@ export function CasebookDrawer({
     const live = getLiveBounds?.();
     const saveStart = live ? live.start : start;
     const saveEnd = live ? live.end : end;
+    const saveStep = live ? live.step : step;
     const savePinned = live ? live.pinned : pinned;
     const inWindowPin =
       savePinned !== null && savePinned > saveStart && savePinned <= saveEnd
@@ -439,7 +441,7 @@ export function CasebookDrawer({
       end: saveEnd,
       at: targetAt,
       candle,
-      step,
+      step: saveStep,
       columns: selected,
       where: where || null,
       ...(pivots ? { pivots } : {}),

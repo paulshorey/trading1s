@@ -1851,6 +1851,137 @@ try {
             `immediate Copy for AI after Session jump leaked old Day 2 bounds/pin (end=${sessEnd}, at=${sessAt})`,
           );
         }
+
+        // (e) Crossing an Auto display-step threshold (span > 1200s -> step=5s, zoom in to
+        //     span < 1200s -> step=1s) BEFORE settlement: Copy for AI must send step=1, and
+        //     a pre-settlement Tag save whose response is lost must retry after settlement
+        //     with the EXACT same bounds, focus, step=1, pins, pv=15, run, and annotation ID.
+        if (replayRunId) {
+          const prependLongSession = async (route) => {
+            const resp = await route.fetch();
+            const json = await resp.json();
+            json.sessions = [
+              {
+                day: "2021-11-21",
+                symbol: "GCZ1",
+                previous: null,
+                pending: null,
+                status: "active",
+                segments: [[day1Start - 3600, day1Start - 1800]],
+              },
+              ...json.sessions,
+            ];
+            await route.fulfill({ response: resp, json });
+          };
+          await fracPage.route("**/api/seconds/timeline*", prependLongSession);
+          const wideAutoUrl = `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start - 3600),
+            b: String(day1Start + 60),
+            c: "rsi_15",
+            pv: "15",
+            run: replayRunId,
+            pins: JSON.stringify({ GC: revB }),
+          })}`;
+          await fracPage.goto("about:blank");
+          await fracPage.goto(wideAutoUrl, { waitUntil: "domcontentloaded" });
+          await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+          await fracPage.getByLabel("Pattern tag").fill("auto_step_zoom");
+          await fracPage
+            .getByLabel("Pattern note")
+            .fill("Pre-settle zoom step retry");
+          const stepPosts = [];
+          let dropFirstStepPost = true;
+          const interceptStepPost = async (route) => {
+            if (route.request().method() === "POST") {
+              stepPosts.push(route.request().postDataJSON());
+              if (dropFirstStepPost) {
+                dropFirstStepPost = false;
+                const resp = await route.fetch();
+                await resp.text();
+                await route.abort("failed");
+                return;
+              }
+            }
+            await route.continue();
+          };
+          const prevExpectErr = expectCompareError;
+          expectCompareError = true;
+          await fracPage.route(
+            "**/api/seconds/annotations*",
+            interceptStepPost,
+          );
+          const zoomBox = await fracPage.locator(".plot").boundingBox();
+          const zPlotW = zoomBox.width - 64;
+          const zMidY = zoomBox.y + zoomBox.height * 0.3;
+          // Starting span is 1860s (Auto step = 5s). Zoom in anchored at the right edge
+          // (~600px wheel up -> span < 1000s, Auto step = 1s) WITHOUT waiting 140ms!
+          const preZoomInspectReq = fracPage.waitForRequest((req) =>
+            req.url().includes("/api/seconds/inspect"),
+          );
+          await fracPage.mouse.move(zoomBox.x + zPlotW - 2, zMidY);
+          await fracPage.mouse.wheel(0, -400);
+          await fracPage.mouse.wheel(0, -400);
+          await fracPage
+            .getByRole("button", { name: "Copy for AI", exact: true })
+            .click();
+          await fracPage.getByRole("button", { name: "Tag view end" }).click();
+          const preZoomInspectUrl = new URL((await preZoomInspectReq).url());
+          if (preZoomInspectUrl.searchParams.get("step") !== "1") {
+            failures.push(
+              `pre-settlement Copy for AI after Auto-step zoom used stale step=${preZoomInspectUrl.searchParams.get("step")} instead of 1`,
+            );
+          }
+          // Wait for chart to settle (step is now settled at 1s), then retry the exact save.
+          await fracPage.waitForTimeout(260);
+          await fracPage
+            .getByLabel("Pattern note")
+            .fill("Pre-settle zoom step retry");
+          const retryStepResp = fracPage.waitForResponse(
+            (r) =>
+              r.url().includes("/api/seconds/annotations") &&
+              r.request().method() === "POST" &&
+              r.status() === 200,
+          );
+          await fracPage.getByRole("button", { name: "Tag view end" }).click();
+          const stepAnn = await retryStepResp.then((r) => r.json());
+          await fracPage.unroute(
+            "**/api/seconds/annotations*",
+            interceptStepPost,
+          );
+          await fracPage.unroute(
+            "**/api/seconds/timeline*",
+            prependLongSession,
+          );
+          expectCompareError = prevExpectErr;
+          const stepAnnUrlStep = new URLSearchParams(
+            (stepAnn.explorer_url || "").split("#")[1] || "",
+          ).get("s");
+          if (
+            stepPosts.length !== 2 ||
+            stepPosts[0].step !== 1 ||
+            JSON.stringify(stepPosts[0]) !== JSON.stringify(stepPosts[1]) ||
+            stepAnn.step !== 1 ||
+            stepAnnUrlStep !== "1" ||
+            stepAnn.pivots !== 15 ||
+            stepAnn.run !== replayRunId
+          ) {
+            failures.push(
+              `Auto-step zoom pre-settle save/retry mismatch (${JSON.stringify({ stepPosts, stepAnn, stepAnnUrlStep })})`,
+            );
+          }
+          const delStepResp = fracPage.waitForResponse(
+            (r) =>
+              r.url().includes("/api/seconds/annotations") &&
+              r.request().method() === "DELETE" &&
+              r.status() === 200,
+          );
+          await fracPage
+            .locator(".ai-ann-row", { hasText: "Pre-settle zoom step retry" })
+            .locator(".ai-ann-del")
+            .click();
+          await delStepResp;
+        }
       }
     } finally {
       await fracPage.close();
