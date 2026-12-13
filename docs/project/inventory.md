@@ -8,6 +8,21 @@ The explorer's input list comes from the active feature definitions described in
 | --- | --- |
 | [Standardized ridge](one-second-decisions.md#freeze-a-strategy) | Forecast side-adjusted close-to-close ticks from the ordered strategy inputs. Available for development-period evaluation against the training-mean baseline. |
 
+### One-second pivot divergence, recency and delta inputs
+
+Registered in `strategy_core.second_features.inventory()` for each rolling frame `m` in `1, 15, 60`:
+
+| Input | Unit | Measures | Readiness |
+| --- | --- | --- | --- |
+| `bull_div_low_{m}` | `flag` | `1` when `price_low_class_{m} = -1` and `rsi_low_class_{m} = 1`, `0` when both finite otherwise | Confirmed classified price and RSI lows |
+| `hidden_bull_div_low_{m}` | `flag` | `1` when `price_low_class_{m} = 1` and `rsi_low_class_{m} = -1`, `0` when both finite otherwise | Confirmed classified price and RSI lows |
+| `bear_div_high_{m}` | `flag` | `1` when `price_high_class_{m} = 1` and `rsi_high_class_{m} = -1`, `0` when both finite otherwise | Confirmed classified price and RSI highs |
+| `hidden_bear_div_high_{m}` | `flag` | `1` when `price_high_class_{m} = -1` and `rsi_high_class_{m} = 1`, `0` when both finite otherwise | Confirmed classified price and RSI highs |
+| `seconds_since_{price,rsi}_{high,low}_{m}` | `seconds` | Elapsed seconds since the latest confirmed price or RSI pivot high/low | Confirmed pivot on that series and side |
+| `rsi_{high,low}_level_{m}` | `index_0_100` | Level of the latest confirmed RSI pivot high or low | Confirmed RSI high or low |
+| `rsi_{high,low}_delta_{m}` | `rsi_points` | Latest minus previous confirmed RSI pivot level within the same segment | Two confirmed RSI pivots on that side |
+| `price_{high,low}_delta_atr_{m}` | `atr` | Latest minus previous confirmed price pivot level in tick-floored ATRs | Two confirmed price pivots on that side and ready ATR |
+
 ## Earlier three-frame and minute-panel research
 
 The following definitions, inputs and results describe the earlier engine and minute panel.

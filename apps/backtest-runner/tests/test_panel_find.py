@@ -626,3 +626,25 @@ def test_a_truncated_append_does_not_block_later_looks_or_retries(tmp_path):
     lines = looks.read_text().splitlines()
     assert len(lines) == 3 and json.loads(lines[0])["read"] == "prior-read-1"
     assert json.loads(lines[2])["read"] == "check-after-1"
+
+
+def test_minute_panel_rejects_temporal_condition_operators(tmp_path):
+    base = outcome_panel(tmp_path / "panel", "ES")
+    ends = (base["end_ns"] // SECOND).tolist()
+    charts = PanelCharts(tmp_path / "panel")
+    looks = tmp_path / "looks.jsonl"
+    for expr in (
+        "rsi_15 > mom_60",
+        "mom_60 > 0; rsi_15 >= vol_ticks",
+        "was_true(rsi_15 < 45, 60)",
+        "crossed_above(mom_60, 0)",
+        "crossed_below(mom_60, 0)",
+        "flipped(mom_60, 1.5, 10)",
+    ):
+        with pytest.raises(ValueError, match="one-second decision data"):
+            charts.find("ES", expr, after=ends[0])
+        with pytest.raises(ValueError, match="one-second decision data"):
+            charts.window("ES", ends[0] - 60, ends[59], 900, where=expr)
+        with pytest.raises(ValueError, match="one-second decision data"):
+            panel_find.outcomes(charts, ["ES"], expr, looks=looks)
+    assert not looks.exists()

@@ -235,8 +235,15 @@ def _build(sources, root, through, first_source):
             if folder.exists():
                 meta = json.loads((folder / "day.json").read_text())
                 if (
-                    digest(folder / "rows.npz") != meta["rows_sha"]
+                    not (folder / "rows.npz").is_file()
+                    or not (folder / "state.npz").is_file()
+                    or not (folder / "pivots.npz").is_file()
+                    or not isinstance(meta.get("rows_sha"), str)
+                    or not isinstance(meta.get("state_sha"), str)
+                    or not isinstance(meta.get("pivots_sha"), str)
+                    or digest(folder / "rows.npz") != meta["rows_sha"]
                     or digest(folder / "state.npz") != meta["state_sha"]
+                    or digest(folder / "pivots.npz") != meta["pivots_sha"]
                 ):
                     raise ValueError("Corrupt decision partition")
                 # Restore only the final cached day before processing new data.
@@ -254,6 +261,7 @@ def _build(sources, root, through, first_source):
                     stage = Path(tmp) / "build"
                     stage.mkdir()
                     chosen = {}
+                    chosen_pivots = {}
                     opens = {}
                     active = {}
                     checkpoints = {}
@@ -289,10 +297,19 @@ def _build(sources, root, through, first_source):
                                 candle_1m=windows[1],
                                 candle_1h=windows[60],
                             )
+                            chosen_pivots = {k: v.copy() for k, v in stream.last_pivots.items()}
                     if symbol and not chosen:
                         raise ValueError(f"Missing selected contract partition on {day}: {symbol}")
+                    if not chosen_pivots:
+                        chosen_pivots = {
+                            f"{series}_{side}_{m}": np.empty(0, dtype=native_pivots.RECORD)
+                            for series in ("price", "rsi")
+                            for side in ("high", "low")
+                            for m in core.FRAMES
+                        }
                     np.savez_compressed(stage / "rows.npz", **chosen)
                     np.savez_compressed(stage / "state.npz", **checkpoints)
+                    np.savez_compressed(stage / "pivots.npz", **chosen_pivots)
                     streams = active
                     meta = dict(
                         id=key,
@@ -310,6 +327,7 @@ def _build(sources, root, through, first_source):
                         warmed=sorted(active),
                         rows_sha=digest(stage / "rows.npz"),
                         state_sha=digest(stage / "state.npz"),
+                        pivots_sha=digest(stage / "pivots.npz"),
                     )
                     _json(stage / "day.json", meta)
                     stage.rename(folder)

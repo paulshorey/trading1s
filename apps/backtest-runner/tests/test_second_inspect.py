@@ -1707,3 +1707,35 @@ def test_delete_method_scoped_to_bar_handler_only():
     finally:
         bar_srv.shutdown()
         bar_srv.server_close()
+
+
+def test_find_point_and_inspect_agree_on_temporal_crossover_at_window_start(tmp_path):
+    root, pins, _, _ = _build_fixture(tmp_path)
+    # In _build_fixture, rsi_15 on 2021-11-22 drops to 28 at idx 15 then rises past 30.
+    expr = "was_true(rsi_15 < 30, 5); crossed_above(rsi_15, 30)"
+    found = second_find.find_condition(root, "GC", expr, pins=pins)
+    assert found["total_stretches"] >= 1
+    first = found["stretches"][0]
+    cross_t = first["start"]
+
+    # Point inspection at the exact crossover second must agree with Find.
+    pt = second_inspect.read_point(root, "GC", cross_t, ["rsi_15"], pins=pins, where=expr)
+    assert pt["where_defined"] is True
+    assert pt["where_match"] is True
+
+    # Window inspection whose first included decision in (start, end] is cross_t itself
+    # must still evaluate causally over the full clearing date and match at cross_t.
+    insp = second_inspect.inspect_window(
+        root,
+        "GC",
+        cross_t - 1,
+        cross_t + 10,
+        ["rsi_15"],
+        at=cross_t,
+        pins=pins,
+        where=expr,
+    )
+    assert insp["point"]["where_defined"] is True
+    assert insp["point"]["where_match"] is True
+    assert insp["condition"]["matched_seconds"] >= 1
+    assert insp["condition"]["stretches"][0]["start"] == cross_t

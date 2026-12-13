@@ -8,8 +8,8 @@ from numba import njit
 from . import kernels
 from .decision_structure import invalidation, trend
 from .features import Unit
-from .market import PX
-from .native_pivots import RSI_FLOOR, RSI_PRECISION, ClosePivots, asof
+from .market import PX, SECOND
+from .native_pivots import RECORD, RSI_FLOOR, RSI_PRECISION, ClosePivots, asof
 from .native_windows import EMPTY, GAP, VALID, WARMUP
 
 FRAMES = (1, 15, 60)
@@ -72,6 +72,55 @@ def inventory():
                 Unit.RATIO,
                 f"Price and RSI {side} classification product on the {candle} frame",
                 f"Confirmed classified price and RSI {side}s",
+            )
+        for name, description, readiness in (
+            (
+                "bull_div_low",
+                "Bullish low divergence (lower price low, higher RSI low)",
+                "Confirmed classified price and RSI lows",
+            ),
+            (
+                "hidden_bull_div_low",
+                "Hidden bullish low divergence (higher price low, lower RSI low)",
+                "Confirmed classified price and RSI lows",
+            ),
+            (
+                "bear_div_high",
+                "Bearish high divergence (higher price high, lower RSI high)",
+                "Confirmed classified price and RSI highs",
+            ),
+            (
+                "hidden_bear_div_high",
+                "Hidden bearish high divergence (lower price high, higher RSI high)",
+                "Confirmed classified price and RSI highs",
+            ),
+        ):
+            features[f"{name}_{minutes}"] = Input(
+                Unit.FLAG, f"{description} on the {candle} frame", readiness
+            )
+        for series_name, series_label in (("price", "price"), ("rsi", "RSI")):
+            for side in ("high", "low"):
+                features[f"seconds_since_{series_name}_{side}_{minutes}"] = Input(
+                    Unit.SECONDS,
+                    f"Seconds since latest confirmed {series_label} {side} on the {candle} frame",
+                    f"Confirmed {series_label} {side}",
+                )
+        for side in ("high", "low"):
+            features[f"rsi_{side}_level_{minutes}"] = Input(
+                Unit.INDEX,
+                f"Level of the latest confirmed RSI {side} on the {candle} frame",
+                f"Confirmed RSI {side}",
+            )
+            features[f"rsi_{side}_delta_{minutes}"] = Input(
+                Unit.RSI_POINTS,
+                f"Delta between latest and previous confirmed RSI {side}s on the {candle} frame",
+                f"Two confirmed RSI {side}s in the same segment",
+            )
+            features[f"price_{side}_delta_atr_{minutes}"] = Input(
+                Unit.ATR,
+                f"Delta between latest and previous confirmed price {side}s in ATRs"
+                f" on the {candle} frame",
+                f"Two confirmed price {side}s in the same segment and ready ATR",
             )
         for comparison, side in (("above", "high"), ("below", "low")):
             features[f"close_{comparison}_{side}_{minutes}"] = Input(
@@ -202,6 +251,52 @@ def volatility(changes, phases, mean, weight):
     return out
 
 
+def _asof_deltas(opening, events, prev_level, ends, scale_factor=1.0):
+    """Latest (level - previous_level) at each end, plus the updated previous level.
+
+    When `scale_factor != 1.0` (e.g. `PX` for fixed-point price pivots), levels are
+    recovered to exact integer native units before subtraction to avoid float64 ULP
+    drift across price rescaling.
+    """
+
+    def _level(val):
+        f = float(val)
+        if scale_factor == 1.0 or not np.isfinite(f):
+            return f
+        return float(np.rint(f * scale_factor))
+
+    curr = _level(opening["level"][0])
+    prev = float(prev_level)
+    m = len(events)
+    ts = np.empty(m + 1, dtype=np.int64)
+    deltas = np.empty(m + 1, dtype=np.float64)
+    ts[0] = opening["asof_ns"][0]
+    deltas[0] = curr - prev
+    for i in range(m):
+        ts[i + 1] = events["asof_ns"][i]
+        if events["confirmed_ns"][i] < 0:
+            prev = np.nan
+            curr = np.nan
+            deltas[i + 1] = np.nan
+        else:
+            prev = curr
+            curr = _level(events["level"][i])
+            deltas[i + 1] = curr - prev
+    idx = ts.searchsorted(ends, side="right")
+    return np.concatenate(([np.nan], deltas))[idx], prev
+
+
+def _confirmed_records(records):
+    mask = (records["asof_ns"] >= 0) & (records["confirmed_ns"] >= 0)
+    return records[mask].copy() if mask.any() else np.empty(0, dtype=RECORD)
+
+
+def _recency_seconds(side, ends):
+    confirmed = side["confirmed_ns"] >= 0
+    elapsed = (ends - np.where(confirmed, side["confirmed_ns"], ends)) / SECOND
+    return np.where(confirmed, elapsed, np.nan)
+
+
 class Frame:
     STATE = (
         "rsi",
@@ -216,6 +311,7 @@ class Frame:
         "previous_rsi",
         "prior_volume",
         "session_volume",
+        "prev_pivot_level",
     )
 
     def __init__(self, width, tick):
@@ -232,6 +328,8 @@ class Frame:
         self.prior_volume = np.empty(0)
         self.session_volume = np.empty(0)
         self.latch = np.array([0, -1, -1], dtype=np.int64)
+        self.prev_pivot_level = np.full(4, np.nan, dtype=np.float64)
+        self.last_pivots = {}
 
     def advance(self, bars, ordinals, ends, raw, tick):
         valid = bars[:, 5] == VALID
@@ -292,9 +390,27 @@ class Frame:
         )
         seeds = {k: v.copy() for k, v in self.rsi_pivots.latest.items()}
         osc = self.rsi_pivots.advance(current, np.isfinite(current), osc_atr, ordinals, ends)
-        rh, rl = [
-            classification(asof(np.concatenate((seeds[k], osc[k])), ends)) for k in ("high", "low")
-        ]
+        rsi_sides = {k: asof(np.concatenate((seeds[k], osc[k])), ends) for k in ("high", "low")}
+        rhigh, rlow = rsi_sides["high"], rsi_sides["low"]
+        rh, rl = classification(rhigh), classification(rlow)
+        price_high_delta, self.prev_pivot_level[0] = _asof_deltas(
+            opening["high"], events["high"], self.prev_pivot_level[0], ends, PX
+        )
+        price_low_delta, self.prev_pivot_level[1] = _asof_deltas(
+            opening["low"], events["low"], self.prev_pivot_level[1], ends, PX
+        )
+        rsi_high_delta, self.prev_pivot_level[2] = _asof_deltas(
+            seeds["high"], osc["high"], self.prev_pivot_level[2], ends
+        )
+        rsi_low_delta, self.prev_pivot_level[3] = _asof_deltas(
+            seeds["low"], osc["low"], self.prev_pivot_level[3], ends
+        )
+        self.last_pivots = {
+            "price_high": _confirmed_records(events["high"]),
+            "price_low": _confirmed_records(events["low"]),
+            "rsi_high": _confirmed_records(osc["high"]),
+            "rsi_low": _confirmed_records(osc["low"]),
+        }
         osc_change = np.empty(len(ends))
         kernels.phase_change(rsi, np.isfinite(rsi), phase, self.previous_rsi, osc_change)
         start = len(self.session_volume)
@@ -336,6 +452,20 @@ class Frame:
             rsi_low_class=rl,
             high_agreement=ph * rh,
             low_agreement=pl * rl,
+            bull_div_low=np.where(np.isfinite(pl + rl), (pl == -1) & (rl == 1), np.nan),
+            hidden_bull_div_low=np.where(np.isfinite(pl + rl), (pl == 1) & (rl == -1), np.nan),
+            bear_div_high=np.where(np.isfinite(ph + rh), (ph == 1) & (rh == -1), np.nan),
+            hidden_bear_div_high=np.where(np.isfinite(ph + rh), (ph == -1) & (rh == 1), np.nan),
+            seconds_since_price_high=_recency_seconds(high, ends),
+            seconds_since_price_low=_recency_seconds(low, ends),
+            seconds_since_rsi_high=_recency_seconds(rhigh, ends),
+            seconds_since_rsi_low=_recency_seconds(rlow, ends),
+            rsi_high_level=rhigh["level"],
+            rsi_low_level=rlow["level"],
+            rsi_high_delta=rsi_high_delta,
+            rsi_low_delta=rsi_low_delta,
+            price_high_delta_atr=price_high_delta / scale,
+            price_low_delta_atr=price_low_delta / scale,
             consolidating=np.where(np.isfinite(ph + pl), (ph < 0) & (pl > 0), np.nan),
             pivot_scale_ratio=ratio,
             relative_volume=rel,
@@ -384,6 +514,7 @@ class Delivery:
         self.session_bar = np.full(4, np.nan)
         self.session_open_known = True
         self.minute, self.quarter, self.hour = (Frame(m * 60, tick) for m in FRAMES)
+        self.last_pivots = {}
 
     def advance(self, rows, ends, first):
         n = len(rows)
@@ -394,16 +525,19 @@ class Delivery:
         joined = np.concatenate((self.tail, rows))
         out = {}
         windows = {}
+        last_pivots = {}
         for minutes, state in zip(FRAMES, (self.minute, self.quarter, self.hour), strict=True):
             bars = candles(joined[-(n + state.width - 1) :], state.width)[-n:]
             windows[minutes] = bars
             values, change = state.advance(bars, ordinals, ends, rows, self.tick)
             out.update({f"{k}_{minutes}": v for k, v in values.items()})
+            last_pivots.update({f"{k}_{minutes}": v for k, v in state.last_pivots.items()})
             if minutes == 1:
                 sigma = np.maximum(
                     self.tick * 0.1, volatility(change, ordinals % 60, self.mean, self.weight)
                 )
                 out["vol_ticks"] = sigma / self.tick
+        self.last_pivots = last_pivots
         closes = np.where(windows[1][:, 5] == VALID, windows[1][:, 3], np.nan)
         history = np.r_[self.close_tail, closes]
         for minutes in MOMENTUM:
