@@ -811,6 +811,75 @@ try {
           );
         }
 
+        // Backward pointer pan (drag right) and backward horizontal-wheel pan from restored
+        // [-7, 3] must stay at the left boundary without snapping forward to [-5, 5] and
+        // leaking the T+4 LL pivot.
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.4, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.55, fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.waitForTimeout(250);
+        const postBackDragB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const postBackDragTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (
+          postBackDragB !== day1Start + 3 ||
+          postBackDragTexts.includes("LL")
+        ) {
+          failures.push(
+            `backward pointer pan from [-7, 3] advanced cutoff or leaked T+4 LL (b=${postBackDragB}, texts=${JSON.stringify(postBackDragTexts)})`,
+          );
+        }
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.5, fMidY);
+        await fracPage.mouse.wheel(-120, 0);
+        await fracPage.waitForTimeout(250);
+        const postBackWheelB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const postBackWheelTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (
+          postBackWheelB !== day1Start + 3 ||
+          postBackWheelTexts.includes("LL")
+        ) {
+          failures.push(
+            `backward horizontal wheel from [-7, 3] advanced cutoff or leaked T+4 LL (b=${postBackWheelB}, texts=${JSON.stringify(postBackWheelTexts)})`,
+          );
+        }
+
+        // Fractional Shift-drag selection ending before the first completed second (u ≈ 0.8,
+        // inside [-7, 3] at x = (7.8 / 10) * fPlotW) must be rejected and retain [-7, 3]
+        // instead of fabricating a T+1 cutoff.
+        await fracPage.keyboard.down("Shift");
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.3, fMidY);
+        await fracPage.mouse.down();
+        await fracPage.mouse.move(fracBox.x + fPlotW * 0.78, fMidY, {
+          steps: 3,
+        });
+        await fracPage.mouse.up();
+        await fracPage.keyboard.up("Shift");
+        await fracPage.waitForTimeout(250);
+        const postEmptySelB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        if (postEmptySelB !== day1Start + 3) {
+          failures.push(
+            `selection ending before first completed second (< T+1) mutated view to b=${postEmptySelB} instead of retaining ${day1Start + 3}`,
+          );
+        }
+
         // Snapshot at [T, T+3] -> reopen -> stays at T+3 and hides LL.
         await fracPage
           .getByRole("button", { name: "Snapshot", exact: true })

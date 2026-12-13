@@ -247,10 +247,13 @@ export class TimeChartEngine {
       preserveRight && Number.isFinite(rawSpan) && rawSpan < span
         ? view.u1 - span
         : view.u0;
-    const minU0 =
-      preserveRight && view.u1 > 0 && view.u1 < slack
-        ? Math.min(-slack, view.u1 - span)
-        : -slack;
+    const minRight = Math.min(1, total);
+    const existingLeft =
+      this.drag?.kind === "pan" ? this.drag.view.u0 : this.view.u0;
+    let minU0 = preserveRight ? -slack : Math.min(-slack, existingLeft);
+    if (preserveRight && view.u1 >= minRight && view.u1 < slack) {
+      minU0 = Math.min(minU0, view.u1 - span);
+    }
     const u0 = Math.max(minU0, Math.min(desiredU0, total + slack - span));
     return { u0, u1: u0 + span };
   }
@@ -1223,6 +1226,9 @@ export class TimeChartEngine {
     else if (drag.kind === "select" && drag.moved) {
       const a = this.uAt(Math.min(drag.x, p.x));
       const b = this.uAt(Math.max(drag.x, p.x));
+      if (b < Math.min(1, Math.max(1, this.axis.total))) {
+        return this.invalidate(false);
+      }
       this.options.onNavigate?.();
       this.setView({ u0: a, u1: b }, true);
     } else if (!drag.moved && event.type === "pointerup") {

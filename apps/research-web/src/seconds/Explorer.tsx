@@ -602,7 +602,6 @@ export function Explorer({
 
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
   const pivotEnd = axis.causalEnd(view.u1);
-  const causalEnd = Math.max(start + 1, pivotEnd);
   const pinned = rawPinned !== null && rawPinned <= pivotEnd ? rawPinned : null;
 
   useEffect(() => {
@@ -840,7 +839,7 @@ export function Explorer({
   useLocation({
     product,
     start,
-    end: causalEnd,
+    end: pivotEnd,
     selected,
     candle,
     step: manual,
@@ -964,7 +963,7 @@ export function Explorer({
       const q = buildInspectQuery({
         product,
         start,
-        end: causalEnd,
+        end: pivotEnd,
         step,
         candle,
         selected,
@@ -1051,7 +1050,7 @@ export function Explorer({
     });
     if (sameProduct) {
       q.set("a", String(start));
-      q.set("b", String(causalEnd));
+      q.set("b", String(pivotEnd));
       q.set("c", selected.join(","));
       if (candle) q.set("candle", candle);
       if (manual > 0) q.set("s", String(manual));
@@ -1572,7 +1571,7 @@ export function Explorer({
         <SnapshotDrawer
           product={product}
           start={start}
-          end={causalEnd}
+          end={pivotEnd}
           step={step}
           candle={candle}
           selected={selected}
@@ -1593,7 +1592,7 @@ export function Explorer({
         <CasebookDrawer
           product={product}
           start={start}
-          end={causalEnd}
+          end={pivotEnd}
           step={step}
           candle={candle}
           selected={selected}
