@@ -1339,7 +1339,7 @@ const loadTs = async (p) => {
   }).outputText;
   return import("data:text/javascript;base64," + Buffer.from(js, "utf8").toString("base64"));
 };
-const [{ causalViewEnd, restoreTimelineView }, { TradingAxis }] = await Promise.all([
+const [{ restoreTimelineView }, { TradingAxis }] = await Promise.all([
   loadTs(overlaysPath),
   loadTs(axisPath),
 ]);
@@ -1347,15 +1347,17 @@ const axis = new TradingAxis([
   { start: 1000, end: 1060, label: "day1" },
   { start: 2000, end: 2060, label: "day2" },
 ]);
-assert.equal(causalViewEnd(axis, { u1: 44.6 }), 1044);
-assert.equal(causalViewEnd(axis, { u1: 45.0 }), 1045);
-assert.equal(causalViewEnd(axis, { u1: 59.9 }), 1059);
-assert.equal(causalViewEnd(axis, { u1: 60.0 }), 1060);
-assert.equal(causalViewEnd(axis, { u1: 60.6 }), 1060);
-assert.equal(causalViewEnd(axis, { u1: 61.0 }), 2001);
-assert.equal(causalViewEnd(axis, { u1: 61.8 }), 2001);
-assert.equal(causalViewEnd(axis, { u1: 120.0 }), 2060);
-assert.equal(causalViewEnd(axis, { u1: 125.0 }), 2060);
+assert.equal(axis.causalEnd(44.6), 1044);
+assert.equal(axis.causalEnd(45.0), 1045);
+assert.equal(axis.causalEnd(59.9), 1059);
+assert.equal(axis.causalEnd(60.0), 1060);
+assert.equal(axis.causalEnd(60.6), 1060);
+assert.equal(axis.causalEnd(61.0), 2001);
+assert.equal(axis.causalEnd(61.8), 2001);
+assert.equal(axis.causalEnd(120.0), 2060);
+assert.equal(axis.causalEnd(125.0), 2060);
+assert.deepEqual(restoreTimelineView(axis, 1000, 1001, 10), { u0: -9, u1: 1 });
+assert.deepEqual(restoreTimelineView(axis, 1000, 1003, 10), { u0: -7, u1: 3 });
 assert.deepEqual(restoreTimelineView(axis, 1000, 1005, 10), { u0: -5, u1: 5 });
 assert.deepEqual(restoreTimelineView(axis, 1000, 1007, 10), { u0: -3, u1: 7 });
 assert.deepEqual(restoreTimelineView(axis, 1030, 1035, 10), { u0: 25, u1: 35 });

@@ -763,6 +763,154 @@ try {
         await fracPage.waitForFunction(() =>
           (window.__pivotTexts || []).includes("HH"),
         );
+
+        // R2b) Short range ending within the first 4 seconds ([T, T+3] < minSpan/2=5) with
+        //      a 1m pivot (LL) confirmed at T+4: TimeChartEngine.setView() must preserve right
+        //      edge T+3 across layout settle, hash persistence, Snapshot, and Tags without
+        //      clamping forward to T+5 and revealing LL; advancing to T+4 reveals LL.
+        const veryShortUrl = `${base}/signals/#${new URLSearchParams({
+          p: "GC",
+          a: String(day1Start),
+          b: String(day1Start + 3),
+          c: "rsi_15",
+          pv: "1",
+          pins: JSON.stringify({ GC: revB }),
+        })}`;
+        await fracPage.goto("about:blank");
+        await fracPage.goto(veryShortUrl, { waitUntil: "domcontentloaded" });
+        await fracPage.waitForTimeout(250);
+        const veryShortB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const veryShortTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (veryShortB !== day1Start + 3 || veryShortTexts.includes("LL")) {
+          failures.push(
+            `short range [T, T+3] clamped forward or leaked T+4 LL (b=${veryShortB}, texts=${JSON.stringify(veryShortTexts)})`,
+          );
+        }
+
+        // Snapshot at [T, T+3] -> reopen -> stays at T+3 and hides LL.
+        await fracPage
+          .getByRole("button", { name: "Snapshot", exact: true })
+          .click();
+        await fracPage
+          .getByRole("button", { name: "Build & Copy Markdown" })
+          .click();
+        const shortSnapPreview = fracPage.getByLabel(
+          "Snapshot Markdown preview",
+        );
+        await shortSnapPreview.waitFor();
+        const shortSnapMd = await shortSnapPreview.inputValue();
+        const shortSnapMatch = shortSnapMd.match(
+          /\*\*Explorer URL:\*\*\s*(\S+)/,
+        );
+        const shortSnapUrl = shortSnapMatch ? shortSnapMatch[1] : "";
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+        if (!shortSnapUrl) {
+          failures.push("short range [T, T+3] Snapshot missing Explorer URL");
+        } else {
+          const snapB3 = Number(
+            new URLSearchParams(shortSnapUrl.split("#")[1] || "").get("b"),
+          );
+          if (snapB3 !== day1Start + 3) {
+            failures.push(
+              `short range [T, T+3] Snapshot leaked b=${snapB3} instead of ${day1Start + 3}`,
+            );
+          }
+        }
+
+        // Tag at [T, T+3] -> reopen -> stays at T+3 and hides LL.
+        await fracPage.getByRole("button", { name: /^Tags \(/ }).click();
+        await fracPage.getByLabel("Pattern tag").fill("short_t3");
+        await fracPage.getByLabel("Pattern note").fill("Short boundary T+3");
+        const saveShort3Ann = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "POST" &&
+            r.status() === 200,
+        );
+        await fracPage.getByRole("button", { name: "Tag view end" }).click();
+        const short3Ann = await saveShort3Ann.then((r) => r.json());
+        if (short3Ann.end !== day1Start + 3 || short3Ann.at > day1Start + 3) {
+          failures.push(
+            `short range [T, T+3] Tag leaked cutoff (${JSON.stringify(short3Ann)})`,
+          );
+        }
+        await fracPage.evaluate(() => {
+          window.__pivotTexts = [];
+        });
+        await fracPage
+          .locator(".ai-ann-jump", { hasText: "Short boundary T+3" })
+          .click();
+        await fracPage.waitForTimeout(250);
+        const short3TagB = await fracPage.evaluate(() =>
+          Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+        );
+        const short3TagTexts = await fracPage.evaluate(() => [
+          ...window.__pivotTexts,
+        ]);
+        if (short3TagB !== day1Start + 3 || short3TagTexts.includes("LL")) {
+          failures.push(
+            `reopening [T, T+3] Tag clamped forward or leaked T+4 LL (b=${short3TagB}, texts=${JSON.stringify(short3TagTexts)})`,
+          );
+        }
+        const delShort3Resp = fracPage.waitForResponse(
+          (r) =>
+            r.url().includes("/api/seconds/annotations") &&
+            r.request().method() === "DELETE" &&
+            r.status() === 200,
+        );
+        await fracPage
+          .locator(".ai-ann-row", { hasText: "Short boundary T+3" })
+          .locator(".ai-ann-del")
+          .click();
+        await delShort3Resp;
+        await fracPage
+          .locator(".ai-drawer")
+          .getByRole("button", { name: "Close" })
+          .click();
+
+        if (shortSnapUrl) {
+          await fracPage.goto("about:blank");
+          await fracPage.goto(shortSnapUrl, { waitUntil: "domcontentloaded" });
+          await fracPage.waitForTimeout(250);
+          const reopenedShort3B = await fracPage.evaluate(() =>
+            Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+          );
+          const reopenedShort3Texts = await fracPage.evaluate(() => [
+            ...window.__pivotTexts,
+          ]);
+          if (
+            reopenedShort3B !== day1Start + 3 ||
+            reopenedShort3Texts.includes("LL")
+          ) {
+            failures.push(
+              `reopening [T, T+3] Snapshot clamped forward or leaked T+4 LL (b=${reopenedShort3B}, texts=${JSON.stringify(reopenedShort3Texts)})`,
+            );
+          }
+        }
+
+        // Advance to T+4 -> LL appears!
+        await fracPage.goto("about:blank");
+        await fracPage.goto(
+          `${base}/signals/#${new URLSearchParams({
+            p: "GC",
+            a: String(day1Start),
+            b: String(day1Start + 4),
+            c: "rsi_15",
+            pv: "1",
+            pins: JSON.stringify({ GC: revB }),
+          })}`,
+          { waitUntil: "domcontentloaded" },
+        );
+        await fracPage.waitForFunction(() =>
+          (window.__pivotTexts || []).includes("LL"),
+        );
       }
     } finally {
       await fracPage.close();

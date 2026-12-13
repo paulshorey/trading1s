@@ -31,34 +31,10 @@ export type SymbolSpan = {
 };
 
 /**
- * Last completed scheduled second at or before the chart's right edge `view.u1`.
- * Unlike `viewBounds().end` (which rounds up for display fetching), this matches
- * `TimeChartEngine`'s causal `knownAt` cutoff across fractional coordinates and
- * compressed session boundaries so URLs, Snapshots, and Tags never reveal pivots
- * that were unconfirmed in the original viewport.
- */
-export function causalViewEnd(
-  axis: Pick<TradingAxis, "spans" | "offsets" | "total" | "indexAt">,
-  view: Pick<View, "u1">,
-): number {
-  if (!axis.spans.length) return 0;
-  const u = Math.max(0, Math.min(axis.total, view.u1));
-  const i = axis.indexAt(u);
-  const offset = u - axis.offsets[i];
-  if (offset < 1 && i > 0) {
-    let j = i - 1;
-    while (j > 0 && axis.spans[j].end <= axis.spans[j].start) j -= 1;
-    return axis.spans[j].end;
-  }
-  const span = axis.spans[i];
-  return span.start + Math.floor(Math.min(offset, span.end - span.start));
-}
-
-/**
  * Restore an explicit `[start, end]` URL range into chart axis coordinates without
  * allowing `TimeChartEngine.clamp()`'s minimum span to advance the right edge `u1`
  * past the saved causal cutoff. Any missing width is reconstructed on the left using
- * the negative-coordinate padding `TimeChartEngine` already allows.
+ * the negative-coordinate padding `TimeChartEngine` allows on programmatic `setView()`.
  */
 export function restoreTimelineView(
   axis: Pick<TradingAxis, "total" | "toU">,

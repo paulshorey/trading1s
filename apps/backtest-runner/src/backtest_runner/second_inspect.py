@@ -507,6 +507,8 @@ def inspect_window(
     """Return a structured, agent-readable snapshot of a UTC window and focus decision second."""
     if end <= start:
         raise ValueError("End timestamp must be after start timestamp")
+    if at is not None and int(at) > int(end):
+        raise ValueError("Focus timestamp `at` cannot be after window `end`")
     if candle not in ("display", "1m", "1h"):
         raise ValueError("Choose display, 1m, or 1h candles")
     pivots_val = parse_pivot_frame(pivots)

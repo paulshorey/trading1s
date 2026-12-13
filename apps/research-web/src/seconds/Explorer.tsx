@@ -47,7 +47,6 @@ import {
 } from "@/seconds/data";
 import {
   buildSymbolSpans,
-  causalViewEnd,
   formatRunOption,
   isReplayCompatible,
   pivotOverlayLayers,
@@ -602,8 +601,8 @@ export function Explorer({
   );
 
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
-  const causalEnd = Math.max(start + 1, causalViewEnd(axis, view));
-  const pivotEnd = causalViewEnd(axis, view);
+  const pivotEnd = axis.causalEnd(view.u1);
+  const causalEnd = Math.max(start + 1, pivotEnd);
   const pinned = rawPinned !== null && rawPinned <= pivotEnd ? rawPinned : null;
 
   useEffect(() => {

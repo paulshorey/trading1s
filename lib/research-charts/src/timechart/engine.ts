@@ -210,7 +210,7 @@ export class TimeChartEngine {
 
   setView(view: View, animate = false) {
     cancelAnimationFrame(this.animation);
-    const target = this.clamp(view);
+    const target = this.clamp(view, true);
     if (!animate) {
       this.view = target;
       this.invalidate(true);
@@ -233,16 +233,20 @@ export class TimeChartEngine {
   }
 
   private rightEdgeT(): number {
-    return Math.floor(this.axis.toT(Math.min(this.axis.total, this.view.u1)));
+    return this.axis.causalEnd(this.view.u1);
   }
 
-  private clamp(view: View): View {
+  private clamp(view: View, preserveRight = false): View {
     const total = Math.max(1, this.axis.total);
     const least = Math.min(total, this.options.minSpan ?? 30);
     let span = Math.max(least, Math.min(view.u1 - view.u0, total * 1.2));
     if (!Number.isFinite(span)) span = total;
     const slack = span * 0.5;
-    const u0 = Math.max(-slack, Math.min(view.u0, total + slack - span));
+    const minU0 =
+      preserveRight && view.u1 > 0 && view.u1 < slack
+        ? Math.min(-slack, view.u1 - span)
+        : -slack;
+    const u0 = Math.max(minU0, Math.min(view.u0, total + slack - span));
     return { u0, u1: u0 + span };
   }
 

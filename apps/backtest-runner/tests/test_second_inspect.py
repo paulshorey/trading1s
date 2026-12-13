@@ -1351,6 +1351,19 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
                 ],
                 dtype=RECORD,
             )
+            p_lo_1 = np.array(
+                [
+                    (
+                        (day1_start + 4) * SECOND,
+                        (day1_start + 2) * SECOND,
+                        (day1_start + 4) * SECOND,
+                        1799.8,
+                        0.2,
+                        -1,
+                    )
+                ],
+                dtype=RECORD,
+            )
             p_hi = np.array(
                 [
                     (
@@ -1404,8 +1417,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
                 dtype=RECORD,
             )
         else:
-            p_hi_1 = p_hi = p_lo = r_hi = r_lo = np.empty(0, dtype=RECORD)
-        p_lo_1 = np.empty(0, dtype=RECORD)
+            p_hi_1 = p_lo_1 = p_hi = p_lo = r_hi = r_lo = np.empty(0, dtype=RECORD)
         np.savez_compressed(
             pivots_dst,
             price_high_1=p_hi_1,
@@ -2172,3 +2184,108 @@ def test_inspect_and_annotation_preserve_overlays_and_run_pins(tmp_path):
             annotations_path=ann_path,
             runs_root=runs_root,
         )
+
+
+def test_inspect_rejects_focus_after_window_end(tmp_path, monkeypatch, capsys):
+    """Direct inspect_window, /api/seconds/inspect, and CLI must reject `at > end`."""
+    import sys
+
+    from backtest_runner import bar_cli
+
+    root, pins, day1_start, _ = _build_fixture(tmp_path)
+    # Direct Python call: at > end rejected, at == end allowed.
+    with pytest.raises(ValueError, match="cannot be after window"):
+        second_inspect.inspect_window(
+            root,
+            "GC",
+            day1_start,
+            day1_start + 44,
+            ["rsi_15"],
+            at=day1_start + 45,
+            pins=pins,
+            include_events=False,
+        )
+    at_end = second_inspect.inspect_window(
+        root,
+        "GC",
+        day1_start,
+        day1_start + 44,
+        ["rsi_15"],
+        at=day1_start + 44,
+        pins=pins,
+        include_events=False,
+    )
+    assert at_end["point"]["t"] == day1_start + 44
+    assert second_inspect.parse_explorer_url(at_end["meta"]["explorer_url"])["at"] == (
+        day1_start + 44
+    )
+
+    # HTTP route /api/seconds/inspect rejects at > end.
+    with pytest.raises(ValueError, match="cannot be after window"):
+        second_data.route(
+            "inspect",
+            {
+                "product": ["GC"],
+                "start": [str(day1_start)],
+                "end": [str(day1_start + 44)],
+                "columns": ["rsi_15"],
+                "at": [str(day1_start + 45)],
+                "pins": [json.dumps(pins)],
+            },
+            root=root,
+        )
+
+    # CLI `second-inspect --url ... --end <earlier>` rejects URL-derived `at > end`.
+    url_with_at_45 = second_inspect.build_explorer_url(
+        product="GC",
+        start=day1_start,
+        end=day1_start + 50,
+        columns=["rsi_15"],
+        at=day1_start + 45,
+        pivots=15,
+        pins=pins,
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-inspect",
+            "--store",
+            str(root),
+            "--url",
+            url_with_at_45,
+            "--end",
+            str(day1_start + 44),
+        ],
+    )
+    with pytest.raises(SystemExit) as exc:
+        bar_cli.main()
+    assert exc.value.code == 1
+    assert "cannot be after window" in capsys.readouterr().err
+
+    # CLI with --end equal to URL-derived `at` succeeds and preserves overlays & cutoff.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "research",
+            "second-inspect",
+            "--store",
+            str(root),
+            "--url",
+            url_with_at_45,
+            "--end",
+            str(day1_start + 45),
+            "--format",
+            "json",
+        ],
+    )
+    bar_cli.main()
+    cli_report = json.loads(capsys.readouterr().out)
+    assert cli_report["meta"]["end"] == day1_start + 45
+    assert cli_report["point"]["t"] == day1_start + 45
+    parsed_cli = second_inspect.parse_explorer_url(cli_report["meta"]["explorer_url"])
+    assert parsed_cli["end"] == day1_start + 45
+    assert parsed_cli["at"] == day1_start + 45
+    assert parsed_cli["pivots"] == 15
