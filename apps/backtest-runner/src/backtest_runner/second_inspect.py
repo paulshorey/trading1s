@@ -195,7 +195,7 @@ def _stream_window(
             delivery_acc[delivery].add(ends_s, raw, day_tick)
 
         if clauses is not None and meta["status"] == "active":
-            match, defined = conditions.evaluate(clauses, record.values.__getitem__, rows=idx)
+            match, defined = record.evaluate(clauses, rows=idx)
             elig = record.eligible[idx]
             elig_match = elig & match
             elig_defined = elig & defined
@@ -413,9 +413,7 @@ def _read_single_point(
     where_match: bool | None = None
     where_defined: bool | None = None
     if clauses:
-        match, defined = conditions.evaluate(
-            clauses, record.values.__getitem__, rows=np.array([pos])
-        )
+        match, defined = record.evaluate(clauses, rows=np.array([pos]))
         where_defined = bool(record.eligible[pos] and defined[0])
         where_match = bool(match[0]) if where_defined else None
     ready_all = bool(record.ready(columns)[pos]) if columns else bool(record.eligible[pos])

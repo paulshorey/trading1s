@@ -31,6 +31,7 @@ def _make_dataset(root, product, day_specs, features, *, tick=1):
             symbol=spec.get("symbol", f"{product}Z1"),
             delivery=spec.get("delivery", "2021-12"),
             status=spec.get("status", "active"),
+            previous=spec.get("previous"),
             first_other_opens=spec.get("first_other_opens", {}),
             tick=tick,
         )
@@ -1241,6 +1242,57 @@ def test_screen_passes_repeated_dates_with_zero_bootstrap_se_but_not_single_date
     assert row_deg["insufficient_bootstrap"] is True
     assert row_deg["passed"] is False
 
+    # Heterogeneous two-date fixture with resamples=2 where both draws pick the same date
+    # composition by chance: measured draw spread is 0, but per-date correlations differ ->
+    # must withhold pass rather than treating a chance repeated draw as zero uncertainty.
+    store_het = tmp_path / "seconds_het_zero_se"
+    rng_h = np.random.default_rng(7)
+    alpha_h1 = np.arange(n, dtype=np.float64)
+    close_h1 = 1_000 + np.cumsum(np.arange(n, dtype=np.int64))  # day 1: perfect +1.0 IC
+    raw_h1 = np.zeros((n, 6), dtype=np.int64)
+    raw_h1[:, :4] = close_h1[:, None]
+    raw_h1[:, 4] = 1
+    alpha_h2 = rng_h.normal(0.0, 1.0, size=n)
+    close_h2 = 1_000 + rng_h.integers(-3, 4, size=n).cumsum()  # day 2: noisy different IC
+    raw_h2 = np.zeros((n, 6), dtype=np.int64)
+    raw_h2[:, :4] = close_h2[:, None]
+    raw_h2[:, 4] = 1
+    _make_dataset(
+        store_het,
+        "GC",
+        [
+            dict(
+                day="2021-10-01", raw=raw_h1, cols=dict(alpha=alpha_h1, vol_ticks=np.full(n, 2.0))
+            ),
+            dict(
+                day="2021-10-04", raw=raw_h2, cols=dict(alpha=alpha_h2, vol_ticks=np.full(n, 2.0))
+            ),
+        ],
+        ("alpha", "vol_ticks"),
+    )
+    # Find a seed where both 2-date draws have identical composition (sum of indices equal).
+    dup_seed = next(
+        s
+        for s in range(100)
+        if len({tuple(sorted(r.tolist())) for r in np.random.default_rng(s).integers(0, 2, (2, 2))})
+        == 1
+    )
+    rep_het = second_screen.screen_features(
+        store_het,
+        ["GC"],
+        features=["alpha"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=2,
+        seed=dup_seed,
+        looks=looks_path,
+    )
+    row_het = rep_het["rows"][0]
+    assert row_het["se"] is None
+    assert row_het["insufficient_bootstrap"] is True
+    assert row_het["passed"] is False
+
     # what_followed with resamples=1 must NOT report bogus 0.0 SE on multi-date means.
     card_one_draw = second_screen.what_followed(
         store,
@@ -1364,9 +1416,16 @@ def test_screen_catalog_default_handles_all_nan_column_and_joint_uses_common_pro
     assert cat_rep["common_rows"] is False
     cat_by_feat = {r["feature"]: r for r in cat_rep["rows"]}
     assert cat_by_feat["feat_b"]["rows"] > 0 and cat_by_feat["feat_b"]["passed"] is True
+    assert cat_by_feat["feat_b"]["pooled_products"] == ["GC", "ES"]
+    assert cat_by_feat["feat_b"]["excluded_from_pool"] == []
+    # In catalog per-feature mode, feat_a is constant on ES -> pooled_products lists GC only.
+    assert cat_by_feat["feat_a"]["pooled_products"] == ["GC"]
+    assert cat_by_feat["feat_a"]["excluded_from_pool"] == ["ES"]
     assert cat_by_feat["globex_halt_until"]["rows"] == 0
+    assert cat_by_feat["globex_halt_until"]["pooled_products"] == []
+    assert cat_by_feat["globex_halt_until"]["excluded_from_pool"] == ["GC", "ES"]
 
-    # 2. Explicit joint mode without `--features` is refused before logging.
+    # 2. Explicit joint mode without `--features` is refused before reading outcomes or logging.
     looks_before = len(looks_path.read_text().splitlines())
     with pytest.raises(ValueError, match="explicit features"):
         second_screen.screen_features(
@@ -1377,17 +1436,40 @@ def test_screen_catalog_default_handles_all_nan_column_and_joint_uses_common_pro
             common_rows=True,
             looks=looks_path,
         )
-    # Explicit joint mode with an all-NaN feature names the culprit before logging.
-    with pytest.raises(ValueError, match="globex_halt_until"):
-        second_screen.screen_features(
-            store,
-            ["GC", "ES"],
-            features=["feat_b", "globex_halt_until"],
-            horizons=(2,),
-            sample_seconds=1,
-            looks=looks_path,
-        )
     assert len(looks_path.read_text().splitlines()) == looks_before
+
+    # Explicit joint mode with an all-NaN feature returns a logged zero-row report identifying
+    # the responsible feature (never disappearing from looks.jsonl before a narrower retry).
+    empty_rep = second_screen.screen_features(
+        store,
+        ["GC", "ES"],
+        features=["feat_b", "globex_halt_until"],
+        horizons=(2,),
+        sample_seconds=1,
+        looks=looks_path,
+    )
+    assert empty_rep["empty_joint_intersection"] is True
+    assert empty_rep["empty_intersection_features"] == ["globex_halt_until"]
+    assert empty_rep["passed"] == []
+    assert all(r["rows"] == 0 for r in empty_rep["rows"])
+
+    narrow_rep = second_screen.screen_features(
+        store,
+        ["GC", "ES"],
+        features=["feat_b"],
+        horizons=(2,),
+        sample_seconds=1,
+        min_rows=10,
+        resamples=40,
+        looks=looks_path,
+    )
+    assert narrow_rep["empty_joint_intersection"] is False
+    assert narrow_rep["rows"][0]["passed"] is True
+    # Both the zero-row attempt and the narrower retry are recorded in looks.jsonl.
+    after_logs = [json.loads(line) for line in looks_path.read_text().splitlines()]
+    assert len(after_logs) == looks_before + 2
+    assert after_logs[-2]["features"] == ["feat_b", "globex_halt_until"]
+    assert after_logs[-1]["features"] == ["feat_b"]
 
     # 3. Five-product joint comparison: feat_a is constant on ES while feat_b varies on all 5.
     # Joint mode must pool BOTH features over the same 4-product set while keeping per-product ICs.
@@ -1502,3 +1584,43 @@ def test_temporal_condition_rejects_degraded_source_second_across_study_fit_repl
         looks=looks_path,
     )
     assert card["matches"] == 4
+
+    # 4. Explorer entry points (find, point inspection, window inspection, chart shading)
+    # agree with research and also reject row 4 (t = 5) whose lookback crosses degraded row 3.
+    from backtest_runner import second_data, second_find, second_inspect
+
+    found = second_find.find_condition(
+        store, "GC", "was_true(gate > 0, 1)", pins={"GC": pin}, start_day="2021-10-01"
+    )
+    assert found["matched_seconds"] == 4
+    assert all(m["start"] != 5 for m in found["stretches"])
+
+    pt = second_inspect.read_point(
+        store,
+        "GC",
+        5,
+        ["gate"],
+        candle="display",
+        pins={"GC": pin},
+        where="was_true(gate > 0, 1)",
+    )
+    assert pt["where_defined"] is False and pt["where_match"] is None
+
+    win_rep = second_inspect.inspect_window(
+        store,
+        "GC",
+        0,
+        15,
+        ["gate"],
+        candle="display",
+        pins={"GC": pin},
+        where="was_true(gate > 0, 1)",
+    )
+    assert win_rep["condition"]["matched_seconds"] == 2
+    assert all(s["start"] != 5 for s in win_rep["condition"]["stretches"])
+
+    ds = second_data.Dataset(store, "GC", {"GC": pin})
+    shaded = ds.window(0, 15, 1, ["gate"], where="was_true(gate > 0, 1)")["blocks"][0]
+    # Index 4 corresponds to t=5 (row 4): must NOT be shaded (match is None because undefined).
+    assert shaded["t"][4] == 5 and shaded["match"][4] is None
+    assert shaded["match"][8] == 1.0 and shaded["match"][9] == 1.0

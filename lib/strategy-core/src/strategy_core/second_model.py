@@ -588,3 +588,76 @@ def classification_metrics(y_true, proba, prevalence, *, bins=10):
         mean_predicted=float(p.mean()),
         calibration_bins=calibration,
     )
+
+
+def bracket_payoff_params(y_train, pnl_train, scale_train, stop_dist_train, target_dist_train):
+    """Estimate causal per-horizon-vol conditional payoffs from training bracket outcomes."""
+    y = np.asarray(y_train, dtype=np.float64)
+    pnl = np.asarray(pnl_train, dtype=np.float64)
+    scale = np.asarray(scale_train, dtype=np.float64)
+    hit_mask = y > 0.5
+    miss_mask = ~hit_mask
+    hit_payoff_per_vol = (
+        float(np.mean(pnl[hit_mask] / scale[hit_mask]))
+        if hit_mask.any()
+        else float(np.mean(np.asarray(target_dist_train, dtype=np.float64) / scale))
+    )
+    miss_payoff_per_vol = (
+        float(np.mean(pnl[miss_mask] / scale[miss_mask]))
+        if miss_mask.any()
+        else float(-np.mean(np.asarray(stop_dist_train, dtype=np.float64) / scale))
+    )
+    return hit_payoff_per_vol, miss_payoff_per_vol
+
+
+def bracket_expected_gross(proba, scale, hit_payoff_per_vol, miss_payoff_per_vol):
+    """Compute causal expected gross ticks from target-hit probabilities and conditional payoffs."""
+    p = np.asarray(proba, dtype=np.float64)
+    s = np.asarray(scale, dtype=np.float64)
+    return s * (p * float(hit_payoff_per_vol) + (1.0 - p) * float(miss_payoff_per_vol))
+
+
+def bracket_payoff_summary(
+    expected_gross,
+    y_true,
+    pnl_ticks,
+    exit_reason,
+    ambiguous,
+    cost,
+    *,
+    hit_payoff_per_vol=None,
+    miss_payoff_per_vol=None,
+):
+    """Summarize cost-adjusted expected and realized bracket outcomes and positive-EV filter."""
+    exp_gross = np.asarray(expected_gross, dtype=np.float64)
+    exp_net = exp_gross - float(cost)
+    real_gross = np.asarray(pnl_ticks, dtype=np.float64)
+    real_net = real_gross - float(cost)
+    y = np.asarray(y_true, dtype=np.float64)
+    reason = np.asarray(exit_reason)
+    ambig = np.asarray(ambiguous, dtype=bool)
+    take = exp_net > 0.0
+    summary = dict(
+        payoff_estimate_source="training_conditional_outcomes",
+        cost_ticks=float(cost),
+        expected_gross_ticks_mean=float(np.mean(exp_gross)),
+        expected_net_ticks_mean=float(np.mean(exp_net)),
+        realized_gross_ticks_mean=float(np.mean(real_gross)),
+        realized_net_ticks_mean=float(np.mean(real_net)),
+        positive_ev_count=int(take.sum()),
+        positive_ev_share=float(take.mean()),
+        positive_ev_expected_net_ticks_mean=float(exp_net[take].mean()) if take.any() else None,
+        positive_ev_realized_net_ticks_mean=float(real_net[take].mean()) if take.any() else None,
+        positive_ev_hit_rate=float((y[take] > 0.5).mean()) if take.any() else None,
+        ambiguous_count=int(ambig.sum()),
+        exit_reasons=dict(
+            target=int((reason == EXIT_TARGET).sum()),
+            stop=int((reason == EXIT_STOP).sum()),
+            time=int((reason == EXIT_TIME).sum()),
+        ),
+    )
+    if hit_payoff_per_vol is not None:
+        summary["train_hit_payoff_per_vol"] = float(hit_payoff_per_vol)
+    if miss_payoff_per_vol is not None:
+        summary["train_miss_payoff_per_vol"] = float(miss_payoff_per_vol)
+    return summary

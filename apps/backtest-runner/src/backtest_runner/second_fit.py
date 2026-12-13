@@ -16,69 +16,6 @@ from .session_pilot import digest
 _EXTRA_KEYS = ("pnl_ticks", "exit_reason", "ambiguous", "scale", "stop_dist", "target_dist")
 
 
-def _bracket_payoff_params(y_train, extra_train):
-    """Estimate causal per-horizon-vol conditional payoffs from training outcomes."""
-    hit_mask = y_train > 0.5
-    miss_mask = ~hit_mask
-    scale = extra_train["scale"]
-    pnl = extra_train["pnl_ticks"]
-    hit_payoff_per_vol = (
-        float(np.mean(pnl[hit_mask] / scale[hit_mask]))
-        if hit_mask.any()
-        else float(np.mean(extra_train["target_dist"] / scale))
-    )
-    miss_payoff_per_vol = (
-        float(np.mean(pnl[miss_mask] / scale[miss_mask]))
-        if miss_mask.any()
-        else float(-np.mean(extra_train["stop_dist"] / scale))
-    )
-    return hit_payoff_per_vol, miss_payoff_per_vol
-
-
-def _bracket_payoff_summary(
-    expected_gross,
-    y_true,
-    extra,
-    cost,
-    *,
-    hit_payoff_per_vol=None,
-    miss_payoff_per_vol=None,
-):
-    expected_net = expected_gross - cost
-    realized_gross = extra["pnl_ticks"]
-    realized_net = realized_gross - cost
-    take = expected_net > 0.0
-    reason = extra["exit_reason"]
-    summary = dict(
-        payoff_estimate_source="training_conditional_outcomes",
-        cost_ticks=float(cost),
-        expected_gross_ticks_mean=float(np.mean(expected_gross)),
-        expected_net_ticks_mean=float(np.mean(expected_net)),
-        realized_gross_ticks_mean=float(np.mean(realized_gross)),
-        realized_net_ticks_mean=float(np.mean(realized_net)),
-        positive_ev_count=int(take.sum()),
-        positive_ev_share=float(take.mean()),
-        positive_ev_expected_net_ticks_mean=float(expected_net[take].mean())
-        if take.any()
-        else None,
-        positive_ev_realized_net_ticks_mean=float(realized_net[take].mean())
-        if take.any()
-        else None,
-        positive_ev_hit_rate=float((y_true[take] > 0.5).mean()) if take.any() else None,
-        ambiguous_count=int(extra["ambiguous"].sum()),
-        exit_reasons=dict(
-            target=int((reason == second_model.EXIT_TARGET).sum()),
-            stop=int((reason == second_model.EXIT_STOP).sum()),
-            time=int((reason == second_model.EXIT_TIME).sum()),
-        ),
-    )
-    if hit_payoff_per_vol is not None:
-        summary["train_hit_payoff_per_vol"] = float(hit_payoff_per_vol)
-    if miss_payoff_per_vol is not None:
-        summary["train_miss_payoff_per_vol"] = float(miss_payoff_per_vol)
-    return summary
-
-
 def _concat_days(loaded, days, width, is_bracket):
     xs = [loaded[d][0] for d in days if len(loaded[d][1])]
     ys = [loaded[d][1] for d in days if len(loaded[d][1])]
@@ -187,14 +124,22 @@ def _fit_and_score(
         model_summary = dict(**fitted, clipped_probability=True, training_prevalence=prevalence)
 
     cm = second_model.classification_metrics(y_test, proba, prevalence)
-    hit_payoff_per_vol, miss_payoff_per_vol = _bracket_payoff_params(y_train, extra_train)
-    expected_gross = extra_test["scale"] * (
-        proba * hit_payoff_per_vol + (1.0 - proba) * miss_payoff_per_vol
+    hit_payoff_per_vol, miss_payoff_per_vol = second_model.bracket_payoff_params(
+        y_train,
+        extra_train["pnl_ticks"],
+        extra_train["scale"],
+        extra_train["stop_dist"],
+        extra_train["target_dist"],
     )
-    payoff = _bracket_payoff_summary(
+    expected_gross = second_model.bracket_expected_gross(
+        proba, extra_test["scale"], hit_payoff_per_vol, miss_payoff_per_vol
+    )
+    payoff = second_model.bracket_payoff_summary(
         expected_gross,
         y_test,
-        extra_test,
+        extra_test["pnl_ticks"],
+        extra_test["exit_reason"],
+        extra_test["ambiguous"],
         cost,
         hit_payoff_per_vol=hit_payoff_per_vol,
         miss_payoff_per_vol=miss_payoff_per_vol,
@@ -396,9 +341,7 @@ def run(
     loaded = {}
     for day in all_days:
         rows = strategy.data.day(day, fetch_required)
-        match, defined = conditions.evaluate(
-            strategy.clauses, rows.values.__getitem__, eligible=rows.eligible
-        )
+        match, defined = rows.evaluate(strategy.clauses)
         base_ready = rows.ready(current_prereqs) & defined
         if is_bracket:
             vol_cur = np.asarray(rows.values["vol_ticks"], dtype=np.float64)
@@ -619,8 +562,13 @@ def run(
         merged_extra = {k: np.concatenate([e[k] for e in oos_extra]) for k in _EXTRA_KEYS}
         pooled_expected_gross = np.concatenate(oos_expected_gross)
         pcm = second_model.classification_metrics(pooled_y, pooled_pred, pooled_base)
-        pooled_bracket = _bracket_payoff_summary(
-            pooled_expected_gross, pooled_y, merged_extra, strategy.cost
+        pooled_bracket = second_model.bracket_payoff_summary(
+            pooled_expected_gross,
+            pooled_y,
+            merged_extra["pnl_ticks"],
+            merged_extra["exit_reason"],
+            merged_extra["ambiguous"],
+            strategy.cost,
         )
         pooled_test = dict(
             brier=pcm["brier"],

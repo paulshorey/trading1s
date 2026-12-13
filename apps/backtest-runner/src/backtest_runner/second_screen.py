@@ -227,9 +227,7 @@ def what_followed(
             idx = np.flatnonzero(ordinal % sample_seconds == 0)
             if not len(idx):
                 continue
-            m_arr, d_arr = conditions.evaluate(
-                clauses, rows.values.__getitem__, eligible=rows.eligible
-            )
+            m_arr, d_arr = rows.evaluate(clauses)
             match_s = (rows.eligible & m_arr)[idx]
             defined_s = (rows.eligible & d_arr)[idx]
             day_int = int(day.replace("-", ""))
@@ -520,7 +518,13 @@ def screen_features(
     has_vol_all = all("vol_ticks" in ds.spec["features"] for ds in datasets.values())
     fetch = sorted(set(feature_names) | ({"vol_ticks"} if has_vol_all else set()))
 
-    per_product = {}
+    # Rank one product at a time and release its sampled arrays immediately to bound peak memory.
+    part_by_h_feat = {h: {name: {} for name in feature_names} for h in horizon_list}
+    joint_coverage = {str(h): {} for h in horizon_list}
+    total_joint_rows = 0
+    total_target_rows = 0
+    empty_culprits = set()
+
     for product in product_list:
         ds = datasets[product]
         days = day_lists[product]
@@ -552,80 +556,66 @@ def screen_features(
                     )
                     fwd = fwd / scale
                 y_buf[h].append(fwd)
-        if not dates_buf:
-            per_product[product] = dict(
-                dates=np.empty(0, dtype=np.int64),
-                features={name: np.empty(0, dtype=np.float64) for name in feature_names},
-                targets={h: np.empty(0, dtype=np.float64) for h in horizon_list},
-            )
-        else:
-            per_product[product] = dict(
-                dates=np.concatenate(dates_buf),
-                features={name: np.concatenate(feat_buf[name]) for name in feature_names},
-                targets={h: np.concatenate(y_buf[h]) for h in horizon_list},
-            )
 
-    joint_mask_by_h = {}
-    joint_coverage = {}
-    total_joint_rows = 0
-    total_target_rows = 0
-    empty_culprits = set()
-    for h in horizon_list:
-        h_key = str(h)
-        joint_coverage[h_key] = {}
-        joint_mask_by_h[h] = {}
-        for prod in product_list:
-            target_arr = per_product[prod]["targets"][h]
+        if not dates_buf:
+            prod_dates = np.empty(0, dtype=np.int64)
+            prod_feats = {name: np.empty(0, dtype=np.float64) for name in feature_names}
+            prod_targets = {h: np.empty(0, dtype=np.float64) for h in horizon_list}
+        else:
+            prod_dates = np.concatenate(dates_buf)
+            prod_feats = {name: np.concatenate(feat_buf[name]) for name in feature_names}
+            prod_targets = {h: np.concatenate(y_buf[h]) for h in horizon_list}
+
+        for h in horizon_list:
+            h_key = str(h)
+            target_arr = prod_targets[h]
             target_ok = np.isfinite(target_arr)
             target_count = int(target_ok.sum())
             total_target_rows += target_count
+            mask = None
             if use_common_rows:
                 joint_ok = target_ok.copy()
                 feat_counts = {}
                 for name in feature_names:
-                    f_ok = np.isfinite(per_product[prod]["features"][name])
+                    f_ok = np.isfinite(prod_feats[name])
                     feat_counts[name] = int((target_ok & f_ok).sum())
                     joint_ok &= f_ok
-                joint_mask_by_h[h][prod] = joint_ok
+                mask = joint_ok
                 kept_count = int(joint_ok.sum())
                 total_joint_rows += kept_count
                 zero_feats = [
                     name for name, c in feat_counts.items() if target_count > 0 and c == 0
                 ]
                 empty_culprits.update(zero_feats)
-                joint_coverage[h_key][prod] = dict(
+                joint_coverage[h_key][product] = dict(
                     target_finite_rows=target_count,
                     joint_rows=kept_count,
                     dropped_rows=target_count - kept_count,
                     feature_finite_rows=feat_counts,
                     zero_finite_features=zero_feats,
                 )
-            else:
-                joint_mask_by_h[h][prod] = None
-
-    if use_common_rows and total_target_rows > 0 and total_joint_rows == 0:
-        culprits = sorted(empty_culprits) if empty_culprits else feature_names
-        raise ValueError(
-            "Joint eligible-row intersection is empty across requested features; "
-            f"unavailable or disjoint features: {culprits}"
-        )
-
-    rows_out = []
-    for h in horizon_list:
-        part_by_feat = {}
-        for name in feature_names:
-            part_by_feat[name] = {}
-            for prod in product_list:
-                x_arr = per_product[prod]["features"][name]
-                y_arr = per_product[prod]["targets"][h]
-                d_arr = per_product[prod]["dates"]
-                mask = joint_mask_by_h[h][prod]
+            for name in feature_names:
+                x_arr = prod_feats[name]
+                y_arr = target_arr
+                d_arr = prod_dates
                 if mask is not None:
                     x_arr, y_arr, d_arr = x_arr[mask], y_arr[mask], d_arr[mask]
-                part_by_feat[name][prod] = research_stats.ranked_date_sums(
+                part_by_h_feat[h][name][product] = research_stats.ranked_date_sums(
                     x_arr, y_arr, d_arr, min_rows
                 )
 
+    empty_joint_intersection = bool(
+        use_common_rows and total_target_rows > 0 and total_joint_rows == 0
+    )
+    empty_intersection_features = (
+        (sorted(empty_culprits) if empty_culprits else list(feature_names))
+        if empty_joint_intersection
+        else []
+    )
+
+    rows_out = []
+    for h in horizon_list:
+        part_by_feat = part_by_h_feat[h]
         joint_pool_products = (
             [
                 prod
@@ -633,13 +623,19 @@ def screen_features(
                 if all(part_by_feat[name][prod] is not None for name in feature_names)
             ]
             if use_common_rows
-            else list(product_list)
+            else None
         )
-        excluded_from_pool = [p for p in product_list if p not in joint_pool_products]
 
         for name in feature_names:
             part_by_product = part_by_feat[name]
-            parts = [part_by_product[prod] for prod in joint_pool_products]
+            if use_common_rows:
+                row_pool_products = joint_pool_products
+            else:
+                row_pool_products = [
+                    prod for prod in product_list if part_by_product[prod] is not None
+                ]
+            row_excluded = [p for p in product_list if p not in row_pool_products]
+            parts = [part_by_product[prod] for prod in row_pool_products]
             pooled = research_stats.pooled_rank_corr(
                 parts, min_rows=min_rows, resamples=resamples, seed=seed
             )
@@ -651,7 +647,7 @@ def screen_features(
             }
             ic = pooled["ic"]
             se = pooled["se"]
-            pool_ics = [each[prod] for prod in joint_pool_products if each[prod] is not None]
+            pool_ics = [each[prod] for prod in row_pool_products if each[prod] is not None]
             n_requested = len(product_list)
             needed = n_requested - 1 if n_requested >= 5 else n_requested
             missing_products = [prod for prod in product_list if each[prod] is None]
@@ -674,8 +670,8 @@ def screen_features(
                     horizon_seconds=h,
                     **pooled,
                     products=each,
-                    pooled_products=joint_pool_products,
-                    excluded_from_pool=excluded_from_pool,
+                    pooled_products=row_pool_products,
+                    excluded_from_pool=row_excluded,
                     requested_products=n_requested,
                     defined_products=len([v for v in each.values() if v is not None]),
                     required_agreement=needed,
@@ -722,6 +718,8 @@ def screen_features(
         seed=seed,
         common_rows=use_common_rows,
         joint_coverage=joint_coverage if use_common_rows else None,
+        empty_joint_intersection=empty_joint_intersection,
+        empty_intersection_features=empty_intersection_features,
         request=request,
         provenance=provenance,
         units="horizon volatility units" if has_vol_all else "ticks",
