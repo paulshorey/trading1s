@@ -450,17 +450,25 @@ def route(
         raise FileNotFoundError("Unknown decision route")
     if action == "runs":
         return second_runs.list_runs(
-            runs_root if runs_root is not None else second_runs.RUNS, query["product"][0]
+            runs_root if runs_root is not None else second_runs.RUNS,
+            query["product"][0],
+            store_root=root,
         )
     if action == "trades":
         start_raw = query.get("start", [""])[0]
         end_raw = query.get("end", [""])[0]
+        meta_raw = query.get("meta", [""])[0]
+        if meta_raw not in ("", "0", "1"):
+            raise ValueError("Invalid meta flag")
         return second_runs.load_trades(
             runs_root if runs_root is not None else second_runs.RUNS,
             query["run"][0],
             start=int(start_raw) if start_raw else None,
             end=int(end_raw) if end_raw else None,
             limit=min(5000, max(1, int(query.get("limit", ["500"])[0]))),
+            include_trades=meta_raw != "1",
+            include_summary=meta_raw != "0",
+            store_root=root,
         )
     pins = json.loads(query["pins"][0]) if "pins" in query else revisions(root)
     if action == "catalog":

@@ -1,6 +1,8 @@
 import json
 import os
+import subprocess
 from datetime import UTC, datetime
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -157,6 +159,31 @@ def test_list_runs_filters_sorts_newest_first_and_skips_invalid(tmp_path):
     corrupt_dir.mkdir()
     (corrupt_dir / "run.json").write_text("{not json")
     (corrupt_dir / "trades.jsonl").write_text("")
+
+    # Malformed summary fields (trades=None, empty pins) must not abort discovery of valid runs.
+    null_trades_dir = runs_root / "null-trades-summary"
+    null_trades_dir.mkdir()
+    null_report = json.loads((runs_root / run_old / "run.json").read_text())
+    null_report["trades"] = None
+    (null_trades_dir / "run.json").write_text(json.dumps(null_report))
+    (null_trades_dir / "trades.jsonl").write_text(
+        (runs_root / run_old / "trades.jsonl").read_text()
+    )
+
+    bad_pins_dir = runs_root / "empty-pins-run"
+    bad_pins_dir.mkdir()
+    bad_pins_report = json.loads((runs_root / run_old / "run.json").read_text())
+    bad_pins_report["spec"]["pins"] = {}
+    (bad_pins_dir / "run.json").write_text(json.dumps(bad_pins_report))
+    (bad_pins_dir / "trades.jsonl").write_text((runs_root / run_old / "trades.jsonl").read_text())
+
+    # Valid run.json dates but tampered holdout exit_ns in trades.jsonl must be omitted.
+    tampered_exit_dir = runs_root / "tampered-exit-run"
+    tampered_exit_dir.mkdir()
+    (tampered_exit_dir / "run.json").write_text((runs_root / run_old / "run.json").read_text())
+    bad_exit_trade = json.loads((runs_root / run_old / "trades.jsonl").read_text().splitlines()[0])
+    bad_exit_trade["exit_ns"] = int(datetime(2026, 9, 2, 14, 0, 0, tzinfo=UTC).timestamp()) * SECOND
+    (tampered_exit_dir / "trades.jsonl").write_text(json.dumps(bad_exit_trade) + "\n")
 
     listed = second_runs.list_runs(runs_root, "GC")
     assert listed["product"] == "GC"
@@ -336,6 +363,59 @@ def test_load_trades_rejects_non_development_and_invalid_runs(tmp_path):
     with pytest.raises(ValueError, match="holdout"):
         second_runs.load_trades(runs_root, "tampered-trade")
 
+    # 2b. Inverse tampered case: valid development `day`, but holdout `exit_ns` in Sep 2026.
+    tampered_exit_dir = runs_root / "tampered-exit-ts"
+    tampered_exit_dir.mkdir()
+    (tampered_exit_dir / "run.json").write_text((runs_root / run_id / "run.json").read_text())
+    bad_exit_trade = dict(
+        symbol="GCZ1",
+        delivery="2021-12",
+        tick=int(0.1 * PX),
+        day="2021-11-23",
+        decision_ns=(start_s + 1) * SECOND,
+        entry_ns=(start_s + 1) * SECOND,
+        exit_ns=int(datetime(2026, 9, 2, 14, 0, 0, tzinfo=UTC).timestamp()) * SECOND,
+        price=int(1800 * PX),
+        exit_price=int(1800.2 * PX),
+        net_ticks=2.0,
+        gross_ticks=2.0,
+        exit_reason="time",
+    )
+    (tampered_exit_dir / "trades.jsonl").write_text(json.dumps(bad_exit_trade) + "\n")
+    with pytest.raises(ValueError, match="holdout"):
+        second_runs.load_trades(runs_root, "tampered-exit-ts")
+    assert all(
+        r["id"] != "tampered-exit-ts" for r in second_runs.list_runs(runs_root, "GC")["runs"]
+    )
+
+    # 2c. Valid development `day` with `exit_ns` outside the run's declared range (next day).
+    out_of_range_dir = runs_root / "out-of-range-exit"
+    out_of_range_dir.mkdir()
+    (out_of_range_dir / "run.json").write_text((runs_root / run_id / "run.json").read_text())
+    oor_trade = dict(
+        bad_exit_trade,
+        exit_ns=int(datetime(2021, 11, 24, 14, 0, 0, tzinfo=UTC).timestamp()) * SECOND,
+    )
+    (out_of_range_dir / "trades.jsonl").write_text(json.dumps(oor_trade) + "\n")
+    with pytest.raises(ValueError, match="scheduled development segments"):
+        second_runs.load_trades(runs_root, "out-of-range-exit")
+
+    # 2d. Development `day` outside the run's `[start, end]` range must be rejected.
+    wrong_day_dir = runs_root / "wrong-day-trade"
+    wrong_day_dir.mkdir()
+    (wrong_day_dir / "run.json").write_text((runs_root / run_id / "run.json").read_text())
+    day22_s = int(datetime(2021, 11, 22, 14, 0, 0, tzinfo=UTC).timestamp())
+    wrong_day_trade = dict(
+        bad_exit_trade,
+        day="2021-11-22",
+        decision_ns=(day22_s + 1) * SECOND,
+        entry_ns=(day22_s + 1) * SECOND,
+        exit_ns=(day22_s + 3) * SECOND,
+    )
+    (wrong_day_dir / "trades.jsonl").write_text(json.dumps(wrong_day_trade) + "\n")
+    with pytest.raises(ValueError, match="outside replay run range"):
+        second_runs.load_trades(runs_root, "wrong-day-trade")
+
     # 3. Path traversal and missing run IDs.
     with pytest.raises(ValueError, match="Invalid replay run id"):
         second_runs.load_trades(runs_root, "../escape")
@@ -370,6 +450,272 @@ def test_second_data_route_runs_and_trades(tmp_path):
     assert trades_resp["truncated"] is True
     assert len(trades_resp["trades"]) == 2
     assert len(trades_resp["equity_t"]) == 3
+    assert trades_resp["trade_symbols"] == ["GCZ1", "GCZ1", "GCZ1"]
+
+    meta_resp = second_data.route(
+        "trades",
+        {"run": [run_id], "meta": ["1"]},
+        runs_root=runs_root,
+    )
+    assert meta_resp["trades"] == []
+    assert meta_resp["total_trades"] == 3
+    assert len(meta_resp["equity_t"]) == 3
+    assert len(meta_resp["trade_entry_t"]) == 3
+
+    window_only_resp = second_data.route(
+        "trades",
+        {
+            "run": [run_id],
+            "start": [str(start_s)],
+            "end": [str(start_s + 30)],
+            "limit": ["2"],
+            "meta": ["0"],
+        },
+        runs_root=runs_root,
+    )
+    assert len(window_only_resp["trades"]) == 2
+    assert window_only_resp["equity_t"] == []
+    assert window_only_resp["trade_entry_t"] == []
+
+    with pytest.raises(ValueError, match="Invalid meta flag"):
+        second_data.route("trades", {"run": [run_id], "meta": ["2"]}, runs_root=runs_root)
 
     with pytest.raises(FileNotFoundError):
         second_data.route("runs", {"product": ["GC"]}, method="POST", runs_root=runs_root)
+
+
+def test_overnight_entry_cross_session_roll_recovery_and_overlay_delivery_identity(tmp_path):
+    tick = int(0.1 * PX)
+    n = 10
+    vol = np.full(n, 2.0 * np.sqrt(60.0 / 6.0), dtype=np.float64)
+
+    # Day 1 (2021-11-23): genuine overnight open (2021-11-22 23:05 UTC belongs to 2021-11-23).
+    # Signal at bar 2 -> enter at bar 3 (1000.0); no later prints, so trade stays open into day 2.
+    day1_s = int(datetime(2021, 11, 22, 23, 5, 0, tzinfo=UTC).timestamp())
+    raw1 = np.zeros((n, 6), dtype=np.int64)
+    raw1[3, :4] = int(1000.0 * PX)
+    raw1[3, 4] = 1
+    gate1 = np.zeros(n, dtype=np.float64)
+    gate1[2] = 1.0
+
+    # Day 2 (2021-11-24): rolled to GCG2 trading at 2000.0, recovering GCZ1 at bar 1 for 1003.0.
+    day2_s = int(datetime(2021, 11, 24, 14, 0, 0, tzinfo=UTC).timestamp())
+    raw2 = np.zeros((n, 6), dtype=np.int64)
+    raw2[:, :4] = int(2000.0 * PX)
+    raw2[:, 4] = 1
+    gate2 = np.zeros(n, dtype=np.float64)
+
+    store = tmp_path / "store_roll"
+    pin = _make_dataset(
+        store,
+        "GC",
+        [
+            dict(
+                day="2021-11-23",
+                start_s=day1_s,
+                raw=raw1,
+                cols=dict(gate=gate1, vol_ticks=vol),
+                symbol="GCZ1",
+                delivery="2021-12",
+            ),
+            dict(
+                day="2021-11-24",
+                start_s=day2_s,
+                raw=raw2,
+                cols=dict(gate=gate2, vol_ticks=vol),
+                symbol="GCG2",
+                delivery="2022-02",
+                first_other_opens={"2021-12": [1, int(1003.0 * PX)]},
+            ),
+        ],
+        ("gate", "vol_ticks"),
+        tick=tick,
+    )
+    spec = dict(
+        product="GC",
+        pins={"GC": pin},
+        condition="gate = 1",
+        inputs=["gate"],
+        start="2021-11-23",
+        end="2021-11-24",
+        horizon_seconds=6,
+        round_trip_ticks=0.0,
+        stop_vol=1.0,
+        target_vol=2.0,
+    )
+    cfg = tmp_path / "roll.json"
+    cfg.write_text(json.dumps(spec))
+    runs_root = tmp_path / "runs"
+    run_path = second_study.run(store, cfg, runs_root, replay=True)
+    run_id = run_path.parent.name
+
+    listed = second_runs.list_runs(runs_root, "GC", store_root=store)["runs"]
+    assert [r["id"] for r in listed] == [run_id]
+
+    loaded = second_runs.load_trades(runs_root, run_id, store_root=store)
+    assert loaded["total_trades"] == 1
+    assert loaded["trade_symbols"] == ["GCZ1"]
+    tr = loaded["trades"][0]
+    assert tr["day"] == "2021-11-23"
+    assert tr["symbol"] == "GCZ1"
+    assert tr["exit_reason"] == "roll_recovery"
+    assert tr["crossed_unknown"] is True
+    assert tr["entry_price"] == pytest.approx(1000.0)
+    assert tr["exit_price"] == pytest.approx(1003.0)
+    assert loaded["equity_t"] == []
+
+    # Verify overlay layer behavior on this roll-recovery trade, an incoming-delivery pivot across
+    # the roll, causal pivot cutoffs, and replay pin checks using the actual TypeScript module.
+    repo_root = Path(__file__).resolve().parents[3]
+    overlays_ts = repo_root / "apps/research-web/src/seconds/overlays.ts"
+    payload = dict(
+        sessions=[
+            dict(symbol="GCZ1", segments=[[day1_s, day1_s + n]]),
+            dict(symbol="GCG2", segments=[[day2_s, day2_s + n]]),
+        ],
+        trade=tr,
+        incoming_pivot=dict(
+            side="high",
+            day="2021-11-24",
+            symbol="GCG2",
+            extreme_t=day1_s + 5,
+            confirmed_t=day2_s + 4,
+            level=2001.5,
+            threshold=0.5,
+            classification=1,
+        ),
+        same_day_pivot=dict(
+            side="low",
+            day="2021-11-24",
+            symbol="GCG2",
+            extreme_t=day2_s + 2,
+            confirmed_t=day2_s + 6,
+            level=1999.0,
+            threshold=0.5,
+            classification=-1,
+        ),
+        pin=pin,
+    )
+    script = """
+import assert from "node:assert/strict";
+import { pathToFileURL } from "node:url";
+
+const [overlaysPath, rawPayload] = process.argv.slice(1);
+const payload = JSON.parse(rawPayload);
+const mod = await import(pathToFileURL(overlaysPath).href);
+const spans = mod.buildSymbolSpans(payload.sessions);
+
+// 1. Roll-recovery trade: GCZ1 enters on day1 (matches GCZ1) and exits on day2 (GCG2 displayed).
+//    Entry triangle stays on GCZ1 with symbol tag; no exit marker, path, or boxes leak onto GCG2.
+const tradeLayers = mod.replayTradeLayers([payload.trade], spans);
+assert.equal(tradeLayers.some((l) => l.type === "boxes"), false, "boxes leaked across roll");
+assert.equal(tradeLayers.some((l) => l.type === "segments"), false, "path leaked across roll");
+const markLayer = tradeLayers.find((l) => l.type === "markers");
+assert.ok(markLayer, "missing entry marker layer");
+assert.equal(markLayer.items.length, 1, "expected only entry marker, not mismatched GCG2 exit");
+assert.equal(markLayer.items[0].t, payload.trade.entry_t);
+assert.equal(markLayer.items[0].y, payload.trade.entry_price);
+assert.equal(markLayer.items[0].text, "GCZ1→");
+
+// 2. Incoming delivery pivot: extreme occurred on GCZ1, confirmed on GCG2.
+//    Extreme and lead must not leak onto GCZ1; confirmation marker + HH label stay on GCG2.
+const pivLayers = mod.pivotOverlayLayers(
+  [payload.incoming_pivot, payload.same_day_pivot],
+  payload.same_day_pivot.confirmed_t,
+  spans,
+);
+const leadLayer = pivLayers.find((l) => l.type === "segments");
+assert.equal(leadLayer.items.length, 1, "cross-roll lead leaked onto GCZ1");
+assert.equal(leadLayer.items[0].t0, payload.same_day_pivot.extreme_t);
+const markerLayers = pivLayers.filter((l) => l.type === "markers");
+const confirmations = markerLayers[0].items;
+const extremes = markerLayers[1].items;
+assert.equal(confirmations.length, 2, "both GCG2 confirmations should be visible");
+assert.equal(confirmations[0].t, payload.incoming_pivot.confirmed_t);
+assert.equal(confirmations[0].text, "HH");
+assert.equal(extremes.length, 1, "cross-roll extreme leaked onto GCZ1");
+assert.equal(extremes[0].t, payload.same_day_pivot.extreme_t);
+
+// 3. Causal cutoff floors fractional right edges and hides unconfirmed pivots.
+assert.equal(
+  mod.countConfirmedAt(
+    [payload.incoming_pivot, payload.same_day_pivot],
+    payload.same_day_pivot.confirmed_t - 0.1,
+  ),
+  1,
+);
+assert.equal(
+  mod.countConfirmedAt(
+    [payload.incoming_pivot, payload.same_day_pivot],
+    payload.same_day_pivot.confirmed_t,
+  ),
+  2,
+);
+
+// 4. Replay compatibility checks product and every pin used by the run.
+const runMeta = { product: "GC", pins: { GC: payload.pin } };
+assert.equal(
+  mod.isReplayCompatible(runMeta, "GC", { GC: payload.pin, ES: "b".repeat(64) }),
+  true,
+);
+assert.equal(
+  mod.isReplayCompatible(runMeta, "GC", { GC: "0".repeat(64) }),
+  false,
+);
+assert.equal(
+  mod.isReplayCompatible(runMeta, "ES", { GC: payload.pin }),
+  false,
+);
+assert.equal(
+  mod.isReplayCompatible({ product: "GC", pins: {} }, "GC", { GC: payload.pin }),
+  false,
+);
+
+// 5. Single-trade equity curve carries 0 before entry/exit and final balance across timeline end.
+const eqPane = mod.replayEquityPane(
+  { equity_t: [payload.trade.exit_t], equity_net_ticks: [3.5] },
+  { start: spans[0].start, end: spans[spans.length - 1].end },
+);
+assert.ok(eqPane, "expected equity pane");
+const eqLine = eqPane.layers.find((l) => l.type === "line");
+assert.equal(eqLine.t[0], spans[0].start);
+assert.equal(eqLine.y[0], 0);
+assert.equal(eqLine.t[eqLine.t.length - 1], spans[spans.length - 1].end);
+assert.equal(eqLine.y[eqLine.y.length - 1], 3.5);
+"""
+    proc = subprocess.run(
+        ["node", "--input-type=module", "-e", script, str(overlays_ts), json.dumps(payload)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"overlay unit check failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_cached_validation_expires_when_report_or_ledger_changes(tmp_path):
+    runs_root = tmp_path / "runs"
+    run_id, _, _ = _publish_bracket_replay(tmp_path, runs_root, product="GC", side=1)
+    run_dir = runs_root / run_id
+
+    first = second_runs.load_trades(runs_root, run_id)
+    assert first["total_trades"] == 3
+
+    # Mutate trades.jsonl to inject a holdout exit timestamp -> cache must expire immediately.
+    ledger_path = run_dir / "trades.jsonl"
+    orig_ledger = ledger_path.read_text()
+    rows = [json.loads(line) for line in orig_ledger.splitlines() if line.strip()]
+    rows[0]["exit_ns"] = int(datetime(2026, 9, 2, 14, 0, 0, tzinfo=UTC).timestamp()) * SECOND
+    ledger_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    with pytest.raises(ValueError, match="holdout"):
+        second_runs.load_trades(runs_root, run_id)
+
+    # Restore valid ledger, then mutate run.json to confirmation dates -> cache must expire too.
+    ledger_path.write_text(orig_ledger)
+    assert second_runs.load_trades(runs_root, run_id)["total_trades"] == 3
+    report_path = run_dir / "run.json"
+    report = json.loads(report_path.read_text())
+    report["spec"]["start"] = "2023-02-01"
+    report["spec"]["end"] = "2023-02-02"
+    report_path.write_text(json.dumps(report))
+    with pytest.raises(ValueError, match="development"):
+        second_runs.load_trades(runs_root, run_id)

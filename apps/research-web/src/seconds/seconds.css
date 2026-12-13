@@ -279,6 +279,12 @@ a {
   font-size: 0.73rem;
   color: #b7c8ce;
 }
+.overlay-action {
+  padding: 0.25rem 0.55rem;
+  font-size: 0.73rem;
+  border: 1px solid #486b62;
+  color: #a3dcca;
+}
 .readout-head {
   display: flex;
   align-items: center;

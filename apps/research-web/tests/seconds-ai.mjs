@@ -35,15 +35,29 @@ try {
     if (message.type() === "error") failures.push(`console: ${message.text()}`);
   });
 
-  // 1. Open /signals/ at a 60s manual display step on revision B (current).
+  // 1. Open /signals/ at a 40s window [day1Start+10, day1Start+50] with 60s manual display step
+  //    on revision B (current).
   await page.goto(
-    `${base}/signals/#p=GC&a=${day1Start}&b=${day1Start + 60}&c=rsi_15,rsi_low_class_15&s=60`,
+    `${base}/signals/#p=GC&a=${day1Start + 10}&b=${day1Start + 50}&c=rsi_15,rsi_low_class_15&s=60`,
   );
   await page.getByRole("button", { name: /Tags \(3\)/ }).waitFor();
 
   // 1b. Pivot overlay selector on revB (has pivots.npz sidecars for price & rsi_15):
-  //     Selecting 15m fetches both series=price and series=rsi, persists pv=15 in hash,
-  //     and renders cleanly without console/page errors.
+  //     Verify actual canvas labels (HH/HL/LL), drag backward past HL's confirmation (+45) while
+  //     its extreme (+35) stays on-screen, then drag forward across +45 again.
+  await page.evaluate(() => {
+    window.__pivotTexts = [];
+    const origFill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (
+      text,
+      x,
+      y,
+      ...rest
+    ) {
+      window.__pivotTexts.push(String(text));
+      return origFill.call(this, text, x, y, ...rest);
+    };
+  });
   const pivotSelect = page.getByLabel("Pivot overlay");
   const pricePivotResp = page.waitForResponse(
     (r) =>
@@ -77,6 +91,69 @@ try {
   await page.waitForFunction(
     () => new URLSearchParams(location.hash.slice(1)).get("pv") === "15",
   );
+  await page.waitForTimeout(150);
+  const initialPivotLabels = await page.evaluate(() => [
+    ...window.__pivotTexts,
+  ]);
+  for (const lbl of ["HH", "HL", "LL"]) {
+    if (!initialPivotLabels.includes(lbl)) {
+      failures.push(
+        `expected pivot label ${lbl} drawn on revB canvas, saw ${JSON.stringify(initialPivotLabels.slice(-30))}`,
+      );
+    }
+  }
+  // Drag right by ~25% of plot width (shifting right edge from +50 back to ~+40, BEFORE HL's
+  // confirmation at +45 while its extreme at +35 stays on screen). Assert HL disappears BEFORE
+  // settling (while mouse is still down), then drag back left across +45 and assert HL returns.
+  const pivotPlotBox = await page.locator(".plot").boundingBox();
+  if (!pivotPlotBox) {
+    failures.push("missing .plot bounding box for pivot drag check");
+  } else {
+    const startX = pivotPlotBox.x + pivotPlotBox.width * 0.45;
+    const midY = pivotPlotBox.y + pivotPlotBox.height * 0.3;
+    const shiftPx = Math.round((pivotPlotBox.width - 72) * 0.25);
+    await page.mouse.move(startX, midY);
+    await page.mouse.down();
+    await page.mouse.move(startX + shiftPx, midY, { steps: 4 });
+    // Wait one animation frame (< 140ms settle delay) for React to update content, then clear
+    // and nudge 1px while still dragging so we inspect ONLY the frame with right edge < +45.
+    await page.waitForTimeout(30);
+    await page.evaluate(() => {
+      window.__pivotTexts = [];
+    });
+    await page.mouse.move(startX + shiftPx + 1, midY);
+    await page.waitForTimeout(30);
+    const draggedBackLabels = await page.evaluate(() => [
+      ...window.__pivotTexts,
+    ]);
+    if (draggedBackLabels.includes("HL")) {
+      failures.push(
+        `causal pivot cutoff failed mid-drag: HL (confirmed +45) still drawn after panning right edge before +45 (${JSON.stringify(draggedBackLabels)})`,
+      );
+    }
+    if (!draggedBackLabels.includes("HH")) {
+      failures.push(
+        `expected earlier confirmed HH (+25) to remain drawn mid-drag (${JSON.stringify(draggedBackLabels)})`,
+      );
+    }
+    await page.mouse.move(startX, midY, { steps: 4 });
+    await page.waitForTimeout(30);
+    await page.evaluate(() => {
+      window.__pivotTexts = [];
+    });
+    await page.mouse.move(startX - 1, midY);
+    await page.waitForTimeout(30);
+    const draggedForwardLabels = await page.evaluate(() => [
+      ...window.__pivotTexts,
+    ]);
+    if (!draggedForwardLabels.includes("HL")) {
+      failures.push(
+        `causal pivot cutoff failed on forward drag: HL did not reappear when panning right edge back across +45 (${JSON.stringify(draggedForwardLabels)})`,
+      );
+    }
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+  }
   await pivotSelect.selectOption("0");
   await page.waitForFunction(
     () => !new URLSearchParams(location.hash.slice(1)).has("pv"),
@@ -1302,32 +1379,85 @@ try {
 
   if (replayRunId) {
     const replaySelect = page.getByLabel("Replay run");
-    const tradesResp = page.waitForResponse(
+    // Currently viewing revA while replayRunId is pinned to revB: Explorer must block mismatched
+    // overlays/navigation and offer to open the run on its frozen pins.
+    const mismatchMetaResp = page.waitForResponse(
       (r) =>
         r.url().includes("/api/seconds/trades") &&
         r.url().includes(`run=${replayRunId}`) &&
+        r.url().includes("meta=1") &&
         r.status() === 200,
     );
+    await page.evaluate(() => {
+      window.__vlineTexts = [];
+    });
     await replaySelect.selectOption(replayRunId);
-    const tradesData = await tradesResp.then((r) => r.json());
-    if (tradesData.total_trades < 1 || tradesData.equity_t.length !== 2) {
+    const metaData = await mismatchMetaResp.then((r) => r.json());
+    if (metaData.total_trades < 1 || metaData.equity_t.length !== 2) {
       failures.push(
-        `unexpected replay trades payload: ${JSON.stringify(tradesData)}`,
+        `unexpected replay meta payload: ${JSON.stringify(metaData)}`,
+      );
+    }
+    await page.getByText("Replay uses different dataset pins").waitFor();
+    const openOnPinsBtn = page.getByRole("button", {
+      name: "Open on run pins",
+    });
+    await openOnPinsBtn.waitFor();
+    const nextTradeBtn = page.getByRole("button", { name: /Trade ▶/ });
+    const prevTradeBtn = page.getByRole("button", { name: /◀ Trade/ });
+    if (
+      (await nextTradeBtn.count()) !== 0 ||
+      (await prevTradeBtn.count()) !== 0
+    ) {
+      failures.push(
+        "Trade step buttons appeared while replay run pins mismatched current timeline",
+      );
+    }
+    await page.waitForTimeout(150);
+    const mismatchedEquityRendered = await page.evaluate(() =>
+      window.__vlineTexts.some((e) =>
+        e.text.includes("Replay Equity (net ticks)"),
+      ),
+    );
+    if (mismatchedEquityRendered) {
+      failures.push(
+        "Replay Equity pane was drawn despite mismatched dataset pins",
+      );
+    }
+
+    // Reopen the run on its frozen revB pins and verify overlays, stepping, and equity work.
+    const matchingTradesResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/trades") &&
+        r.url().includes(`run=${replayRunId}`) &&
+        r.url().includes("meta=0") &&
+        r.status() === 200,
+    );
+    await openOnPinsBtn.click();
+    const windowTradesData = await matchingTradesResp.then((r) => r.json());
+    if (
+      windowTradesData.trades.length < 1 ||
+      windowTradesData.equity_t.length !== 0
+    ) {
+      failures.push(
+        `unexpected replay window-only payload: ${JSON.stringify(windowTradesData)}`,
       );
     }
     await page.waitForFunction(
-      (rid) => new URLSearchParams(location.hash.slice(1)).get("run") === rid,
-      replayRunId,
+      ([rid, expectedRev]) => {
+        const h = new URLSearchParams(location.hash.slice(1));
+        const pins = JSON.parse(h.get("pins") || "{}");
+        return h.get("run") === rid && pins.GC === expectedRev;
+      },
+      [replayRunId, revB],
     );
-    const nextTradeBtn = page.getByRole("button", { name: /Trade ▶/ });
-    const prevTradeBtn = page.getByRole("button", { name: /◀ Trade/ });
     await nextTradeBtn.waitFor();
     await prevTradeBtn.waitFor();
     await page.evaluate(() => {
       window.__vlineTexts = [];
     });
     await nextTradeBtn.click();
-    await page.getByText("Trade 1 of 2").waitFor();
+    await page.getByText(/Trade 1 of 2 · GCZ1/).waitFor();
     await readout.getByText("14:00:10").waitFor();
     await page.waitForTimeout(150);
     const equityRendered = await page.evaluate(() =>
@@ -1336,9 +1466,11 @@ try {
       ),
     );
     if (!equityRendered) {
-      failures.push("Replay Equity (net ticks) pane title was not drawn");
+      failures.push(
+        "Replay Equity (net ticks) pane title was not drawn on matching pins",
+      );
     }
-    await replaySelect.selectOption("");
+    await page.getByLabel("Replay run").selectOption("");
     await page.waitForFunction(
       () => !new URLSearchParams(location.hash.slice(1)).has("run"),
     );

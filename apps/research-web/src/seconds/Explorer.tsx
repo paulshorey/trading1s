@@ -46,10 +46,15 @@ import {
   type Timeline,
 } from "@/seconds/data";
 import {
+  buildSymbolSpans,
+  countConfirmedAt,
   formatRunOption,
+  isReplayCompatible,
   pivotOverlayLayers,
   replayEquityPane,
   replayTradeLayers,
+  symbolMatchesAt,
+  type SymbolSpan,
 } from "@/seconds/overlays";
 
 type Block = {
@@ -147,8 +152,9 @@ function content(
   names: string[],
   timeline: Timeline,
   step: number,
-  end: number,
+  pivotEdge: number,
   sessions: Session[],
+  symbolSpans: readonly SymbolSpan[],
   pinned: number | null,
   events: CalendarEvent[],
   annotations: Annotation[],
@@ -175,8 +181,10 @@ function content(
         down: "#f28972",
       }),
     ),
-    ...(pivotFrame ? pivotOverlayLayers(pricePivots, end) : []),
-    ...replayTradeLayers(replayTrades),
+    ...(pivotFrame
+      ? pivotOverlayLayers(pricePivots, pivotEdge, symbolSpans)
+      : []),
+    ...replayTradeLayers(replayTrades, symbolSpans),
   ];
 
   const discrete: string[] = [];
@@ -243,7 +251,7 @@ function content(
     const ref = referenceLines(name);
     if (ref) layers.unshift(ref);
     if (pivotFrame && name === `rsi_${pivotFrame}`) {
-      layers.push(...pivotOverlayLayers(rsiPivots, end));
+      layers.push(...pivotOverlayLayers(rsiPivots, pivotEdge, symbolSpans));
     }
     panes.push({
       id: name,
@@ -254,7 +262,13 @@ function content(
   }
 
   if (replayTradesData) {
-    const eqPane = replayEquityPane(replayTradesData);
+    const eqBounds = symbolSpans.length
+      ? {
+          start: symbolSpans[0].start,
+          end: symbolSpans[symbolSpans.length - 1].end,
+        }
+      : undefined;
+    const eqPane = replayEquityPane(replayTradesData, eqBounds);
     if (eqPane) panes.push(eqPane);
   }
 
@@ -555,13 +569,22 @@ export function Explorer({
       : null,
   );
 
+  const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
+  const liveEdgeRef = useRef(
+    Math.floor(axis.toT(Math.min(axis.total, initial.u1))),
+  );
+  const lastPriceCountRef = useRef(0);
+  const lastRsiCountRef = useRef(0);
+  const [pivotEdgeTick, setPivotEdgeTick] = useState(0);
+  const pivotEnd = Math.floor(axis.toT(Math.min(axis.total, view.u1)));
+
   const pricePivotsResult = useData<PivotsResponse>(
-    pivotFrame
+    pivotFrame && pivotEnd > start
       ? "seconds/pivots?" +
           new URLSearchParams({
             product,
             start: String(start),
-            end: String(end),
+            end: String(pivotEnd),
             frame: String(pivotFrame),
             series: "price",
             limit: "400",
@@ -577,12 +600,12 @@ export function Explorer({
   const wantsRsiPivots =
     pivotFrame > 0 && selected.includes(`rsi_${pivotFrame}`);
   const rsiPivotsResult = useData<PivotsResponse>(
-    wantsRsiPivots
+    wantsRsiPivots && pivotEnd > start
       ? "seconds/pivots?" +
           new URLSearchParams({
             product,
             start: String(start),
-            end: String(end),
+            end: String(pivotEnd),
             frame: String(pivotFrame),
             series: "rsi",
             limit: "400",
@@ -595,27 +618,69 @@ export function Explorer({
     [wantsRsiPivots, rsiPivotsResult],
   );
 
+  const knownPricePivots = useMemo(() => {
+    const count = countConfirmedAt(pricePivots, liveEdgeRef.current);
+    lastPriceCountRef.current = count;
+    return pricePivots.slice(0, count);
+  }, [pricePivots, pivotEdgeTick]);
+
+  const knownRsiPivots = useMemo(() => {
+    const count = countConfirmedAt(rsiPivots, liveEdgeRef.current);
+    lastRsiCountRef.current = count;
+    return rsiPivots.slice(0, count);
+  }, [rsiPivots, pivotEdgeTick]);
+
+  function followEdge(nextView: View) {
+    const edge = Math.floor(axis.toT(Math.min(axis.total, nextView.u1)));
+    liveEdgeRef.current = edge;
+    if (!pivotFrame) return;
+    const nextPrice = countConfirmedAt(pricePivots, edge);
+    const nextRsi = countConfirmedAt(rsiPivots, edge);
+    if (
+      nextPrice !== lastPriceCountRef.current ||
+      nextRsi !== lastRsiCountRef.current
+    ) {
+      setPivotEdgeTick((n) => n + 1);
+    }
+  }
+
   const runsResult = useData<ReplayRunsResponse>(
     "seconds/runs?" + new URLSearchParams({ product }),
   );
   const runs = useMemo(() => runsResult?.data?.runs ?? [], [runsResult]);
 
-  const tradesResult = useData<ReplayTradesResponse>(
+  const replayMetaResult = useData<ReplayTradesResponse>(
     replayRun
+      ? "seconds/trades?" +
+          new URLSearchParams({
+            run: replayRun,
+            meta: "1",
+          })
+      : null,
+  );
+  const replayMeta = replayRun ? (replayMetaResult?.data ?? null) : null;
+  const replayCompatible =
+    replayMeta !== null &&
+    isReplayCompatible(replayMeta, product, timeline.pins);
+  const replayMismatch = replayMeta !== null && !replayCompatible;
+
+  const replayWindowResult = useData<ReplayTradesResponse>(
+    replayRun && replayCompatible
       ? "seconds/trades?" +
           new URLSearchParams({
             run: replayRun,
             start: String(start),
             end: String(end),
             limit: "500",
+            meta: "0",
           })
       : null,
   );
-  const replayTradesData = replayRun ? (tradesResult?.data ?? null) : null;
   const replayTrades = useMemo(
-    () => replayTradesData?.trades ?? [],
-    [replayTradesData],
+    () => (replayCompatible ? (replayWindowResult?.data?.trades ?? []) : []),
+    [replayCompatible, replayWindowResult],
   );
+  const activeReplayEquity = replayCompatible ? replayMeta : null;
 
   const model = useMemo(
     () =>
@@ -624,40 +689,45 @@ export function Explorer({
         selected,
         timeline,
         step,
-        end,
+        liveEdgeRef.current,
         sessions,
+        symbolSpans,
         pinned,
         events,
         annotations,
         where,
         pivotFrame,
-        pricePivots,
-        rsiPivots,
+        knownPricePivots,
+        knownRsiPivots,
         replayTrades,
-        replayTradesData,
+        activeReplayEquity,
       ),
     [
       blocks,
       selected,
       timeline,
       step,
-      end,
       sessions,
+      symbolSpans,
       pinned,
       events,
       annotations,
       where,
       pivotFrame,
-      pricePivots,
-      rsiPivots,
+      knownPricePivots,
+      knownRsiPivots,
       replayTrades,
-      replayTradesData,
+      activeReplayEquity,
     ],
   );
   useLayoutEffect(() => {
     chart.current?.setView(initial);
-    if (chart.current) setView(chart.current.getView());
-  }, [initial]);
+    const current = chart.current?.getView() ?? initial;
+    liveEdgeRef.current = Math.floor(
+      axis.toT(Math.min(axis.total, current.u1)),
+    );
+    if (chart.current) setView(current);
+  }, [axis, initial]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -732,7 +802,11 @@ export function Explorer({
     cancelStep();
     setFlash("");
     const session = sessions.find((s) => s.day === day);
-    if (session) chart.current?.setView(sessionOpenView(axis, session), true);
+    if (session) {
+      const nextView = sessionOpenView(axis, session);
+      followEdge(nextView);
+      chart.current?.setView(nextView, true);
+    }
   }
 
   function jumpToTimestamp(target: number, halfSpan = 900) {
@@ -741,6 +815,7 @@ export function Explorer({
       u0: Math.max(0, u - halfSpan),
       u1: Math.min(axis.total, u + halfSpan),
     };
+    followEdge(nextView);
     chart.current?.setView(nextView, true);
     setView(nextView);
     setPinned(target);
@@ -864,11 +939,38 @@ export function Explorer({
     onOpenUrl(ann.explorer_url, "casebook");
   }
 
+  function openReplayOnRunPins() {
+    if (!replayMeta) return;
+    cancelStep();
+    cancelCopy();
+    const sameProduct = replayMeta.product === product;
+    const nextPins = sameProduct
+      ? { ...timeline.pins, ...replayMeta.pins }
+      : replayMeta.pins;
+    const q = new URLSearchParams({
+      p: replayMeta.product,
+      pins: JSON.stringify(nextPins),
+      run: replayRun,
+    });
+    if (sameProduct) {
+      q.set("a", String(start));
+      q.set("b", String(end));
+      q.set("c", selected.join(","));
+      if (candle) q.set("candle", candle);
+      if (manual > 0) q.set("s", String(manual));
+      if (pinned !== null) q.set("at", String(pinned));
+      if (where) q.set("w", where);
+      if (pivotFrame) q.set("pv", String(pivotFrame));
+    }
+    onOpenUrl("/signals/#" + q.toString(), null);
+  }
+
   function stepTrade(direction: "prev" | "next") {
     cancelStep();
-    if (!replayTradesData) return;
-    const entries = replayTradesData.trade_entry_t;
-    const exits = replayTradesData.trade_exit_t;
+    if (!replayCompatible || !replayMeta) return;
+    const entries = replayMeta.trade_entry_t;
+    const exits = replayMeta.trade_exit_t;
+    const symbols = replayMeta.trade_symbols;
     if (!entries.length) {
       setFlash("No closed trades in replay run.");
       return;
@@ -904,10 +1006,15 @@ export function Explorer({
     const u0 = Math.max(0, axis.toU(entryT) - pad);
     const u1 = Math.min(axis.total, axis.toU(exitT) + pad);
     const nextView = { u0, u1: Math.max(u0 + 10, u1) };
+    followEdge(nextView);
     chart.current?.setView(nextView, true);
     setView(nextView);
     setPinned(entryT);
-    setFlash(`Trade ${idx + 1} of ${entries.length}`);
+    const sym = symbols?.[idx] ?? null;
+    const rollExit = Boolean(sym && !symbolMatchesAt(symbolSpans, exitT, sym));
+    setFlash(
+      `Trade ${idx + 1} of ${entries.length}${sym ? ` · ${sym}` : ""}${rollExit ? " (roll exit)" : ""}`,
+    );
   }
 
   const pivotError =
@@ -925,15 +1032,25 @@ export function Explorer({
             : null))
       : null;
 
-  const replayHint = replayRun
-    ? tradesResult?.error
-      ? tradesResult.error
-      : replayTradesData?.truncated
-        ? `Showing 500 of ${replayTradesData.total_trades} trades (zoom in)`
-        : replayTradesData && replayTradesData.trade_entry_t.length === 0
-          ? "0 closed trades in run"
-          : null
-    : null;
+  const replayError = replayRun
+    ? (replayMetaResult?.error ??
+      replayWindowResult?.error ??
+      runsResult?.error ??
+      null)
+    : (runsResult?.error ?? null);
+  const replayHint = replayError
+    ? replayError
+    : replayRun
+      ? replayMismatch && replayMeta
+        ? replayMeta.product !== product
+          ? `Replay targets ${replayMeta.product}, not ${product}`
+          : "Replay uses different dataset pins"
+        : replayWindowResult?.data?.truncated
+          ? `Showing 500 of ${replayWindowResult.data.total_trades} trades (zoom in)`
+          : replayCompatible && replayMeta?.trade_entry_t.length === 0
+            ? "0 closed trades in run"
+            : null
+      : null;
 
   const inputOptions = (
     <ChartInputs
@@ -1186,28 +1303,40 @@ export function Explorer({
               )}
               {runs.map((r) => (
                 <option key={r.id} value={r.id}>
-                  {formatRunOption(r)}
+                  {formatRunOption(
+                    r,
+                    isReplayCompatible(r, product, timeline.pins),
+                  )}
                 </option>
               ))}
             </select>
           </label>
-          {replayRun && (
+          {replayRun && replayCompatible && (
             <span className="trade-nav">
               <button
                 type="button"
                 onClick={() => stepTrade("prev")}
-                disabled={!replayTradesData?.trade_entry_t.length}
+                disabled={!replayMeta?.trade_entry_t.length}
               >
                 ◀ Trade
               </button>
               <button
                 type="button"
                 onClick={() => stepTrade("next")}
-                disabled={!replayTradesData?.trade_entry_t.length}
+                disabled={!replayMeta?.trade_entry_t.length}
               >
                 Trade ▶
               </button>
             </span>
+          )}
+          {replayRun && replayMismatch && (
+            <button
+              type="button"
+              className="overlay-action"
+              onClick={openReplayOnRunPins}
+            >
+              Open on run pins
+            </button>
           )}
           <button
             type="button"
@@ -1254,7 +1383,7 @@ export function Explorer({
           {replayHint && (
             <span
               className="overlay-hint"
-              role={tradesResult?.error ? "alert" : "status"}
+              role={replayError ? "alert" : "status"}
             >
               {replayHint}
             </span>
@@ -1406,6 +1535,7 @@ export function Explorer({
               cancelStep();
               setFlash("");
             }
+            followEdge(v);
             if (settled) setView(v);
           }}
           onCursor={(c) => setCursor(c?.index ?? null)}

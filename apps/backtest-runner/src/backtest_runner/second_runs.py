@@ -5,9 +5,13 @@ from __future__ import annotations
 import json
 import math
 import re
-from datetime import date
+from bisect import bisect_right
+from dataclasses import dataclass
+from datetime import UTC, date, datetime
+from functools import lru_cache
 from pathlib import Path
 
+from strategy_core import reference_calendar as rc
 from strategy_core.market import PX, SECOND
 
 from . import periods
@@ -16,34 +20,86 @@ from .databento_common import ROOT
 RUNS = ROOT / "data/research/second-runs"
 RUN_FORMAT = "second-rule.v1"
 _PRODUCT_RE = re.compile(r"^[A-Z0-9]{1,8}$")
+_REVISION_RE = re.compile(r"^[a-f0-9]{64}$")
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_HOLDOUT_NS = int(
+    datetime(
+        periods.HOLDOUT.year, periods.HOLDOUT.month, periods.HOLDOUT.day, tzinfo=UTC
+    ).timestamp()
+    * SECOND
+)
 
 
-def _finite_float(value) -> float | None:
-    if value is None or isinstance(value, bool):
+def _file_identity(path: Path) -> tuple[int, int, int, int]:
+    st = path.stat()
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size)
+
+
+def _strict_int(value, name: str, *, minimum: int | None = None) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"Replay run has invalid {name}")
+    if minimum is not None and value < minimum:
+        raise ValueError(f"Replay run has invalid {name}")
+    return value
+
+
+def _optional_finite_float(value, name: str) -> float | None:
+    if value is None:
         return None
-    try:
-        out = float(value)
-    except (TypeError, ValueError):
-        return None
-    return out if math.isfinite(out) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"Replay run has invalid {name}")
+    out = float(value)
+    if not math.isfinite(out):
+        raise ValueError(f"Replay run has invalid {name}")
+    return out
 
 
-def _px_to_float(value) -> float | None:
-    raw = _finite_float(value)
+def _px_to_float(value, name: str) -> float | None:
+    raw = _optional_finite_float(value, name)
     return None if raw is None else raw / PX
 
 
-def _validate_development_range(start_raw, end_raw) -> tuple[str, str]:
+def _validate_development_range(start_raw, end_raw) -> tuple[date, date]:
     if not isinstance(start_raw, str) or not isinstance(end_raw, str):
         raise ValueError("Replay run is missing start or end date")
     start_d = date.fromisoformat(start_raw)
     end_d = date.fromisoformat(end_raw)
     periods.research_dates("development", start_d, end_d)
-    return start_d.isoformat(), end_d.isoformat()
+    return start_d, end_d
 
 
-def _validate_run_dir(run_dir: Path) -> tuple[dict, Path]:
+def _validate_pins(pins_raw, product: str) -> dict[str, str]:
+    if not isinstance(pins_raw, dict) or not pins_raw:
+        raise ValueError("Replay run is missing dataset pins")
+    pins: dict[str, str] = {}
+    for key, rev in pins_raw.items():
+        if (
+            not isinstance(key, str)
+            or not _PRODUCT_RE.fullmatch(key)
+            or not isinstance(rev, str)
+            or not _REVISION_RE.fullmatch(rev)
+        ):
+            raise ValueError("Replay run has invalid dataset pins")
+        pins[key] = rev
+    if product not in pins:
+        raise ValueError("Replay run pins omit target product")
+    return pins
+
+
+def _validate_exit_reasons(raw) -> dict[str, int] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("Replay run has invalid exit_reasons")
+    out: dict[str, int] = {}
+    for key, count in raw.items():
+        if not isinstance(key, str):
+            raise ValueError("Replay run has invalid exit_reasons")
+        out[key] = _strict_int(count, f"exit_reasons[{key}]", minimum=0)
+    return out
+
+
+def _validate_run_report(run_dir: Path) -> tuple[dict, Path, date, date, dict[str, str]]:
     run_file = run_dir / "run.json"
     trades_file = run_dir / "trades.jsonl"
     if not run_file.is_file() or not trades_file.is_file():
@@ -59,111 +115,197 @@ def _validate_run_dir(run_dir: Path) -> tuple[dict, Path]:
     product = spec.get("product")
     if not isinstance(product, str) or not _PRODUCT_RE.fullmatch(product):
         raise ValueError("Replay run has invalid product")
-    _validate_development_range(spec.get("start"), spec.get("end"))
-    horizon = spec.get("horizon_seconds")
-    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon <= 0:
-        raise ValueError("Replay run has invalid horizon_seconds")
+    pins = _validate_pins(spec.get("pins"), product)
+    start_d, end_d = _validate_development_range(spec.get("start"), spec.get("end"))
+    _strict_int(spec.get("horizon_seconds"), "horizon_seconds", minimum=1)
     side = spec.get("side", 1)
     if isinstance(side, bool) or side not in (-1, 1):
         raise ValueError("Replay run has invalid side")
     if not isinstance(spec.get("condition"), str):
         raise ValueError("Replay run is missing condition")
-    return report, trades_file
+    return report, trades_file, start_d, end_d, pins
 
 
-def _run_summary(run_dir: Path, report: dict) -> dict:
+def _build_summary(run_dir: Path, report: dict, start_d: date, end_d: date, pins: dict[str, str]):
     spec = report["spec"]
-    trades = int(report.get("trades", 0))
-    net_ticks = _finite_float(report.get("net_ticks"))
-    cost_ticks = _finite_float(report.get("cost_ticks", spec.get("round_trip_ticks", 0.0)))
-    gross_ticks = _finite_float(report.get("gross_ticks"))
+    trades = _strict_int(report.get("trades", 0), "trades", minimum=0)
+    total_trades = _strict_int(report.get("total_trades", trades), "total_trades", minimum=0)
+    net_ticks = _optional_finite_float(report.get("net_ticks"), "net_ticks")
+    cost_ticks = _optional_finite_float(
+        report.get("cost_ticks", spec.get("round_trip_ticks", 0.0)), "cost_ticks"
+    )
+    gross_ticks = _optional_finite_float(report.get("gross_ticks"), "gross_ticks")
     if gross_ticks is None and net_ticks is not None and cost_ticks is not None:
         gross_ticks = net_ticks + trades * cost_ticks
-    exit_reasons = report.get("exit_reasons")
-    pins = spec.get("pins")
+    win_rate = _optional_finite_float(report.get("win_rate"), "win_rate")
+    exit_reasons = _validate_exit_reasons(report.get("exit_reasons"))
+    stop_vol = _optional_finite_float(spec.get("stop_vol"), "stop_vol")
+    target_vol = _optional_finite_float(spec.get("target_vol"), "target_vol")
     return dict(
         id=run_dir.name,
         product=spec["product"],
         condition=spec["condition"],
-        start=spec["start"],
-        end=spec["end"],
+        start=start_d.isoformat(),
+        end=end_d.isoformat(),
         horizon_seconds=int(spec["horizon_seconds"]),
         side=int(spec.get("side", 1)),
         trades=trades,
-        total_trades=int(report.get("total_trades", trades)),
+        total_trades=total_trades,
         net_ticks=net_ticks,
         gross_ticks=gross_ticks,
-        win_rate=_finite_float(report.get("win_rate")),
-        exit_reasons=dict(exit_reasons) if isinstance(exit_reasons, dict) else None,
-        stop_vol=_finite_float(spec.get("stop_vol")),
-        target_vol=_finite_float(spec.get("target_vol")),
-        pins=dict(pins) if isinstance(pins, dict) else {},
+        win_rate=win_rate,
+        exit_reasons=exit_reasons,
+        stop_vol=stop_vol,
+        target_vol=target_vol,
+        pins=dict(pins),
     )
 
 
-def list_runs(runs_root: Path | str, product: str) -> dict:
-    """Discover published development-period replay runs for `product`, newest first."""
-    if not isinstance(product, str) or not _PRODUCT_RE.fullmatch(product):
-        raise ValueError("Invalid product")
-    root = Path(runs_root)
-    if not root.is_dir():
-        return dict(product=product, runs=[])
-    found: list[tuple[int, str, dict]] = []
-    for entry in root.iterdir():
-        if not entry.is_dir() or entry.name.startswith("."):
-            continue
-        if not _RUN_ID_RE.fullmatch(entry.name):
-            continue
-        try:
-            report, _ = _validate_run_dir(entry)
-        except (FileNotFoundError, OSError, ValueError, json.JSONDecodeError):
-            continue
-        if report["spec"]["product"] != product:
-            continue
-        mtime_ns = (entry / "run.json").stat().st_mtime_ns
-        found.append((mtime_ns, entry.name, _run_summary(entry, report)))
-    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    return dict(product=product, runs=[item[2] for item in found])
+@dataclass(frozen=True)
+class _SegmentIndex:
+    by_day: dict[str, tuple[tuple[int, int], ...]]
+    opens: tuple[int, ...]
+    closes: tuple[int, ...]
+    days: tuple[str, ...]
+
+    def contains_on_day(self, day: str, ts_ns: int) -> bool:
+        intervals = self.by_day.get(day)
+        if not intervals:
+            return False
+        return any(lo <= ts_ns <= hi for lo, hi in intervals)
+
+    def contains_on_or_after(self, min_day: str, ts_ns: int) -> bool:
+        if not self.opens:
+            return False
+        idx = bisect_right(self.opens, ts_ns) - 1
+        while idx >= 0 and self.opens[idx] <= ts_ns:
+            if ts_ns <= self.closes[idx] and self.days[idx] >= min_day:
+                return True
+            if self.closes[idx] < ts_ns:
+                break
+            idx -= 1
+        return False
 
 
-def _resolve_run_dir(runs_root: Path | str, run_id: str) -> Path:
-    if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id) or run_id in (".", ".."):
-        raise ValueError("Invalid replay run id")
-    root = Path(runs_root).resolve()
-    run_dir = (root / run_id).resolve()
-    if run_dir.parent != root:
-        raise ValueError("Invalid replay run id")
-    if not run_dir.is_dir():
-        raise FileNotFoundError(f"Replay run not found: {run_id}")
-    return run_dir
+def _index_segments(by_day_raw: dict[str, list[tuple[int, int]]]) -> _SegmentIndex:
+    by_day: dict[str, tuple[tuple[int, int], ...]] = {}
+    flat: list[tuple[int, int, str]] = []
+    for day, intervals in sorted(by_day_raw.items()):
+        ordered = tuple(sorted(intervals))
+        by_day[day] = ordered
+        for lo, hi in ordered:
+            flat.append((lo, hi, day))
+    flat.sort(key=lambda item: (item[0], item[1], item[2]))
+    return _SegmentIndex(
+        by_day=by_day,
+        opens=tuple(item[0] for item in flat),
+        closes=tuple(item[1] for item in flat),
+        days=tuple(item[2] for item in flat),
+    )
 
 
-def load_trades(
-    runs_root: Path | str,
-    run_id: str,
+def _calendar_segments_index(product: str, start_d: date, end_d: date) -> _SegmentIndex:
+    by_day: dict[str, list[tuple[int, int]]] = {}
+    for seg in rc.segments(product, start_d, end_d):
+        day_iso = seg.trade_date.isoformat()
+        lo = int(seg.open.timestamp()) * SECOND
+        hi = int(seg.close.timestamp()) * SECOND
+        by_day.setdefault(day_iso, []).append((lo, hi))
+    return _index_segments(by_day)
+
+
+def _manifest_segments_index(
+    store_root: Path, product: str, pin: str, start_iso: str, end_iso: str
+) -> _SegmentIndex:
+    from .second_data import manifest
+
+    spec = manifest(store_root, product, pin)
+    days_map = spec.get("days")
+    if not isinstance(days_map, dict):
+        raise ValueError("Pinned dataset manifest is missing days")
+    by_day: dict[str, list[tuple[int, int]]] = {}
+    for day_iso, meta in days_map.items():
+        if start_iso <= day_iso <= end_iso:
+            segs = meta.get("segments")
+            if not isinstance(segs, list):
+                raise ValueError("Pinned dataset manifest has invalid segments")
+            by_day[day_iso] = [(int(lo), int(hi)) for lo, hi in segs]
+    return _index_segments(by_day)
+
+
+@dataclass(frozen=True)
+class _ValidatedRun:
+    summary: dict
+    cost_ticks: float
+    trades: tuple[dict, ...]
+    equity_t: tuple[int, ...]
+    equity_net_ticks: tuple[float, ...]
+    trade_entry_t: tuple[int, ...]
+    trade_exit_t: tuple[int, ...]
+    trade_symbols: tuple[str | None, ...]
+
+
+def _validate_trade_timestamp(
+    ts_ns: int,
     *,
-    start: int | None = None,
-    end: int | None = None,
-    limit: int = 500,
-) -> dict:
-    """Load closed trades (filtered to `(start, end]`) and full cumulative equity for one run."""
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
-        raise ValueError("Invalid trade limit")
-    if start is not None and end is not None and int(end) <= int(start):
-        raise ValueError("Invalid trade range")
-    run_dir = _resolve_run_dir(runs_root, run_id)
-    report, trades_file = _validate_run_dir(run_dir)
+    day: str,
+    label: str,
+    same_day: bool,
+    cal_index: _SegmentIndex,
+    manifest_index: _SegmentIndex | None,
+) -> None:
+    if ts_ns >= _HOLDOUT_NS:
+        raise ValueError(f"Trade {label} timestamp enters the holdout period and is not read")
+    if same_day:
+        if not cal_index.contains_on_day(day, ts_ns):
+            raise ValueError(
+                f"Trade {label} timestamp falls outside scheduled development segments"
+            )
+        if manifest_index is not None and not manifest_index.contains_on_day(day, ts_ns):
+            raise ValueError(f"Trade {label} timestamp falls outside pinned dataset segments")
+    else:
+        if not cal_index.contains_on_or_after(day, ts_ns):
+            raise ValueError(
+                f"Trade {label} timestamp falls outside scheduled development segments"
+            )
+        if manifest_index is not None and not manifest_index.contains_on_or_after(day, ts_ns):
+            raise ValueError(f"Trade {label} timestamp falls outside pinned dataset segments")
+
+
+@lru_cache(maxsize=64)
+def _load_validated_run_cached(
+    run_dir_str: str,
+    run_file_id: tuple[int, int, int, int],
+    trades_file_id: tuple[int, int, int, int],
+    store_root_str: str | None,
+    manifest_file_id: tuple[int, int, int, int] | None,
+    cal_edition: str,
+) -> _ValidatedRun:
+    del run_file_id, trades_file_id, manifest_file_id, cal_edition
+    run_dir = Path(run_dir_str)
+    report, trades_file, start_d, end_d, pins = _validate_run_report(run_dir)
+    summary = _build_summary(run_dir, report, start_d, end_d, pins)
     spec = report["spec"]
+    product = spec["product"]
+    start_iso = start_d.isoformat()
+    end_iso = end_d.isoformat()
     default_side = int(spec.get("side", 1))
-    cost_ticks = _finite_float(report.get("cost_ticks", spec.get("round_trip_ticks", 0.0))) or 0.0
+    cost_ticks = (
+        _optional_finite_float(
+            report.get("cost_ticks", spec.get("round_trip_ticks", 0.0)), "cost_ticks"
+        )
+        or 0.0
+    )
+
+    cal_index = _calendar_segments_index(product, start_d, end_d)
+    manifest_index = (
+        _manifest_segments_index(Path(store_root_str), product, pins[product], start_iso, end_iso)
+        if store_root_str is not None
+        else None
+    )
 
     checked_days: set[str] = set()
     all_trades: list[dict] = []
-    equity_t: list[int] = []
-    equity_net_ticks: list[float] = []
-    trade_entry_t: list[int] = []
-    trade_exit_t: list[int] = []
-    cum_net = 0.0
 
     with trades_file.open() as stream:
         for raw_line in stream:
@@ -179,82 +321,260 @@ def load_trades(
             if day not in checked_days:
                 d = date.fromisoformat(day)
                 periods.research_dates("development", d, d)
+                if not (start_d <= d <= end_d):
+                    raise ValueError("Trade clearing date falls outside replay run range")
                 checked_days.add(day)
-            side = int(raw.get("side", default_side))
-            decision_t = int(raw["decision_ns"]) // SECOND
-            entry_t = int(raw["entry_ns"]) // SECOND
-            exit_t = int(raw["exit_ns"]) // SECOND
-            net_ticks = _finite_float(raw.get("net_ticks"))
-            gross_ticks = _finite_float(raw.get("gross_ticks"))
+
+            side_raw = raw.get("side", default_side)
+            if isinstance(side_raw, bool) or side_raw not in (-1, 1):
+                raise ValueError("Trade entry has invalid side")
+            side = int(side_raw)
+
+            decision_ns = _strict_int(raw.get("decision_ns"), "decision_ns")
+            entry_ns = _strict_int(raw.get("entry_ns"), "entry_ns")
+            exit_ns = _strict_int(raw.get("exit_ns"), "exit_ns")
+            if not (decision_ns <= entry_ns <= exit_ns):
+                raise ValueError("Trade timestamps are not chronological")
+            _validate_trade_timestamp(
+                decision_ns,
+                day=day,
+                label="decision_ns",
+                same_day=True,
+                cal_index=cal_index,
+                manifest_index=manifest_index,
+            )
+            _validate_trade_timestamp(
+                entry_ns,
+                day=day,
+                label="entry_ns",
+                same_day=True,
+                cal_index=cal_index,
+                manifest_index=manifest_index,
+            )
+            _validate_trade_timestamp(
+                exit_ns,
+                day=day,
+                label="exit_ns",
+                same_day=False,
+                cal_index=cal_index,
+                manifest_index=manifest_index,
+            )
+
+            net_ticks = _optional_finite_float(raw.get("net_ticks"), "net_ticks")
+            gross_ticks = _optional_finite_float(raw.get("gross_ticks"), "gross_ticks")
             if gross_ticks is None and net_ticks is not None:
                 gross_ticks = net_ticks + cost_ticks
-            raw_entry_px = raw.get("price")
-            entry_price = _px_to_float(raw_entry_px)
+            raw_entry_px = _optional_finite_float(raw.get("price"), "price")
+            entry_price = None if raw_entry_px is None else raw_entry_px / PX
             if "exit_price" in raw:
-                exit_price = _px_to_float(raw.get("exit_price"))
-            elif (
-                raw_entry_px is not None and raw.get("tick") is not None and gross_ticks is not None
-            ):
-                exit_price = _px_to_float(raw_entry_px + side * gross_ticks * raw["tick"])
+                exit_price = _px_to_float(raw.get("exit_price"), "exit_price")
             else:
-                exit_price = None
+                raw_tick = _optional_finite_float(raw.get("tick"), "tick")
+                if raw_entry_px is not None and raw_tick is not None and gross_ticks is not None:
+                    exit_price = (raw_entry_px + side * gross_ticks * raw_tick) / PX
+                else:
+                    exit_price = None
             crossed_unknown = bool(raw.get("crossed_unknown", False))
-            trade = dict(
-                decision_t=decision_t,
-                entry_t=entry_t,
-                exit_t=exit_t,
-                side=side,
-                entry_price=entry_price,
-                exit_price=exit_price,
-                stop_price=_px_to_float(raw.get("stop_price")),
-                target_price=_px_to_float(raw.get("target_price")),
-                net_ticks=net_ticks,
-                gross_ticks=gross_ticks,
-                exit_reason=str(raw.get("exit_reason", "time")),
-                ambiguous=bool(raw.get("ambiguous", False)),
-                crossed_unknown=crossed_unknown,
-                symbol=raw.get("symbol"),
-                day=day,
+            symbol_raw = raw.get("symbol")
+            if symbol_raw is not None and not isinstance(symbol_raw, str):
+                raise ValueError("Trade entry has invalid symbol")
+            all_trades.append(
+                dict(
+                    decision_t=decision_ns // SECOND,
+                    entry_t=entry_ns // SECOND,
+                    exit_t=exit_ns // SECOND,
+                    side=side,
+                    entry_price=entry_price,
+                    exit_price=exit_price,
+                    stop_price=_px_to_float(raw.get("stop_price"), "stop_price"),
+                    target_price=_px_to_float(raw.get("target_price"), "target_price"),
+                    net_ticks=net_ticks,
+                    gross_ticks=gross_ticks,
+                    exit_reason=str(raw.get("exit_reason", "time")),
+                    ambiguous=bool(raw.get("ambiguous", False)),
+                    crossed_unknown=crossed_unknown,
+                    symbol=symbol_raw,
+                    day=day,
+                )
             )
-            all_trades.append(trade)
 
     all_trades.sort(key=lambda t: (t["exit_t"], t["entry_t"], t["decision_t"]))
+    equity_t: list[int] = []
+    equity_net_ticks: list[float] = []
+    trade_entry_t: list[int] = []
+    trade_exit_t: list[int] = []
+    trade_symbols: list[str | None] = []
+    cum_net = 0.0
     for trade in all_trades:
         trade_entry_t.append(trade["entry_t"])
         trade_exit_t.append(trade["exit_t"])
+        trade_symbols.append(trade["symbol"])
         if not trade["crossed_unknown"] and trade["net_ticks"] is not None:
             cum_net += trade["net_ticks"]
             equity_t.append(trade["exit_t"])
             equity_net_ticks.append(round(cum_net, 6))
 
+    return _ValidatedRun(
+        summary=summary,
+        cost_ticks=cost_ticks,
+        trades=tuple(all_trades),
+        equity_t=tuple(equity_t),
+        equity_net_ticks=tuple(equity_net_ticks),
+        trade_entry_t=tuple(trade_entry_t),
+        trade_exit_t=tuple(trade_exit_t),
+        trade_symbols=tuple(trade_symbols),
+    )
+
+
+@lru_cache(maxsize=128)
+def _run_product_and_pin(
+    run_dir_str: str, run_file_id: tuple[int, int, int, int]
+) -> tuple[str, str]:
+    del run_file_id
+    report, _, _, _, pins = _validate_run_report(Path(run_dir_str))
+    product = report["spec"]["product"]
+    return product, pins[product]
+
+
+def _load_validated_run(run_dir: Path, *, store_root: Path | str | None = None) -> _ValidatedRun:
+    run_file = run_dir / "run.json"
+    trades_file = run_dir / "trades.jsonl"
+    if not run_file.is_file() or not trades_file.is_file():
+        raise FileNotFoundError(f"Replay run not found: {run_dir.name}")
+    run_file_id = _file_identity(run_file)
+    trades_file_id = _file_identity(trades_file)
+
+    manifest_store_str: str | None = None
+    manifest_file_id: tuple[int, int, int, int] | None = None
+    if store_root is not None:
+        product, pin = _run_product_and_pin(str(run_dir), run_file_id)
+        store_path = Path(store_root).resolve()
+        candidate = store_path / product / f"{pin}.json"
+        if candidate.is_file():
+            manifest_store_str = str(store_path)
+            manifest_file_id = _file_identity(candidate)
+
+    return _load_validated_run_cached(
+        str(run_dir),
+        run_file_id,
+        trades_file_id,
+        manifest_store_str,
+        manifest_file_id,
+        rc.edition(),
+    )
+
+
+def _resolve_run_dir(runs_root: Path | str, run_id: str) -> Path:
+    if not isinstance(run_id, str) or not _RUN_ID_RE.fullmatch(run_id) or run_id in (".", ".."):
+        raise ValueError("Invalid replay run id")
+    root = Path(runs_root).resolve()
+    run_dir = (root / run_id).resolve()
+    if run_dir.parent != root:
+        raise ValueError("Invalid replay run id")
+    if not run_dir.is_dir():
+        raise FileNotFoundError(f"Replay run not found: {run_id}")
+    return run_dir
+
+
+def list_runs(
+    runs_root: Path | str,
+    product: str,
+    *,
+    store_root: Path | str | None = None,
+) -> dict:
+    """Discover published, ledger-validated development-period replay runs for `product`."""
+    if not isinstance(product, str) or not _PRODUCT_RE.fullmatch(product):
+        raise ValueError("Invalid product")
+    root = Path(runs_root)
+    if not root.is_dir():
+        return dict(product=product, runs=[])
+    resolved_root = root.resolve()
+    found: list[tuple[int, str, dict]] = []
+    for entry in root.iterdir():
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        if not _RUN_ID_RE.fullmatch(entry.name):
+            continue
+        try:
+            resolved_entry = entry.resolve()
+            if resolved_entry.parent != resolved_root:
+                continue
+            run_file = resolved_entry / "run.json"
+            if not run_file.is_file():
+                continue
+            run_file_id = _file_identity(run_file)
+            run_product, _ = _run_product_and_pin(str(resolved_entry), run_file_id)
+            if run_product != product:
+                continue
+            validated = _load_validated_run(resolved_entry, store_root=store_root)
+            mtime_ns = run_file_id[1]
+            summary = dict(validated.summary)
+            summary["pins"] = dict(summary["pins"])
+            if summary["exit_reasons"] is not None:
+                summary["exit_reasons"] = dict(summary["exit_reasons"])
+        except (FileNotFoundError, OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+            continue
+        found.append((mtime_ns, resolved_entry.name, summary))
+    found.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return dict(product=product, runs=[item[2] for item in found])
+
+
+def load_trades(
+    runs_root: Path | str,
+    run_id: str,
+    *,
+    start: int | None = None,
+    end: int | None = None,
+    limit: int = 500,
+    include_trades: bool = True,
+    include_summary: bool = True,
+    store_root: Path | str | None = None,
+) -> dict:
+    """Load closed trades (filtered to `(start, end]`) and/or full cumulative equity for one run."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+        raise ValueError("Invalid trade limit")
+    if start is not None and end is not None and int(end) <= int(start):
+        raise ValueError("Invalid trade range")
+    run_dir = _resolve_run_dir(runs_root, run_id)
+    validated = _load_validated_run(run_dir, store_root=store_root)
+    summary = validated.summary
+
     start_i = int(start) if start is not None else None
     end_i = int(end) if end is not None else None
-    if start_i is None and end_i is None:
-        matched = all_trades
+    if not include_trades:
+        matched: list[dict] = []
+        total_trades = len(validated.trades)
+        truncated = False
+    elif start_i is None and end_i is None:
+        matched = [dict(t) for t in validated.trades[:limit]]
+        total_trades = len(validated.trades)
+        truncated = total_trades > limit
     else:
-        matched = [
+        filtered = [
             t
-            for t in all_trades
+            for t in validated.trades
             if (start_i is None or t["exit_t"] > start_i)
             and (end_i is None or t["entry_t"] <= end_i)
         ]
+        total_trades = len(filtered)
+        truncated = total_trades > limit
+        matched = [dict(t) for t in filtered[:limit]]
 
-    total_trades = len(matched)
-    truncated = total_trades > limit
     return dict(
         run_id=run_dir.name,
-        product=spec["product"],
-        condition=spec["condition"],
+        product=summary["product"],
+        condition=summary["condition"],
         start=start_i,
         end=end_i,
-        side=default_side,
-        horizon_seconds=int(spec["horizon_seconds"]),
-        pins=dict(spec.get("pins") or {}),
+        side=summary["side"],
+        horizon_seconds=summary["horizon_seconds"],
+        pins=dict(summary["pins"]),
         total_trades=total_trades,
         truncated=truncated,
-        trades=matched[:limit],
-        equity_t=equity_t,
-        equity_net_ticks=equity_net_ticks,
-        trade_entry_t=trade_entry_t,
-        trade_exit_t=trade_exit_t,
+        trades=matched,
+        equity_t=list(validated.equity_t) if include_summary else [],
+        equity_net_ticks=list(validated.equity_net_ticks) if include_summary else [],
+        trade_entry_t=list(validated.trade_entry_t) if include_summary else [],
+        trade_exit_t=list(validated.trade_exit_t) if include_summary else [],
+        trade_symbols=list(validated.trade_symbols) if include_summary else [],
     )

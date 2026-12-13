@@ -216,6 +216,7 @@ export type ReplayTradesResponse = {
   equity_net_ticks: number[];
   trade_entry_t: number[];
   trade_exit_t: number[];
+  trade_symbols?: (string | null)[];
 };
 
 export function parsePivotFrame(raw: string | null): PivotFrame {
