@@ -251,9 +251,21 @@ def volatility(changes, phases, mean, weight):
     return out
 
 
-def _asof_deltas(opening, events, prev_level, ends):
-    """Latest (level - previous_level) at each end, plus the updated previous level."""
-    curr = float(opening["level"][0])
+def _asof_deltas(opening, events, prev_level, ends, scale_factor=1.0):
+    """Latest (level - previous_level) at each end, plus the updated previous level.
+
+    When `scale_factor != 1.0` (e.g. `PX` for fixed-point price pivots), levels are
+    recovered to exact integer native units before subtraction to avoid float64 ULP
+    drift across price rescaling.
+    """
+
+    def _level(val):
+        f = float(val)
+        if scale_factor == 1.0 or not np.isfinite(f):
+            return f
+        return float(np.rint(f * scale_factor))
+
+    curr = _level(opening["level"][0])
     prev = float(prev_level)
     m = len(events)
     ts = np.empty(m + 1, dtype=np.int64)
@@ -268,7 +280,7 @@ def _asof_deltas(opening, events, prev_level, ends):
             deltas[i + 1] = np.nan
         else:
             prev = curr
-            curr = float(events["level"][i])
+            curr = _level(events["level"][i])
             deltas[i + 1] = curr - prev
     idx = ts.searchsorted(ends, side="right")
     return np.concatenate(([np.nan], deltas))[idx], prev
@@ -382,10 +394,10 @@ class Frame:
         rhigh, rlow = rsi_sides["high"], rsi_sides["low"]
         rh, rl = classification(rhigh), classification(rlow)
         price_high_delta, self.prev_pivot_level[0] = _asof_deltas(
-            opening["high"], events["high"], self.prev_pivot_level[0], ends
+            opening["high"], events["high"], self.prev_pivot_level[0], ends, PX
         )
         price_low_delta, self.prev_pivot_level[1] = _asof_deltas(
-            opening["low"], events["low"], self.prev_pivot_level[1], ends
+            opening["low"], events["low"], self.prev_pivot_level[1], ends, PX
         )
         rsi_high_delta, self.prev_pivot_level[2] = _asof_deltas(
             seeds["high"], osc["high"], self.prev_pivot_level[2], ends
@@ -452,8 +464,8 @@ class Frame:
             rsi_low_level=rlow["level"],
             rsi_high_delta=rsi_high_delta,
             rsi_low_delta=rsi_low_delta,
-            price_high_delta_atr=price_high_delta * PX / scale,
-            price_low_delta_atr=price_low_delta * PX / scale,
+            price_high_delta_atr=price_high_delta / scale,
+            price_low_delta_atr=price_low_delta / scale,
             consolidating=np.where(np.isfinite(ph + pl), (ph < 0) & (pl > 0), np.nan),
             pivot_scale_ratio=ratio,
             relative_volume=rel,

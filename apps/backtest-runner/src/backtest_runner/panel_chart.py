@@ -345,8 +345,11 @@ class PanelCharts:
         """Where a condition over this panel's inputs holds and where it is defined, on
         every row, with its clauses. Outcomes are not inputs and cannot be named."""
         clauses = conditions.parse(where)
-        if conditions.has_temporal(clauses):
-            raise ValueError("Temporal condition operators require one-second decision data")
+        if not conditions.is_numeric_only(clauses):
+            raise ValueError(
+                "Feature-to-feature and temporal condition operators "
+                "require one-second decision data"
+            )
         for name in conditions.names(clauses):
             if name in held.labels:
                 raise ValueError(f"{name} is an outcome, known only afterwards, not an input")

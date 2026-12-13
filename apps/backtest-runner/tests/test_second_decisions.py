@@ -495,10 +495,102 @@ def test_pivots_sidecar_reader_route_and_backward_compatibility(tmp_path):
         ds.pivots(base_s + 20, base_s, frame=15)
 
     # Tampering with pivots.npz fails checksum verification.
+    valid_pivots_bytes = pivots_path.read_bytes()
     pivots_path.write_bytes(b"corrupted")
     second_data._verified.cache_clear()
     with pytest.raises(ValueError, match="Modified decision rows"):
         ds.pivots(base_s, base_s + 20, frame=15, series="price")
+    pivots_path.write_bytes(valid_pivots_bytes)
+    second_data._verified.cache_clear()
+
+    # Missing requested array key inside checksummed pivots.npz fails closed (never silent empty).
+    incomplete_path = mfolder / "pivots.npz"
+    np.savez_compressed(incomplete_path, price_high_15=price_highs)
+    inc_meta = dict(legacy_meta, rows_sha=digest(mrows), pivots_sha=digest(incomplete_path))
+    inc_seal = dict(format=FORMAT, product="GC", days={day: inc_meta}, features={"mom_60": {}})
+    inc_pin = fingerprint(inc_seal)
+    (modern_root / "GC" / (inc_pin + ".json")).write_text(json.dumps(inc_seal))
+    second_data._verified.cache_clear()
+    with pytest.raises(ValueError, match="Missing pivot records"):
+        second_data.Dataset(modern_root, "GC", {"GC": inc_pin}).pivots(
+            base_s, base_s + 20, frame=15, series="price"
+        )
+    pivots_path.write_bytes(valid_pivots_bytes)
+    second_data._verified.cache_clear()
+
+    # Abstain day (symbol=None) with pivots_sha still verifies pivots.npz existence and schema.
+    abstain_root = tmp_path / "abstain_pivots"
+    afolder = abstain_root / "GC" / "d_abstain"
+    afolder.mkdir(parents=True)
+    apivots = afolder / "pivots.npz"
+    np.savez_compressed(
+        apivots,
+        price_high_15=np.empty(0, dtype=RECORD),
+        price_low_15=np.empty(0, dtype=RECORD),
+    )
+    abstain_bytes = apivots.read_bytes()
+    abstain_meta = dict(
+        legacy_meta,
+        id="d_abstain",
+        symbol=None,
+        delivery=None,
+        status="abstain",
+        pivots_sha=digest(apivots),
+    )
+    abstain_seal = dict(
+        format=FORMAT, product="GC", days={day: abstain_meta}, features={"mom_60": {}}
+    )
+    abstain_pin = fingerprint(abstain_seal)
+    (abstain_root / "GC" / (abstain_pin + ".json")).write_text(json.dumps(abstain_seal))
+    ds_abstain = second_data.Dataset(abstain_root, "GC", {"GC": abstain_pin})
+    apivots.unlink()
+    with pytest.raises(ValueError, match="Missing decision pivots"):
+        ds_abstain.pivots(base_s, base_s + 20, frame=15, series="price")
+    apivots.write_bytes(abstain_bytes)
+    second_data._verified.cache_clear()
+    ok_abstain = ds_abstain.pivots(base_s, base_s + 20, frame=15, series="price")
+    assert ok_abstain["available"] is True and ok_abstain["pivots"] == []
+
+    # Two-day query with limit=1 returns earliest event from day 1 while counting day 2 in total.
+    d2_folder = modern_root / "GC" / "d2"
+    d2_folder.mkdir(parents=True)
+    d2_start = base_s + 86400
+    d2_pivots = d2_folder / "pivots.npz"
+    d2_highs = np.array(
+        [
+            (
+                (d2_start + 5) * SECOND,
+                (d2_start + 3) * SECOND,
+                (d2_start + 5) * SECOND,
+                1820.0,
+                2.5,
+                1,
+            )
+        ],
+        dtype=RECORD,
+    )
+    np.savez_compressed(d2_pivots, price_high_15=d2_highs, price_low_15=np.empty(0, dtype=RECORD))
+    d2_meta = dict(
+        modern_meta,
+        day="2021-11-24",
+        id="d2",
+        segments=[[d2_start * SECOND, (d2_start + 20) * SECOND]],
+        pivots_sha=digest(d2_pivots),
+    )
+    two_day_seal = dict(
+        format=FORMAT,
+        product="GC",
+        days={day: modern_meta, "2021-11-24": d2_meta},
+        features={"mom_60": {}},
+    )
+    two_day_pin = fingerprint(two_day_seal)
+    (modern_root / "GC" / (two_day_pin + ".json")).write_text(json.dumps(two_day_seal))
+    two_day_res = second_data.Dataset(modern_root, "GC", {"GC": two_day_pin}).pivots(
+        base_s, d2_start + 20, frame=15, series="price", limit=1
+    )
+    assert len(two_day_res["pivots"]) == 1
+    assert two_day_res["pivots"][0]["confirmed_t"] == base_s + 6
+    assert two_day_res["total"] == 4 and two_day_res["truncated"] is True
 
 
 def test_second_archive_build_writes_and_verifies_pivots_sidecar(tmp_path, monkeypatch):

@@ -53,12 +53,17 @@ def columns(root, product, meta, names):
 
 def pivot_records(root, product, meta, names):
     path = root / product / meta["id"] / "pivots.npz"
+    if not path.is_file():
+        raise ValueError("Missing decision pivots")
     stat = path.stat()
     _verified(
         path, (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size), meta["pivots_sha"]
     )
     with np.load(path, allow_pickle=False) as saved:
-        return {k: saved[k] for k in names if k in saved}
+        missing = [k for k in names if k not in saved]
+        if missing:
+            raise ValueError(f"Missing pivot records: {sorted(missing)}")
+        return {k: saved[k] for k in names}
 
 
 # The volatility denominator used by daily price features needs two completed closes.
@@ -323,10 +328,10 @@ class Dataset:
             overlapping += 1
             if "pivots_sha" not in meta:
                 continue
+            loaded = pivot_records(self.root, self.product, meta, keys)
             available_days += 1
             if not meta.get("symbol"):
                 continue
-            loaded = pivot_records(self.root, self.product, meta, keys)
             cutoff_t = items[-1]["confirmed_t"] if len(items) >= limit else None
             added = False
             for side, key in (("high", keys[0]), ("low", keys[1])):

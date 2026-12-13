@@ -2,10 +2,10 @@ import itertools
 
 import numpy as np
 import pytest
+from strategy_core import conditions, second_summary
 from strategy_core import second_features as core
-from strategy_core import second_summary
 from strategy_core.features import Unit
-from strategy_core.market import SECOND
+from strategy_core.market import PX, SECOND
 from strategy_core.native_pivots import RECORD
 from strategy_core.state import export_state, import_state
 
@@ -185,6 +185,43 @@ def test_new_pivot_features_preserve_exact_price_and_size_scale_invariance():
 
     for name in core.inventory():
         np.testing.assert_allclose(base[name], other[name], atol=1e-10, err_msg=name)
+
+
+def test_price_pivot_delta_exact_boundary_invariance_under_decimal_scaling():
+    # Two confirmed highs at 100.0 and 100.1 with tick=0.1*PX (flat bars -> tick-floored ATR=tick)
+    # must give price_high_delta_atr_1 == 1.0 identically both unscaled and scaled by 10.
+    tick = int(0.1 * PX)
+    p0 = 100 * PX
+    n = 1600
+    close = np.full(n, p0, dtype=np.int64)
+    # Warm 1m ATR (14*60=840s) with flat price p0 (tick-floored ATR == tick).
+    # Pivot high 1 at p0 (100.0): drop by 2 ticks to confirm high at p0, then rise to p0+1 tick
+    # (100.1) and drop by 2 ticks to confirm high at p0+1 tick.
+    close[960:1080] = p0 - 2 * tick
+    close[1080:1200] = p0 + 1 * tick
+    close[1200:1360] = p0 - 1 * tick
+    raw = np.column_stack(
+        (close, close, close, close, np.full(n, 5, np.int64), np.zeros(n, np.int64))
+    )
+    ends = np.arange(1, n + 1, dtype=np.int64) * SECOND
+
+    base, _ = core.Delivery(tick).advance(raw, ends, 1)
+    scaled = raw.copy()
+    scaled[:, :4] *= 10
+    other, _ = core.Delivery(tick * 10).advance(scaled, ends, 1)
+
+    # Exact float equality at the 1.0 boundary and identical condition evaluation masks.
+    delta_base = base["price_high_delta_atr_1"]
+    delta_other = other["price_high_delta_atr_1"]
+    assert np.isfinite(delta_base).any()
+    assert (delta_base[np.isfinite(delta_base)] == 1.0).any()
+    np.testing.assert_equal(delta_base, delta_other)
+
+    clauses = conditions.parse("price_high_delta_atr_1 >= 1")
+    m_base, d_base = conditions.evaluate(clauses, base.__getitem__)
+    m_other, d_other = conditions.evaluate(clauses, other.__getitem__)
+    assert m_base.any()
+    assert np.array_equal(m_base, m_other) and np.array_equal(d_base, d_other)
 
 
 def test_bulk_vs_checkpoint_restart_and_single_second_parity_across_pivots_and_gap():

@@ -7,12 +7,14 @@ feature-to-feature comparisons (`rsi_15 > rsi_60`), and causal temporal clauses
 and true, so a missing input never counts as a match or as a miss: such a row is outside
 the condition's domain.
 
-Temporal clauses operate on one-second decision series (scheduled decision seconds within
-a clearing date; rejected by the archived minute panel). Every temporal clause requires a
-complete, finite causal lookback window in the evaluated series — `[t - window, t]` for
-`was_true`, `[t - 1, t]` for `crossed_above`/`crossed_below`, and `[t - window - 1, t]`
-for `flipped` — so missing history or truncated session prefixes never bias defined counts
-or match shares, and every defined row also has finite current operands at `t`.
+Feature-to-feature and temporal clauses are supported on one-second decision series;
+the archived minute panel accepts numeric comparisons (`input op number`) only.
+Temporal clauses operate on scheduled decision seconds within a clearing date. Every
+temporal clause requires a complete, finite causal lookback window in the evaluated
+series — `[t - window, t]` for `was_true`, `[t - 1, t]` for `crossed_above`/`crossed_below`,
+and `[t - window - 1, t]` for `flipped` — so missing history or truncated session prefixes
+never bias defined counts or match shares, and every defined row also has finite current
+operands at `t`.
 
 These are exploration tools. An outcome summary has no fills and counts as one look at
 the outcomes of that condition: the caller must record it.
@@ -126,6 +128,11 @@ def _is_simple(clause):
 def has_temporal(clauses):
     """Whether any clause requires sequential lookback over scheduled decision seconds."""
     return any(not _is_simple(clause) for clause in clauses)
+
+
+def is_numeric_only(clauses):
+    """Whether every clause is a point-in-time numeric comparison (`input op number`)."""
+    return all(_is_simple(clause) and not isinstance(clause[2], str) for clause in clauses)
 
 
 def parse(text):

@@ -634,6 +634,8 @@ def test_minute_panel_rejects_temporal_condition_operators(tmp_path):
     charts = PanelCharts(tmp_path / "panel")
     looks = tmp_path / "looks.jsonl"
     for expr in (
+        "rsi_15 > mom_60",
+        "mom_60 > 0; rsi_15 >= vol_ticks",
         "was_true(rsi_15 < 45, 60)",
         "crossed_above(mom_60, 0)",
         "crossed_below(mom_60, 0)",

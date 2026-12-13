@@ -166,6 +166,9 @@ def test_temporal_clauses_roundtrip_names_and_order_independent_key():
     )
     assert conditions.has_temporal(clauses) is True
     assert conditions.has_temporal(conditions.parse("mom_60 > 0; rsi_15 > rsi_60")) is False
+    assert conditions.is_numeric_only(conditions.parse("mom_60 > 0; rsi_15 < 40")) is True
+    assert conditions.is_numeric_only(conditions.parse("rsi_15 > rsi_60")) is False
+    assert conditions.is_numeric_only(clauses) is False
 
 
 def test_was_true_window_boundaries_and_missing_values():
