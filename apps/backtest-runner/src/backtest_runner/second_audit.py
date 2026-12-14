@@ -558,6 +558,20 @@ def _read_matching_audit(
     ):
         return None
 
+    raw_skipped = data.get("skipped_peers")
+    if raw_skipped is not None:
+        if not isinstance(raw_skipped, list) or not all(isinstance(s, str) for s in raw_skipped):
+            return None
+        for skipped_name in raw_skipped:
+            if not skipped_name.startswith("peer_"):
+                continue
+            parts = skipped_name.split("_", 2)
+            if len(parts) != 3:
+                continue
+            _, peer, _ = parts
+            if peer not in report_pins and peer in expected_pins:
+                return None
+
     if data.get("has_screen") or data.get("screen") is not None:
         screen = data.get("screen")
         if not isinstance(screen, dict) or screen.get("period") != "development":

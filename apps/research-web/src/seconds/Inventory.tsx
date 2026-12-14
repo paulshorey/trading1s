@@ -456,7 +456,7 @@ export function Inventory({
                   <>
                     <th>Status</th>
                     <th>Valid %</th>
-                    <th>Redundant With</th>
+                    <th>Top Correlated Peer</th>
                     <th>Screen (by horizon)</th>
                   </>
                 )}

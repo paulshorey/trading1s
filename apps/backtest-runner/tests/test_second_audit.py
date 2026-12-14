@@ -839,6 +839,72 @@ def test_screen_provenance_preserves_request_parameters_and_digest(tmp_path):
     assert len(rep_a["screen"]["report_sha256"]) == 64
 
 
+def test_unpinned_peer_becoming_available_invalidates_partial_audit(tmp_path):
+    root, pins = _build_synthetic_store(tmp_path, rows_format="npz")
+    out_dir = tmp_path / "audits"
+    gc_only = {"GC": pins["GC"]}
+
+    # 1. Build with GC pinned and ES absent -> succeeds with ES peer skipped.
+    partial = second_audit.build_audit(
+        root, ["GC"], sample_seconds=2, pins=gc_only, output_dir=out_dir
+    )["products"]["GC"]
+    assert partial["pins"] == gc_only
+    assert "peer_ES_mom_60" in partial["skipped_peers"]
+    assert "peer_ES_mom_60" not in partial["features"]
+
+    # 2. GET against the same GC-only snapshot -> available.
+    same = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(gc_only)]}, root=root, output_dir=out_dir
+    )
+    assert same["available"] is True
+
+    # 3. GET after adding an unrelated CL pin -> still available.
+    with_unrelated = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps({**gc_only, "CL": "f" * 64})]},
+        root=root,
+        output_dir=out_dir,
+    )
+    assert with_unrelated["available"] is True
+
+    # 4. GET after adding the real ES pin (explicit or default catalog revisions) -> unavailable.
+    with_es_explicit = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(pins)]}, root=root, output_dir=out_dir
+    )
+    assert with_es_explicit["available"] is False
+    with_es_default = second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)
+    assert with_es_default["available"] is False
+
+    # 5. Failed rebuild with nonexistent ES revision preserves the GC-only report.
+    with pytest.raises(FileNotFoundError):
+        second_audit.build_audit(
+            root,
+            ["GC"],
+            sample_seconds=2,
+            pins={"GC": pins["GC"], "ES": "e" * 64},
+            output_dir=out_dir,
+        )
+    still_readable = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(gc_only)]}, root=root, output_dir=out_dir
+    )
+    assert still_readable["available"] is True
+
+    # 6. Retry with valid ES revision succeeds and serves audited ES features.
+    second_audit.build_audit(root, ["GC"], sample_seconds=2, pins=pins, output_dir=out_dir)
+    full = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(pins)]}, root=root, output_dir=out_dir
+    )
+    assert full["available"] is True
+    assert full["pins"] == pins
+    assert "peer_ES_mom_60" in full["features"]
+    assert "peer_ES_mom_60" not in full["skipped_peers"]
+
+    # 7. GET against the original GC-only snapshot after replacement -> unavailable.
+    old_after_replace = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(gc_only)]}, root=root, output_dir=out_dir
+    )
+    assert old_after_replace["available"] is False
+
+
 def test_second_audit_cli_and_http_route(tmp_path, monkeypatch, capsys):
     root, pins = _build_synthetic_store(tmp_path, rows_format="parquet")
     out_dir = tmp_path / "audits"

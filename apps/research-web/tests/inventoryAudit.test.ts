@@ -311,12 +311,28 @@ describe("inventoryAudit per-horizon evidence & export", () => {
       new RegExp(`report_sha256=\`${"b".repeat(64)}\``),
     );
     // Production-shaped nested code hashes, uv_lock_sha, explicit requested dates, and screen pins are preserved losslessly.
-    assert.match(mdCommonRows, /"second_screen\.py": "sha-screen-1"/);
-    assert.match(mdCommonRows, /"research_stats\.py": "sha-stats-4"/);
-    assert.match(mdCommonRows, /"uv_lock_sha": "uv-lock-sha-999"/);
-    assert.match(mdCommonRows, /"start": "2021-11-01"/);
-    assert.match(mdCommonRows, /"end": "2021-11-30"/);
-    assert.match(mdCommonRows, new RegExp(`"ES": "${esPin}"`));
+    const jsonMatch = mdCommonRows.match(/```json\n([\s\S]*?)\n```/);
+    assert.ok(jsonMatch, "expected fenced JSON provenance block");
+    assert.deepEqual(JSON.parse(jsonMatch[1]), {
+      pins: { ES: esPin, GC: gcPin },
+      provenance: {
+        code: {
+          "research_stats.py": "sha-stats-4",
+          "second_data.py": "sha-data-2",
+          "second_screen.py": "sha-screen-1",
+          "second_study.py": "sha-study-3",
+        },
+        numpy: "2.2.0",
+        uv_lock_sha: "uv-lock-sha-999",
+      },
+      report_sha256: "b".repeat(64),
+      request: {
+        end: "2021-11-30",
+        features: ["rsi_15", "mom_60"],
+        pins: { ES: esPin, GC: gcPin },
+        start: "2021-11-01",
+      },
+    });
     assert.notEqual(mdPerFeature, mdCommonRows);
   });
 });
