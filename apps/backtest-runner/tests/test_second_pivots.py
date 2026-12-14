@@ -1600,6 +1600,81 @@ def test_wide_multi_delivery_streams_runs_without_retaining_evicted_entries(tmp_
     assert tail_lim["provisional"] == full_all["provisional"]
 
 
+def test_concurrent_cold_cache_misses_coalesce_and_recover_after_failure(tmp_path, monkeypatch):
+    """Overlapping cold requests for one delivery must share compute and recover after error."""
+    import threading
+
+    from strategy_core import fast_pivots
+
+    second_pivots.clear_cache()
+    root, pins, starts = _build_multi_day_store(tmp_path)
+    day2 = starts["2021-11-19"]
+    ds = second_data.Dataset(root, "GC", pins)
+
+    # 1) Concurrent cold misses share one detector invocation.
+    calls = 0
+    started = threading.Event()
+    release = threading.Event()
+    orig_detect = fast_pivots.detect_price_pivots_cached
+
+    def _slow_detect(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        started.set()
+        release.wait(timeout=5.0)
+        return orig_detect(*args, **kwargs)
+
+    monkeypatch.setattr(fast_pivots, "detect_price_pivots_cached", _slow_detect)
+    results: list[dict] = []
+    errors: list[BaseException] = []
+
+    def _worker():
+        try:
+            results.append(
+                second_pivots.window_pivots(
+                    ds, day2, day2 + 10_000, frame=15, series="price", sensitivity=0.5
+                )
+            )
+        except BaseException as exc:  # pragma: no cover - surfaced by assertion below
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_worker)
+    t2 = threading.Thread(target=_worker)
+    t1.start()
+    assert started.wait(timeout=5.0)
+    t2.start()
+    # Give t2 a brief moment to enter the single-flight waiter before releasing t1.
+    threading.Event().wait(0.05)
+    release.set()
+    t1.join(timeout=10.0)
+    t2.join(timeout=10.0)
+    assert not errors
+    assert len(results) == 2
+    assert results[0] == results[1]
+    assert calls == 1
+
+    # 2) Failure clears in-flight state so a subsequent retry succeeds cleanly.
+    second_pivots.clear_cache()
+    fail_once = True
+
+    def _flaky_detect(*args, **kwargs):
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise RuntimeError("transient compute error")
+        return orig_detect(*args, **kwargs)
+
+    monkeypatch.setattr(fast_pivots, "detect_price_pivots_cached", _flaky_detect)
+    with pytest.raises(RuntimeError, match="transient compute error"):
+        second_pivots.window_pivots(
+            ds, day2, day2 + 10_000, frame=15, series="price", sensitivity=0.5
+        )
+    recovered = second_pivots.window_pivots(
+        ds, day2, day2 + 10_000, frame=15, series="price", sensitivity=0.5
+    )
+    assert recovered == results[0]
+
+
 def test_single_day_inspect_includes_prior_utc_date_on_extremes(tmp_path):
     """Single-UTC-day snapshot must print UTC dates on confirmed and provisional extremes."""
     second_pivots.clear_cache()

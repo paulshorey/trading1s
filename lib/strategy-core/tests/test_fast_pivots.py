@@ -270,13 +270,16 @@ def test_raw_rsi60_vs_double_smoothed_lag():
 
 
 def test_close_only_1x_parity_with_native_close_pivots():
-    """At 1.0x sensitivity, detect_price_pivots must match native ClosePivots bit-for-bit."""
+    """At 1.0x, detect_price_pivots matches ClosePivots timing, classes, and display values."""
     tick = int(0.1 * PX)
     ends_ns, raw = _make_wave_bars(3600, tick)
+    # Include unprinted seconds and a coverage gap to exercise resets alongside confirmations.
+    raw[1500:1505, 4] = 0
+    raw[2200:2204, 5] = 1
     res = fast_pivots.detect_price_pivots(ends_ns, raw, tick, frame=1, sensitivity=1.0)
     assert len(res.pivots) >= 4
 
-    # Reproduce native ClosePivots on the exact same 1-minute Wilder ATR(14) and printed closes.
+    # Reproduce native ClosePivots on the exact same 1-minute Wilder ATR(14) and readiness mask.
     width = 60
     bars = candles(raw, width)
     valid = bars[:, 5] == VALID
@@ -298,11 +301,14 @@ def test_close_only_1x_parity_with_native_close_pivots():
     )
     cp = ClosePivots(1, float(tick), PX)
     observed = (raw[:, 4] > 0) & (raw[:, 5] == 0)
-    native = cp.advance(raw[:, 3].astype(np.float64), observed, atr_raw, ordinals, ends_ns)
+    masked_close = np.where(valid, raw[:, 3].astype(np.float64), np.nan)
+    native = cp.advance(masked_close, observed, atr_raw, ordinals, ends_ns)
     native_list = []
+    reset_count = 0
     for side in ("high", "low"):
         recs = native[side]
-        for rec in recs[recs["asof_ns"] >= 0]:
+        reset_count += int(np.sum((recs["asof_ns"] >= 0) & (recs["confirmed_ns"] < 0)))
+        for rec in recs[recs["confirmed_ns"] >= 0]:
             cls_v = int(rec["classification"])
             native_list.append(
                 fast_pivots.Pivot(
@@ -314,6 +320,7 @@ def test_close_only_1x_parity_with_native_close_pivots():
                     classification=None if cls_v == 2 else cls_v,
                 )
             )
+    assert reset_count >= 2  # both high and low sides emit reset records at the coverage gap
     native_list.sort(key=lambda p: (p.confirmed_ns, p.extreme_ns, p.side))
     assert len(res.pivots) == len(native_list)
     for got, exp in zip(res.pivots, native_list, strict=True):

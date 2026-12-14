@@ -25,8 +25,17 @@ _DERIVED_CONFIG: dict[str, tuple[int, float]] = {
     "mom_60": (900, 0.05),
 }
 
+
+@dataclass
+class _InFlight:
+    event: threading.Event
+    entry: _RunEntry | None = None
+    error: BaseException | None = None
+
+
 _CACHE_LOCK = threading.Lock()
 _CACHE: OrderedDict[tuple, tuple[_RunEntry, int]] = OrderedDict()
+_IN_FLIGHT: dict[tuple, _InFlight] = {}
 _CACHE_BYTES = 0
 
 
@@ -124,92 +133,118 @@ def _compute_delivery_run(
     identities = _verify_delivery_partitions(root, product, selected)
 
     # Canonicalize cache key: raw derivative series fix their own scale window independently
-    # of the selected price pivot frame.
+    # of the selected price pivot frame. Coalesce concurrent cold misses for the same key and
+    # partition identities so overlapping HTTP threads share one calculation.
     cache_frame = 0 if series in _DERIVED_CONFIG else int(frame)
     key = (root_str, product, pin, start_day, end_day, cache_frame, series, sensitivity)
+    flight_key = (*key, identities)
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
         if hit is not None and hit[0].identities == identities:
             _CACHE.move_to_end(key)
             return hit[0]
+        inflight = _IN_FLIGHT.get(flight_key)
+        if inflight is None:
+            inflight = _InFlight(event=threading.Event())
+            _IN_FLIGHT[flight_key] = inflight
+            owner = True
+        else:
+            owner = False
 
-    if not selected:
-        entry = _RunEntry(None, np.empty(0, np.int64), (), (), identities)
-    else:
-        ends_parts: list[np.ndarray] = []
-        raw_parts: list[np.ndarray] = []
-        val_parts: list[np.ndarray] = []
-        day_ends: list[int] = []
-        days: list[str] = []
-        symbols: list[str | None] = []
-        feature_name = (
-            None if series == "price" else (f"rsi_{frame}" if series == "rsi" else series)
-        )
-        required = [feature_name] if feature_name is not None else []
-        tick = int(selected[0][1]["tick"])
+    if not owner:
+        inflight.event.wait()
+        if inflight.error is not None:
+            raise inflight.error
+        assert inflight.entry is not None
+        return inflight.entry
 
-        for day, meta in selected:
-            rec = dataset.day(day, required)
-            if len(rec.ends) == 0:
-                continue
-            ends_parts.append(rec.ends)
-            if feature_name is None:
-                raw_parts.append(rec.raw)
-            else:
-                vals = rec.values[feature_name].astype(np.float64, copy=True)
-                vals[~rec.eligible] = np.nan
-                val_parts.append(vals)
-            day_ends.append(int(rec.ends[-1]))
-            days.append(day)
-            symbols.append(meta.get("symbol"))
-
-        if not ends_parts:
+    try:
+        if not selected:
             entry = _RunEntry(None, np.empty(0, np.int64), (), (), identities)
         else:
-            all_ends = np.concatenate(ends_parts)
-            if feature_name is None:
-                all_raw = np.concatenate(raw_parts)
-                cached = fast_pivots.detect_price_pivots_cached(
-                    all_ends,
-                    all_raw,
-                    tick,
-                    frame,
-                    sensitivity=sensitivity,
-                )
-            else:
-                all_vals = np.concatenate(val_parts)
-                if series in _DERIVED_CONFIG:
-                    scale_window, min_floor = _DERIVED_CONFIG[series]
-                else:
-                    scale_window, min_floor = int(frame) * 60, 0.5
-                cached = fast_pivots.detect_series_pivots_cached(
-                    all_ends,
-                    all_vals,
-                    sensitivity=sensitivity,
-                    scale_window=scale_window,
-                    min_floor=min_floor,
-                )
-            entry = _RunEntry(
-                run=cached,
-                day_ends=np.asarray(day_ends, dtype=np.int64),
-                days=tuple(days),
-                symbols=tuple(symbols),
-                identities=identities,
+            ends_parts: list[np.ndarray] = []
+            raw_parts: list[np.ndarray] = []
+            val_parts: list[np.ndarray] = []
+            day_ends: list[int] = []
+            days: list[str] = []
+            symbols: list[str | None] = []
+            feature_name = (
+                None if series == "price" else (f"rsi_{frame}" if series == "rsi" else series)
             )
+            required = [feature_name] if feature_name is not None else []
+            tick = int(selected[0][1]["tick"])
 
-    size = entry.nbytes
-    with _CACHE_LOCK:
-        prev = _CACHE.pop(key, None)
-        if prev is not None:
-            _CACHE_BYTES -= prev[1]
-        _CACHE[key] = (entry, size)
-        _CACHE_BYTES += size
-        while len(_CACHE) > 1 and (
-            _CACHE_BYTES > MAX_CACHE_BYTES or len(_CACHE) > MAX_CACHE_ENTRIES
-        ):
-            _, (_, evicted_size) = _CACHE.popitem(last=False)
-            _CACHE_BYTES -= evicted_size
-    return entry
+            for day, meta in selected:
+                rec = dataset.day(day, required)
+                if len(rec.ends) == 0:
+                    continue
+                ends_parts.append(rec.ends)
+                if feature_name is None:
+                    raw_parts.append(rec.raw)
+                else:
+                    vals = rec.values[feature_name].astype(np.float64, copy=True)
+                    vals[~rec.eligible] = np.nan
+                    val_parts.append(vals)
+                day_ends.append(int(rec.ends[-1]))
+                days.append(day)
+                symbols.append(meta.get("symbol"))
+
+            if not ends_parts:
+                entry = _RunEntry(None, np.empty(0, np.int64), (), (), identities)
+            else:
+                all_ends = np.concatenate(ends_parts)
+                if feature_name is None:
+                    all_raw = np.concatenate(raw_parts)
+                    cached = fast_pivots.detect_price_pivots_cached(
+                        all_ends,
+                        all_raw,
+                        tick,
+                        frame,
+                        sensitivity=sensitivity,
+                    )
+                else:
+                    all_vals = np.concatenate(val_parts)
+                    if series in _DERIVED_CONFIG:
+                        scale_window, min_floor = _DERIVED_CONFIG[series]
+                    else:
+                        scale_window, min_floor = int(frame) * 60, 0.5
+                    cached = fast_pivots.detect_series_pivots_cached(
+                        all_ends,
+                        all_vals,
+                        sensitivity=sensitivity,
+                        scale_window=scale_window,
+                        min_floor=min_floor,
+                    )
+                entry = _RunEntry(
+                    run=cached,
+                    day_ends=np.asarray(day_ends, dtype=np.int64),
+                    days=tuple(days),
+                    symbols=tuple(symbols),
+                    identities=identities,
+                )
+
+        size = entry.nbytes
+        with _CACHE_LOCK:
+            prev = _CACHE.pop(key, None)
+            if prev is not None:
+                _CACHE_BYTES -= prev[1]
+            _CACHE[key] = (entry, size)
+            _CACHE_BYTES += size
+            while len(_CACHE) > 1 and (
+                _CACHE_BYTES > MAX_CACHE_BYTES or len(_CACHE) > MAX_CACHE_ENTRIES
+            ):
+                _, (_, evicted_size) = _CACHE.popitem(last=False)
+                _CACHE_BYTES -= evicted_size
+            inflight.entry = entry
+            _IN_FLIGHT.pop(flight_key, None)
+        inflight.event.set()
+        return entry
+    except BaseException as err:
+        with _CACHE_LOCK:
+            inflight.error = err
+            _IN_FLIGHT.pop(flight_key, None)
+        inflight.event.set()
+        raise
 
 
 def clear_cache() -> None:
