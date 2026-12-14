@@ -579,6 +579,8 @@ def main() -> None:
                 pins=parsed.get("pins"),
                 where=args.where if args.where is not None else parsed.get("where"),
                 pivots=parsed.get("pivots"),
+                pivot_sensitivity=parsed.get("pivot_sensitivity"),
+                derived_pivots=parsed.get("derived_pivots"),
                 run=parsed.get("run"),
                 include_series=args.series,
                 max_rows=args.max_rows,

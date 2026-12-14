@@ -430,3 +430,31 @@ def test_second_audit_cli_and_http_route(tmp_path, monkeypatch, capsys):
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_second_inspect_cli_forwards_pivot_sensitivity_and_derived_pivots(monkeypatch, capsys):
+    captured = {}
+
+    def fake_inspect_window(root, product, start, end, columns, **kwargs):
+        captured["product"] = product
+        captured["start"] = start
+        captured["end"] = end
+        captured["columns"] = columns
+        captured.update(kwargs)
+        return {"ok": True}
+
+    from backtest_runner import second_inspect
+
+    monkeypatch.setattr(second_inspect, "inspect_window", fake_inspect_window)
+    url = "/signals/#p=GC&a=1637589600&b=1637593200&c=rsi_15,mom_60&pv=15&pvs=0.5&dpv=mom_60"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["research", "second-inspect", "--url", url, "--format", "json"],
+    )
+    bar_cli.main()
+    assert json.loads(capsys.readouterr().out) == {"ok": True}
+    assert captured["product"] == "GC"
+    assert captured["pivots"] == 15
+    assert captured["pivot_sensitivity"] == 0.5
+    assert captured["derived_pivots"] == "mom_60"
