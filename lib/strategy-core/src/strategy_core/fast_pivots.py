@@ -5,16 +5,12 @@ reversal threshold (`theta`) drawn strictly from the previous completed second s
 volatility alone never triggers a confirmation and no future observation ever influences
 confirmed pivots, provisional candidate state, or pivot trend at `<= t`.
 
-Intrabar wick ordering (`use_wicks=True` in `detect_price_pivots`):
-  OHLCV-1s bars do not expose intrabar trade order. For each printed 1-second bar `(O, H, L, C)`
-  with known coverage, we emit deterministic, strictly causal observations at `ends_ns[j]` using
-  only that completed bar (never inspecting any bar `> j`):
-  - Flat bar (`H == L`): emit `[C]`.
-  - Up / flat-close bar (`C >= O`): emit `[L, H]` (plus `C` if `C != H`).
-  - Down-close bar (`C < O`): emit `[H, L]` (plus `C` if `C != L`).
-  Because every bar ends on `C` and tests both `H` and `L`, intrabar extrema and reversals are
-  detected conservatively at bar completion without look-ahead, and every comparison is exact
-  under positive multiplicative price rescaling `(raw * k, tick * k)` via tick-unit normalization.
+Close-only price observations (`detect_price_pivots`):
+  OHLCV-1s bars do not expose intrabar trade order, and this repository never infers trade
+  sequence from OHLC bars. Each printed 1-second bar with known coverage emits one causal
+  observation — its completed close `C / tick` at `ends_ns[j]` — using tick-unit normalization
+  for exact invariance under positive multiplicative price rescaling `(raw * k, tick * k)` and
+  apples-to-apples sensitivity comparison across `0.25x..1.0x` against `ClosePivots`.
 """
 
 from __future__ import annotations
@@ -75,72 +71,6 @@ def validate_sensitivity(sensitivity: float | int | str) -> float:
         if abs(val - allowed) <= 1e-9:
             return allowed
     raise ValueError(f"Pivot sensitivity must be one of {SENSITIVITIES}")
-
-
-@njit(cache=True)
-def _wick_observations(raw, ends_ns, printed, tick_f):
-    """Build deterministic causal observations per printed 1s bar in tick units."""
-    n = raw.shape[0]
-    count = 0
-    for j in range(n):
-        if not printed[j]:
-            continue
-        h = raw[j, 1]
-        lo = raw[j, 2]
-        if h == lo:
-            count += 1
-        else:
-            c = raw[j, 3]
-            if c >= raw[j, 0]:
-                count += 2 if c == h else 3
-            else:
-                count += 2 if c == lo else 3
-    vals = np.empty(count, np.float64)
-    rows = np.empty(count, np.int64)
-    ats = np.empty(count, np.int64)
-    k = 0
-    for j in range(n):
-        if not printed[j]:
-            continue
-        o_i = raw[j, 0]
-        h_i = raw[j, 1]
-        l_i = raw[j, 2]
-        c_i = raw[j, 3]
-        t = ends_ns[j]
-        if h_i == l_i:
-            vals[k] = c_i / tick_f
-            rows[k] = j
-            ats[k] = t
-            k += 1
-        elif c_i >= o_i:
-            vals[k] = l_i / tick_f
-            rows[k] = j
-            ats[k] = t
-            k += 1
-            vals[k] = h_i / tick_f
-            rows[k] = j
-            ats[k] = t
-            k += 1
-            if c_i != h_i:
-                vals[k] = c_i / tick_f
-                rows[k] = j
-                ats[k] = t
-                k += 1
-        else:
-            vals[k] = h_i / tick_f
-            rows[k] = j
-            ats[k] = t
-            k += 1
-            vals[k] = l_i / tick_f
-            rows[k] = j
-            ats[k] = t
-            k += 1
-            if c_i != l_i:
-                vals[k] = c_i / tick_f
-                rows[k] = j
-                ats[k] = t
-                k += 1
-    return vals, rows, ats
 
 
 @njit(cache=True)
@@ -308,8 +238,8 @@ def _run_detector(
     n_obs = len(obs_val)
     zero = np.zeros(n_obs, dtype=np.int64)
     # Pass exact observation indices as `obs["at"]` (`swings.Detector` treats `at` as an opaque
-    # int64 tag), giving exact confirming and extreme observation indices even inside multi-wick
-    # 1s bars without reverse-engineering from levels/thresholds.
+    # int64 tag), recording exact confirming and extreme observation indices directly from the
+    # detector without reverse-engineering from levels/thresholds.
     obs_idx = np.arange(n_obs, dtype=np.int64)
     obs = dict(value=obs_val, row=obs_row, at=obs_idx, size=zero, side=zero)
     det = swings.Detector(swings.ADDITIVE, 1, 1)
@@ -391,7 +321,6 @@ def _prepare_price(
     tick: int | float,
     frame: int,
     sensitivity: float,
-    use_wicks: bool,
     units_per_point: float,
 ):
     sens = validate_sensitivity(sensitivity)
@@ -434,13 +363,10 @@ def _prepare_price(
 
     ready = valid & np.isfinite(atr_floor) & np.isfinite(frozen_theta)
     printed = ready & (bars_raw[:, 4] > 0) & (bars_raw[:, 5] == 0)
-    if use_wicks:
-        obs_val, obs_row, obs_at = _wick_observations(bars_raw, ends, printed, tick_f)
-    else:
-        where = np.flatnonzero(printed)
-        obs_val = bars_raw[where, 3] / tick_f
-        obs_row = where.astype(np.int64)
-        obs_at = ends[where]
+    where = np.flatnonzero(printed)
+    obs_val = bars_raw[where, 3] / tick_f
+    obs_row = where.astype(np.int64)
+    obs_at = ends[where]
     scale_to_display = tick_f / float(units_per_point)
     return ends, ready, frozen_theta, frozen_atr, obs_val, obs_row, obs_at, scale_to_display
 
@@ -586,11 +512,10 @@ def detect_price_pivots_cached(
     frame: int,
     *,
     sensitivity: float = 0.5,
-    use_wicks: bool = True,
     units_per_point: float = PX,
 ) -> CachedPivotRun | None:
-    """Run causal fast price pivots and retain compact state for causal `provisional_at` queries."""
-    prepared = _prepare_price(ends_ns, raw, tick, frame, sensitivity, use_wicks, units_per_point)
+    """Run causal close-only fast price pivots and retain compact state for `provisional_at`."""
+    prepared = _prepare_price(ends_ns, raw, tick, frame, sensitivity, units_per_point)
     return _build_cached_run(prepared)
 
 
@@ -614,17 +539,15 @@ def detect_price_pivots(
     frame: int,
     *,
     sensitivity: float = 0.5,
-    use_wicks: bool = True,
     units_per_point: float = PX,
 ) -> FastPivotResult:
-    """Detect strictly causal fast price pivots using rolling `frame`-minute Wilder ATR(14)."""
+    """Detect strictly causal close-only pivots using rolling `frame`-minute Wilder ATR(14)."""
     run = detect_price_pivots_cached(
         ends_ns,
         raw,
         tick,
         frame,
         sensitivity=sensitivity,
-        use_wicks=use_wicks,
         units_per_point=units_per_point,
     )
     if run is None:

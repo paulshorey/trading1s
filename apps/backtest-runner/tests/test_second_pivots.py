@@ -872,8 +872,8 @@ def test_inspect_trend_resets_at_roll_exclusion_and_incoming_warmup(tmp_path):
     assert "[GCG2] " in piv_sec
 
 
-def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
-    """window_pivots must preserve detector wick order when confirmations share a timestamp."""
+def test_window_pivots_close_only_does_not_infer_intrabar_order(tmp_path):
+    """window_pivots must confirm on completed 1s closes, never assumed intrabar OHLC order."""
     second_pivots.clear_cache()
     tick = int(0.1 * PX)
     n = 1000
@@ -886,7 +886,8 @@ def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
     raw[900:, 0:4] = 1000 * tick
     raw[920, 0:4] = [1005 * tick, 1020 * tick, 1005 * tick, 1020 * tick]
     raw[921, 0:4] = [1020 * tick, 1020 * tick, 1000 * tick, 1000 * tick]
-    # Up-close bar confirming Low then High at the exact same timestamp (row 925).
+    # Wide intrabar bar at 925 whose close (1005) stays within threshold (10 ticks) of low=1000:
+    # close-only detection must NOT fabricate intrabar Low/High confirmations from H=1030 / L=980.
     raw[925, 0:4] = [990 * tick, 1030 * tick, 980 * tick, 1005 * tick]
     rsi_60 = np.full(n, 50.0, dtype=np.float64)
     mom_60 = np.zeros(n, dtype=np.float64)
@@ -914,10 +915,10 @@ def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
         ds, day1 + 910, day1 + 926, frame=1, series="price", sensitivity=0.5
     )
     same_bar = [p for p in res["pivots"] if p["confirmed_t"] == day1 + 926]
-    assert len(same_bar) == 2
-    assert [p["side"] for p in same_bar] == ["low", "high"]
+    assert same_bar == []
     assert res["provisional"] is not None
     assert res["provisional"]["side"] == "low"
+    assert res["provisional"]["level"] == pytest.approx(1000 * tick / PX)
 
 
 def test_downsample_trend_preserves_mid_window_resets():

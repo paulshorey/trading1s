@@ -175,7 +175,6 @@ def _compute_delivery_run(
                     tick,
                     frame,
                     sensitivity=sensitivity,
-                    use_wicks=True,
                 )
             else:
                 all_vals = np.concatenate(val_parts)
@@ -410,7 +409,7 @@ def window_pivots(
                 sens,
             )
             if entry.run is not None:
-                # 1) Confirmed pivots in (start_ns, end_ns], preserving exact detector wick order.
+                # 1) Confirmed pivots in (start_ns, end_ns], preserving detector emission order.
                 conf_ns = entry.run.piv_confirmed_ns
                 lo = int(np.searchsorted(conf_ns, start_ns, side="right"))
                 hi = int(np.searchsorted(conf_ns, end_ns, side="right"))
