@@ -274,6 +274,8 @@ export function CasebookDrawer({
   lastVisibleT,
   where,
   pivots,
+  pivotSensitivity,
+  derivedPivots,
   run,
   pins,
   getLiveBounds,
@@ -306,6 +308,8 @@ export function CasebookDrawer({
   lastVisibleT: number | null;
   where: string;
   pivots: PivotFrame;
+  pivotSensitivity: PivotSensitivity;
+  derivedPivots: DerivedPivotSeries;
   run: string;
   pins: Pins;
   getLiveBounds?: () => LiveBounds;
@@ -440,6 +444,7 @@ export function CasebookDrawer({
     }
     const cleanNote = note.trim();
     const sortedPins = canonicalPins(pins);
+    const hasPivotMode = Boolean(pivots || derivedPivots);
     const draft = {
       product,
       tag: cleanTag,
@@ -453,6 +458,10 @@ export function CasebookDrawer({
       columns: selected,
       where: where || null,
       ...(pivots ? { pivots } : {}),
+      ...(hasPivotMode && pivotSensitivity !== 1
+        ? { pivot_sensitivity: pivotSensitivity }
+        : {}),
+      ...(derivedPivots ? { derived_pivots: derivedPivots } : {}),
       ...(run ? { run } : {}),
       pins: sortedPins,
     };

@@ -1130,11 +1130,9 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
 
     pivots_map = report.get("pivots") or {}
     if pivots_map:
-        multi_day = (m.get("start_utc") or "")[:10] != (m.get("end_utc") or "")[:10]
 
         def _fmt_piv_ts(utc_text: str | None) -> str:
-            text = utc_text or ""
-            return text[:19] if multi_day else text[11:19]
+            return (utc_text or "")[:19]
 
         lines.append("")
         lines.append("### Causal Pivots")

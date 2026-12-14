@@ -223,12 +223,6 @@ def _provisional_at_row(
     """
     if target_row < 0 or not ready[target_row]:
         return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
-    # Find the latest segment reset (`not ready`) before `target_row`.
-    seg_start = 0
-    for j in range(target_row, -1, -1):
-        if not ready[j]:
-            seg_start = j + 1
-            break
     # Binary search for the latest confirmed pivot with `piv_row <= target_row`.
     n_piv = piv_row.shape[0]
     lo = 0
@@ -240,8 +234,13 @@ def _provisional_at_row(
         else:
             hi = mid
     last_ev = lo - 1
-    if last_ev < 0 or piv_row[last_ev] < seg_start:
+    if last_ev < 0:
         return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
+    # Verify no segment reset (`not ready`) occurred after `piv_row[last_ev]`.
+    last_ev_row = int(piv_row[last_ev])
+    for j in range(target_row, last_ev_row, -1):
+        if not ready[j]:
+            return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
 
     # Direction after confirming `piv_kind[last_ev]`: confirming HIGH starts down leg (-1,
     # tracking low); confirming LOW starts up leg (+1, tracking high).

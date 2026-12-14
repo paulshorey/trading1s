@@ -7,8 +7,15 @@ from datetime import UTC, datetime
 
 import numpy as np
 import pytest
-from backtest_runner import second_data, second_inspect, second_pivots, second_urls
+from backtest_runner import (
+    second_annotations,
+    second_data,
+    second_inspect,
+    second_pivots,
+    second_urls,
+)
 from backtest_runner.feature_archive import fingerprint
+from backtest_runner.json_server import Conflict
 from backtest_runner.second_archive import FORMAT
 from backtest_runner.session_pilot import digest
 from strategy_core.market import PX, SECOND
@@ -894,3 +901,236 @@ def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
     assert [p["side"] for p in same_bar] == ["low", "high"]
     assert res["provisional"] is not None
     assert res["provisional"]["side"] == "low"
+
+
+def test_downsample_trend_preserves_mid_window_resets():
+    """Trend encoding must preserve reset-to-None boundaries without carrying stale trend."""
+    n = 5000
+    t_ns = (1_700_000_000 + np.arange(1, n + 1, dtype=np.int64)) * SECOND
+    vals = np.ones(n, dtype=np.float64)
+    # Brief 5-second NaN reset inside a long bullish stretch.
+    vals[2500:2505] = np.nan
+    vals[2505:3000] = -1.0
+
+    encoded = second_pivots._downsample_trend(t_ns, vals, max_buckets=1200)
+    assert len(encoded["t"]) <= 1200
+    # As-of lookup right inside the reset (2502) must be None, NOT carried +1.
+    ts_arr = np.asarray(encoded["t"], dtype=np.int64)
+    idx_before = int(np.searchsorted(ts_arr, int(t_ns[2499] // SECOND), side="right")) - 1
+    idx_reset = int(np.searchsorted(ts_arr, int(t_ns[2502] // SECOND), side="right")) - 1
+    idx_after = int(np.searchsorted(ts_arr, int(t_ns[2600] // SECOND), side="right")) - 1
+    assert encoded["v"][idx_before] == 1
+    assert encoded["v"][idx_reset] is None
+    assert encoded["v"][idx_after] == -1
+    assert encoded["v"][-1] == 1
+
+    # Also verify fallback when transitions exceed max_buckets still preserves reset points.
+    alt = np.where((np.arange(3000) % 2) == 0, 1.0, -1.0)
+    alt[1500] = np.nan
+    capped = second_pivots._downsample_trend(t_ns[:3000], alt, max_buckets=100)
+    assert len(capped["t"]) <= 100
+    assert int(t_ns[1500] // SECOND) in capped["t"]
+    reset_pos = capped["t"].index(int(t_ns[1500] // SECOND))
+    assert capped["v"][reset_pos] is None
+    assert capped["v"][-1] == int(alt[-1])
+
+
+def test_annotations_preserve_pivot_sensitivity_and_derived_pivots(tmp_path):
+    """Casebook annotations must save/restore pvs and dpv and distinguish retries."""
+    root, pins, starts = _build_multi_day_store(tmp_path)
+    ann_path = tmp_path / "annotations.jsonl"
+    day2 = starts["2021-11-19"]
+
+    # 1) Fast price + raw RSI example.
+    rec_fast = second_annotations.save_annotation(
+        dict(
+            id="aaaaaaaaaaaa",
+            product="GC",
+            tag="fast_rsi_turn",
+            polarity="positive",
+            note="Fast 0.25x price + raw rsi_60",
+            start=day2,
+            end=day2 + 6000,
+            at=day2 + 3000,
+            columns=["rsi_60"],
+            pivots=15,
+            pivot_sensitivity=0.25,
+            derived_pivots="rsi_60",
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert rec_fast["pivots"] == 15
+    assert rec_fast["pivot_sensitivity"] == 0.25
+    assert rec_fast["derived_pivots"] == "rsi_60"
+    parsed_fast = second_urls.parse_explorer_url(rec_fast["explorer_url"])
+    assert parsed_fast["pivots"] == 15
+    assert parsed_fast["pivot_sensitivity"] == 0.25
+    assert parsed_fast["derived_pivots"] == "rsi_60"
+
+    # Idempotent retry with identical payload returns existing record.
+    retry_same = second_annotations.save_annotation(
+        dict(
+            id="aaaaaaaaaaaa",
+            product="GC",
+            tag="fast_rsi_turn",
+            polarity="positive",
+            note="Fast 0.25x price + raw rsi_60",
+            start=day2,
+            end=day2 + 6000,
+            at=day2 + 3000,
+            columns=["rsi_60"],
+            pivots=15,
+            pivot_sensitivity=0.25,
+            derived_pivots="rsi_60",
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert retry_same == rec_fast
+
+    # Reusing the same id with a different sensitivity must raise Conflict.
+    with pytest.raises(Conflict):
+        second_annotations.save_annotation(
+            dict(
+                id="aaaaaaaaaaaa",
+                product="GC",
+                tag="fast_rsi_turn",
+                polarity="positive",
+                note="Fast 0.25x price + raw rsi_60",
+                start=day2,
+                end=day2 + 6000,
+                at=day2 + 3000,
+                columns=["rsi_60"],
+                pivots=15,
+                pivot_sensitivity=0.5,
+                derived_pivots="rsi_60",
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+
+    # 2) Derived-only example (price pivots disabled).
+    rec_derived = second_annotations.save_annotation(
+        dict(
+            id="bbbbbbbbbbbb",
+            product="GC",
+            tag="derived_only",
+            polarity="note",
+            note="Derived mom_60 only",
+            start=day2,
+            end=day2 + 6000,
+            at=day2 + 3000,
+            columns=["mom_60"],
+            pivot_sensitivity=0.5,
+            derived_pivots="mom_60",
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert "pivots" not in rec_derived
+    assert rec_derived["pivot_sensitivity"] == 0.5
+    assert rec_derived["derived_pivots"] == "mom_60"
+    parsed_derived = second_urls.parse_explorer_url(rec_derived["explorer_url"])
+    assert parsed_derived["pivots"] is None
+    assert parsed_derived["pivot_sensitivity"] == 0.5
+    assert parsed_derived["derived_pivots"] == "mom_60"
+
+    # 3) Legacy-style annotation without pvs/dpv preserves original defaults.
+    rec_legacy = second_annotations.save_annotation(
+        dict(
+            id="cccccccccccc",
+            product="GC",
+            tag="legacy_case",
+            polarity="positive",
+            note="Legacy 15m pivots",
+            start=day2,
+            end=day2 + 6000,
+            at=day2 + 3000,
+            columns=["rsi_15"],
+            pivots=15,
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert rec_legacy["pivots"] == 15
+    assert "pivot_sensitivity" not in rec_legacy
+    assert "derived_pivots" not in rec_legacy
+    assert "pvs=" not in rec_legacy["explorer_url"]
+    assert "dpv=" not in rec_legacy["explorer_url"]
+
+
+def test_single_day_inspect_includes_prior_utc_date_on_extremes(tmp_path):
+    """Single-UTC-day snapshot must print UTC dates on confirmed and provisional extremes."""
+    second_pivots.clear_cache()
+    tick = int(0.1 * PX)
+    # Session starts 2021-11-18 23:30:00 UTC (1800s before midnight) and runs to 00:15:00 UTC.
+    dt_start = datetime(2021, 11, 18, 23, 30, 0, tzinfo=UTC)
+    midnight = int(datetime(2021, 11, 19, 0, 0, 0, tzinfo=UTC).timestamp())
+    n = 2700  # 45 minutes
+    raw = np.zeros((n, 6), dtype=np.int64)
+    # 1m ATR(14) = 20 ticks (theta = 10 ticks at sensitivity=0.5) over steady warmup.
+    raw[:, 0] = 1000 * tick
+    raw[:, 1] = 1010 * tick
+    raw[:, 2] = 990 * tick
+    raw[:, 3] = 1000 * tick
+    raw[:, 4] = 5
+    # Establish active up leg -> peak at row 1740 (2021-11-18 23:59:00 UTC),
+    # then drop after midnight at row 1860 (2021-11-19 00:01:00 UTC) to confirm the prior-day peak!
+    raw[1200:, 0:4] = 1000 * tick
+    raw[1300:1360, 0:4] = 970 * tick
+    raw[1360:1740, 0:4] = 1000 * tick
+    raw[1740, 0:4] = 1030 * tick  # high extreme on 2021-11-18 23:59:00 UTC
+    raw[1741:1860, 0:4] = 1025 * tick  # stays within 5 ticks -> unconfirmed before midnight
+    raw[1860, 0:4] = 1005 * tick  # confirms 2021-11-18 high on 2021-11-19 00:01:00 UTC
+    raw[1861:1920, 0:4] = 1005 * tick
+    rsi_60 = np.full(n, 50.0, dtype=np.float64)
+    mom_60 = np.zeros(n, dtype=np.float64)
+
+    root, pins, _ = _build_custom_store(
+        tmp_path,
+        product="GC",
+        tick=tick,
+        day_specs=[
+            ("2021-11-19", dt_start, raw, rsi_60, mom_60, "active", "GCZ1", "2021-12"),
+        ],
+    )
+
+    # 1) Single-UTC-day window [00:00:00, 00:02:00] containing confirmation of 2021-11-18 high.
+    insp_conf = second_inspect.inspect_window(
+        root,
+        "GC",
+        midnight,
+        midnight + 120,
+        ["rsi_60"],
+        pins=pins,
+        pivots=1,
+        pivot_sensitivity=0.5,
+        include_events=False,
+    )
+    md_conf = second_inspect.format_inspect_markdown(insp_conf)
+    piv_section = md_conf.split("### Causal Pivots", 1)[1]
+    assert "2021-11-18 23:59:" in piv_section
+    assert "2021-11-19 00:01:" in piv_section
+
+    # 2) Single-UTC-day window [00:00:00, 00:00:30] where the 2021-11-18 high is still provisional.
+    insp_prov = second_inspect.inspect_window(
+        root,
+        "GC",
+        midnight,
+        midnight + 30,
+        ["rsi_60"],
+        pins=pins,
+        pivots=1,
+        pivot_sensitivity=0.5,
+        include_events=False,
+    )
+    md_prov = second_inspect.format_inspect_markdown(insp_prov)
+    prov_section = md_prov.split("### Causal Pivots", 1)[1]
+    assert "developing high" in prov_section
+    assert "2021-11-18 23:59:" in prov_section

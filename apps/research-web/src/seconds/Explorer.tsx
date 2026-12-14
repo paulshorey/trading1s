@@ -272,10 +272,14 @@ function content(
         if (hasDerivedStrip) {
           rows.push({
             label: `${derivedPivots}_pivots`,
-            color: (i: number) =>
-              b.status === "active"
-                ? stripColor(trendValueAt(derivedTrend, b.t[i], pivotEdge))
-                : null,
+            color: (i: number, rightEdgeT?: number) => {
+              if (b.status !== "active") return null;
+              const edge =
+                rightEdgeT !== undefined
+                  ? Math.min(pivotEdge, rightEdgeT)
+                  : pivotEdge;
+              return stripColor(trendValueAt(derivedTrend, b.t[i], edge));
+            },
           });
         }
         if (hasMatch) {
@@ -1829,6 +1833,8 @@ export function Explorer({
           lastVisibleT={lastVisibleT}
           where={where}
           pivots={pivotFrame}
+          pivotSensitivity={pivotSensitivity}
+          derivedPivots={derivedPivots}
           run={replayRun}
           pins={timeline.pins}
           getLiveBounds={liveCutoff}

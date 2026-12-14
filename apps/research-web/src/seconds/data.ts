@@ -105,6 +105,8 @@ export type Annotation = {
   columns: string[];
   where: string | null;
   pivots?: PivotFrame | null;
+  pivot_sensitivity?: PivotSensitivity | null;
+  derived_pivots?: DerivedPivotSeries | null;
   run?: string | null;
   pins: Pins;
   explorer_url: string;

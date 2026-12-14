@@ -56,24 +56,53 @@ def _clean_num(val: float) -> float | None:
 def _downsample_trend(
     t_ns: np.ndarray, vals: np.ndarray, max_buckets: int = MAX_TREND_BUCKETS
 ) -> dict[str, list]:
-    """Causally sample per-second trend values to at most `max_buckets` points."""
+    """Causally encode per-second trend values to at most `max_buckets` points.
+
+    Uses exact change-point encoding whenever the number of state transitions (including resets
+    to/from undefined `NaN`) fits within `max_buckets`, preserving every reset and trend flip at
+    1-second accuracy for as-of lookups. Falls back to causal sampling (explicitly retaining
+    reset-to-undefined boundaries and the exact final second) only when transitions exceed
+    `max_buckets`.
+    """
     m = len(t_ns)
     if m == 0:
         return {"t": [], "v": []}
-    if m <= max_buckets:
-        t_sel = t_ns // SECOND
-        v_sel = vals
-    else:
-        # Take the final second of each stride bucket (and always preserve the exact last second).
-        stride = (m + max_buckets - 2) // (max_buckets - 1)
-        idx = np.arange(stride - 1, m, stride, dtype=np.int64)
-        if len(idx) == 0 or idx[-1] != m - 1:
-            idx = np.append(idx, m - 1)
-        t_sel = t_ns[idx] // SECOND
-        v_sel = vals[idx]
+    # Encode undefined NaN as -2 and {-1, 0, +1} as int8 so every transition is exact.
+    codes = np.where(np.isfinite(vals), vals, -2.0).astype(np.int8)
+    change = np.empty(m, dtype=np.bool_)
+    change[0] = True
+    if m > 1:
+        change[1:] = codes[1:] != codes[:-1]
+    change[m - 1] = True
+    idx = np.flatnonzero(change)
+    if len(idx) > max_buckets:
+        resets = np.flatnonzero((codes == -2) & change)
+        if len(resets) >= max_buckets - 2:
+            take = np.linspace(0, len(resets) - 1, max(1, max_buckets - 2), dtype=np.int64)
+            idx = np.unique(np.concatenate(([0], resets[take], [m - 1])))
+        else:
+            rem = max_buckets - len(resets) - 2
+            stride_idx = (
+                np.linspace(0, m - 1, max(2, rem + 2), dtype=np.int64)
+                if rem > 0
+                else np.array([0, m - 1], dtype=np.int64)
+            )
+            idx = np.unique(np.concatenate(([0], resets, stride_idx, [m - 1])))
+            if len(idx) > max_buckets:
+                keep_mask = np.isin(idx, resets) | (idx == 0) | (idx == m - 1)
+                keep_pts = idx[keep_mask]
+                other_pts = idx[~keep_mask]
+                need = max_buckets - len(keep_pts)
+                if need > 0 and len(other_pts) > 0:
+                    sel = np.linspace(0, len(other_pts) - 1, need, dtype=np.int64)
+                    idx = np.unique(np.concatenate((keep_pts, other_pts[sel])))
+                else:
+                    idx = keep_pts
+    t_sel = t_ns[idx] // SECOND
+    c_sel = codes[idx]
     return {
         "t": t_sel.tolist(),
-        "v": [int(x) if np.isfinite(x) else None for x in v_sel],
+        "v": [None if int(x) == -2 else int(x) for x in c_sel],
     }
 
 
