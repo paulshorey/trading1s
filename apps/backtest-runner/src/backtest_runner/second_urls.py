@@ -16,6 +16,7 @@ from .second_data import LEVELS, revisions
 PIVOT_FRAMES = (1, 15, 60)
 PIVOT_SENSITIVITIES = fast_pivots.SENSITIVITIES
 DERIVED_PIVOT_SERIES = ("rsi_60", "mom_60")
+MAX_SELECTED_COLUMNS = 24
 _PRODUCT_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 _REVISION_RE = re.compile(r"^[a-f0-9]{64}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -57,6 +58,26 @@ def parse_derived_pivots(value: str | None) -> str | None:
     if cleaned not in DERIVED_PIVOT_SERIES:
         raise ValueError("Derived pivot series must be 'rsi_60' or 'mom_60'")
     return cleaned
+
+
+def normalize_selected_columns(
+    columns: list[str] | tuple[str, ...],
+    derived_pivots: str | None,
+    *,
+    available_features: set[str] | dict[str, object] | None = None,
+    allow_unavailable_derived: bool = False,
+) -> list[str]:
+    """Deduplicate columns, include active `derived_pivots`, and enforce the 24-input cap."""
+    cols = list(dict.fromkeys(str(c).strip() for c in columns if str(c).strip()))
+    if derived_pivots is not None:
+        if available_features is not None and derived_pivots not in available_features:
+            if not allow_unavailable_derived:
+                raise ValueError(f"Unknown inputs: [{derived_pivots!r}]")
+        elif derived_pivots not in cols:
+            cols.append(derived_pivots)
+    if len(cols) > MAX_SELECTED_COLUMNS:
+        raise ValueError(f"Select at most {MAX_SELECTED_COLUMNS} inputs at once")
+    return cols
 
 
 def parse_run_id(value: str | None) -> str | None:
@@ -208,7 +229,8 @@ def build_explorer_url(
     if pins:
         query["pins"] = json.dumps(pins, separators=(",", ":"), sort_keys=True)
     if columns is not None:
-        query["c"] = ",".join(columns)
+        norm_cols = normalize_selected_columns(columns, dpv_val)
+        query["c"] = ",".join(norm_cols)
     if candle:
         query["candle"] = candle
     if step and step > 0:

@@ -1108,7 +1108,7 @@ def test_annotations_preserve_pivot_sensitivity_and_derived_pivots(tmp_path):
         root=root,
     )
     assert "rsi_60" in rec_norm["columns"]
-    with pytest.raises(ValueError, match="24-input limit"):
+    with pytest.raises(ValueError, match="at most 24 inputs"):
         second_annotations.save_annotation(
             dict(
                 id="eeeeeeeeeeee",
@@ -1126,6 +1126,226 @@ def test_annotations_preserve_pivot_sensitivity_and_derived_pivots(tmp_path):
             path=ann_path,
             root=root,
         )
+
+
+def test_selection_capacity_and_inspect_normalization(tmp_path):
+    """Annotations and /api/seconds/inspect must share the exact 24-input derived normalization."""
+    second_pivots.clear_cache()
+    tick = int(0.1 * PX)
+    n = 1500
+    t = np.arange(n, dtype=np.float64)
+    wave = 3.0 * np.sin(2.0 * np.pi * t / 240.0)
+    close_px = np.rint((1800.0 + wave) * (PX / tick)).astype(np.int64) * tick
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, 0] = np.r_[close_px[0], close_px[:-1]]
+    raw[:, 3] = close_px
+    raw[:, 1] = np.maximum(raw[:, 0], raw[:, 3]) + 2 * tick
+    raw[:, 2] = np.minimum(raw[:, 0], raw[:, 3]) - 2 * tick
+    raw[:, 4] = 8
+    rsi_60 = 50.0 + 18.0 * np.sin(2.0 * np.pi * t / 240.0)
+    mom_60 = 2.0 * np.sin(2.0 * np.pi * t / 240.0)
+
+    # Build a store with 25 valid features (f_00..f_22 + rsi_60 + mom_60) and a second revision
+    # missing `mom_60` to test unavailable derived pivots.
+    root = tmp_path / "seconds_cap"
+    day = "2021-11-19"
+    start_s = int(datetime(2021, 11, 19, 14, 0, tzinfo=UTC).timestamp())
+    folder = root / "GC" / day
+    folder.mkdir(parents=True)
+    extra_names = [f"f_{i:02d}" for i in range(24)]
+    arrays = {"raw": raw, "candle_1m": raw.copy(), "rsi_60": rsi_60, "mom_60": mom_60}
+    for name in extra_names:
+        arrays[name] = rsi_60.copy()
+    rows_path = folder / "rows.npz"
+    np.savez(rows_path, **arrays)
+    day_meta = dict(
+        day=day,
+        id=day,
+        rows_sha=digest(rows_path),
+        segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+        first=1,
+        symbol="GCZ1",
+        delivery="2021-12",
+        status="active",
+        reason="retain",
+        previous=None,
+        pending=None,
+        first_other_opens={},
+        tick=tick,
+        warmed=[],
+    )
+    feats_full = {
+        k: dict(unit="index", description=k, readiness="1m")
+        for k in [*extra_names, "rsi_60", "mom_60"]
+    }
+    seal_full = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days={day: day_meta},
+        features=feats_full,
+    )
+    pin_full = fingerprint(seal_full)
+    (root / "GC" / (pin_full + ".json")).write_text(json.dumps(seal_full))
+    (root / "GC" / "current").write_text(pin_full)
+    pins_full = {"GC": pin_full}
+
+    feats_no_mom = {k: v for k, v in feats_full.items() if k != "mom_60"}
+    seal_no_mom = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days={day: day_meta},
+        features=feats_no_mom,
+    )
+    pin_no_mom = fingerprint(seal_no_mom)
+    (root / "GC" / (pin_no_mom + ".json")).write_text(json.dumps(seal_no_mom))
+    pins_no_mom = {"GC": pin_no_mom}
+
+    ann_path = tmp_path / "cap_annotations.jsonl"
+    # 1) 25 valid features with rsi_60 at position 25 -> rejected, nothing written!
+    with pytest.raises(ValueError, match="at most 24 inputs"):
+        second_annotations.save_annotation(
+            dict(
+                id="111111111111",
+                product="GC",
+                tag="cap_test",
+                polarity="positive",
+                note="25 inputs with rsi_60 last",
+                start=start_s,
+                end=start_s + 1400,
+                at=start_s + 1200,
+                columns=[*extra_names, "rsi_60"],
+                derived_pivots="rsi_60",
+                pivot_sensitivity=0.25,
+                pins=pins_full,
+            ),
+            path=ann_path,
+            root=root,
+        )
+    assert not ann_path.exists()
+
+    # 2) 25 valid features with rsi_60 within first 24 -> rejected, nothing written!
+    with pytest.raises(ValueError, match="at most 24 inputs"):
+        second_annotations.save_annotation(
+            dict(
+                id="111111111111",
+                product="GC",
+                tag="cap_test",
+                polarity="positive",
+                note="25 inputs with rsi_60 first",
+                start=start_s,
+                end=start_s + 1400,
+                at=start_s + 1200,
+                columns=["rsi_60", *extra_names],
+                derived_pivots="rsi_60",
+                pivot_sensitivity=0.25,
+                pins=pins_full,
+            ),
+            path=ann_path,
+            root=root,
+        )
+    assert not ann_path.exists()
+
+    # 3) Corrected retry reusing the same id with 24 valid inputs including rsi_60 -> succeeds!
+    saved_24 = second_annotations.save_annotation(
+        dict(
+            id="111111111111",
+            product="GC",
+            tag="cap_test",
+            polarity="positive",
+            note="24 inputs including rsi_60",
+            start=start_s,
+            end=start_s + 1400,
+            at=start_s + 1200,
+            columns=[*extra_names[:23], "rsi_60"],
+            derived_pivots="rsi_60",
+            pivot_sensitivity=0.25,
+            pins=pins_full,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert len(saved_24["columns"]) == 24
+    assert "rsi_60" in saved_24["columns"]
+    assert len(second_annotations.list_annotations(ann_path)) == 1
+    parsed_24 = second_urls.parse_explorer_url(saved_24["explorer_url"])
+    assert parsed_24["derived_pivots"] == "rsi_60"
+    assert len(parsed_24["columns"]) == 24
+
+    # 4) /api/seconds/inspect route: 23 inputs + omitted valid derived input -> includes it as 24th.
+    insp_23 = second_data.route(
+        "inspect",
+        {
+            "product": ["GC"],
+            "start": [str(start_s)],
+            "end": [str(start_s + 1400)],
+            "columns": [",".join(extra_names[:23])],
+            "dpv": ["mom_60"],
+            "pvs": ["0.35"],
+            "pins": [json.dumps(pins_full)],
+        },
+        root=root,
+    )
+    assert len(insp_23["meta"]["columns"]) == 24
+    assert insp_23["meta"]["columns"][-1] == "mom_60"
+    assert "mom_60" in insp_23["features"]
+    parsed_insp_23 = second_urls.parse_explorer_url(insp_23["meta"]["explorer_url"])
+    assert parsed_insp_23["derived_pivots"] == "mom_60"
+    assert "mom_60" in parsed_insp_23["columns"]
+
+    # 5) /api/seconds/inspect route: 24 inputs including mom_60 -> preserved.
+    insp_24 = second_data.route(
+        "inspect",
+        {
+            "product": ["GC"],
+            "start": [str(start_s)],
+            "end": [str(start_s + 1400)],
+            "columns": [",".join([*extra_names[:23], "mom_60"])],
+            "dpv": ["mom_60"],
+            "pvs": ["0.35"],
+            "pins": [json.dumps(pins_full)],
+        },
+        root=root,
+    )
+    assert len(insp_24["meta"]["columns"]) == 24
+    assert insp_24["pivots"]["mom_60"]["available"] is True
+
+    # 6) /api/seconds/inspect route: 24 inputs excluding mom_60 -> rejects overflow.
+    with pytest.raises(ValueError, match="at most 24 inputs"):
+        second_data.route(
+            "inspect",
+            {
+                "product": ["GC"],
+                "start": [str(start_s)],
+                "end": [str(start_s + 1400)],
+                "columns": [",".join(extra_names)],
+                "dpv": ["mom_60"],
+                "pvs": ["0.35"],
+                "pins": [json.dumps(pins_full)],
+            },
+            root=root,
+        )
+
+    # 7) /api/seconds/inspect route: unavailable derived feature on pinned revision -> reports
+    #    available=False and does NOT advertise an unrestorable dpv= in explorer_url.
+    insp_unavail = second_data.route(
+        "inspect",
+        {
+            "product": ["GC"],
+            "start": [str(start_s)],
+            "end": [str(start_s + 1400)],
+            "columns": ["rsi_60"],
+            "dpv": ["mom_60"],
+            "pvs": ["0.35"],
+            "pins": [json.dumps(pins_no_mom)],
+        },
+        root=root,
+    )
+    assert insp_unavail["pivots"]["mom_60"]["available"] is False
+    assert "unavailable on this dataset revision" in insp_unavail["markdown"]
+    parsed_unavail = second_urls.parse_explorer_url(insp_unavail["meta"]["explorer_url"])
+    assert parsed_unavail["derived_pivots"] is None
 
 
 @pytest.mark.parametrize("rows_format", ("npz", "parquet"))

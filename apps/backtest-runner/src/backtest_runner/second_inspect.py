@@ -41,6 +41,7 @@ from .second_urls import (
     _subset_pins,
     build_explorer_url,
     fmt_utc,
+    normalize_selected_columns,
     parse_derived_pivots,
     parse_explorer_url,
     parse_pivot_frame,
@@ -476,9 +477,7 @@ def read_point(
         raise ValueError("Choose display, 1m, or 1h candles")
     resolved_pins = _pick_pins(root, product, pins)
     dataset = Dataset(root, product, resolved_pins)
-    cols = list(dict.fromkeys(c for c in columns if c))
-    if len(cols) > 24:
-        raise ValueError("Inspect at most 24 columns at once")
+    cols = normalize_selected_columns(columns, None)
     clauses = conditions.parse(where) if where and where.strip() else None
     required = list(dict.fromkeys([*cols, *(conditions.names(clauses) if clauses else ())]))
     unknown = set(required) - dataset.spec["features"].keys()
@@ -521,9 +520,12 @@ def inspect_window(
     run_val = parse_run_id(run)
     resolved_pins = _pick_pins(root, product, pins)
     dataset = Dataset(root, product, resolved_pins)
-    cols = list(dict.fromkeys(c for c in columns if c))
-    if len(cols) > 24:
-        raise ValueError("Inspect at most 24 columns at once")
+    cols = normalize_selected_columns(
+        columns,
+        dpv_val,
+        available_features=dataset.spec["features"],
+        allow_unavailable_derived=True,
+    )
     clauses = conditions.parse(where) if where and where.strip() else None
     clause_cols = conditions.names(clauses) if clauses else []
     required = list(dict.fromkeys([*cols, *clause_cols]))
@@ -827,6 +829,8 @@ def inspect_window(
             )
 
     minimal_pins = _select_pins(resolved_pins, product, required, preserve_all=run_val is not None)
+    url_dpv = dpv_val if (dpv_val is not None and dpv_val in dataset.spec["features"]) else None
+    url_pvs = pvs_val if (pivots_val is not None or url_dpv is not None) else None
     explorer_url = build_explorer_url(
         product=product,
         start=start,
@@ -837,8 +841,8 @@ def inspect_window(
         at=point["t"] if point else at,
         where=conditions.text(clauses) if clauses else None,
         pivots=pivots_val,
-        pivot_sensitivity=pvs_val,
-        derived_pivots=dpv_val,
+        pivot_sensitivity=url_pvs,
+        derived_pivots=url_dpv,
         run=run_val,
         pins=minimal_pins,
         origin=origin,
