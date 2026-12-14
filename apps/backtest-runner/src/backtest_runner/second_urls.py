@@ -9,10 +9,14 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlparse
 
 import numpy as np
+from strategy_core import fast_pivots
 
 from .second_data import LEVELS, revisions
 
 PIVOT_FRAMES = (1, 15, 60)
+PIVOT_SENSITIVITIES = fast_pivots.SENSITIVITIES
+DERIVED_PIVOT_SERIES = ("rsi_60", "mom_60")
+MAX_SELECTED_COLUMNS = 24
 _PRODUCT_RE = re.compile(r"^[A-Z0-9]{1,8}$")
 _REVISION_RE = re.compile(r"^[a-f0-9]{64}$")
 RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -33,6 +37,47 @@ def parse_pivot_frame(value: int | str | None) -> int | None:
     if frame not in PIVOT_FRAMES:
         raise ValueError("Pivot overlay frame must be 1, 15, or 60")
     return frame
+
+
+def parse_pivot_sensitivity(value: float | int | str | None) -> float | None:
+    """Validate and normalize an optional pivot sensitivity (0.25, 0.35, 0.5, 0.75, 1.0)."""
+    if value is None or value == "":
+        return None
+    return fast_pivots.validate_sensitivity(value)
+
+
+def parse_derived_pivots(value: str | None) -> str | None:
+    """Validate and normalize an optional raw derived pivot series (`rsi_60` or `mom_60`)."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Derived pivot series must be 'rsi_60' or 'mom_60'")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if cleaned not in DERIVED_PIVOT_SERIES:
+        raise ValueError("Derived pivot series must be 'rsi_60' or 'mom_60'")
+    return cleaned
+
+
+def normalize_selected_columns(
+    columns: list[str] | tuple[str, ...],
+    derived_pivots: str | None,
+    *,
+    available_features: set[str] | dict[str, object] | None = None,
+    allow_unavailable_derived: bool = False,
+) -> list[str]:
+    """Deduplicate columns, include active `derived_pivots`, and enforce the 24-input cap."""
+    cols = list(dict.fromkeys(str(c).strip() for c in columns if str(c).strip()))
+    if derived_pivots is not None:
+        if available_features is not None and derived_pivots not in available_features:
+            if not allow_unavailable_derived:
+                raise ValueError(f"Unknown inputs: [{derived_pivots!r}]")
+        elif derived_pivots not in cols:
+            cols.append(derived_pivots)
+    if len(cols) > MAX_SELECTED_COLUMNS:
+        raise ValueError(f"Select at most {MAX_SELECTED_COLUMNS} inputs at once")
+    return cols
 
 
 def parse_run_id(value: str | None) -> str | None:
@@ -126,6 +171,13 @@ def parse_explorer_url(url: str) -> dict:
     where = one("w")
     pv_raw = one("pv")
     pivots = int(pv_raw) if pv_raw in ("1", "15", "60") else None
+    pvs_raw = one("pvs")
+    try:
+        pivot_sensitivity = parse_pivot_sensitivity(pvs_raw)
+    except ValueError:
+        pivot_sensitivity = None
+    dpv_raw = one("dpv")
+    derived_pivots = dpv_raw if dpv_raw in DERIVED_PIVOT_SERIES else None
     run_raw = one("run")
     run = run_raw if run_raw and RUN_ID_RE.fullmatch(run_raw) else None
     pins_raw = one("pins")
@@ -140,6 +192,8 @@ def parse_explorer_url(url: str) -> dict:
         columns=columns,
         where=where,
         pivots=pivots,
+        pivot_sensitivity=pivot_sensitivity,
+        derived_pivots=derived_pivots,
         run=run,
         pins=pins,
     )
@@ -156,12 +210,16 @@ def build_explorer_url(
     at: int | None = None,
     where: str | None = None,
     pivots: int | None = None,
+    pivot_sensitivity: float | int | str | None = None,
+    derived_pivots: str | None = None,
     run: str | None = None,
     pins: dict[str, str] | None = None,
     origin: str = "",
 ) -> str:
     """Build a reproducible `/signals/#...` URL matching the frontend `useLocation` format."""
     pv_val = parse_pivot_frame(pivots)
+    pvs_val = parse_pivot_sensitivity(pivot_sensitivity)
+    dpv_val = parse_derived_pivots(derived_pivots)
     run_val = parse_run_id(run)
     query: dict[str, str] = {
         "p": product,
@@ -171,7 +229,8 @@ def build_explorer_url(
     if pins:
         query["pins"] = json.dumps(pins, separators=(",", ":"), sort_keys=True)
     if columns is not None:
-        query["c"] = ",".join(columns)
+        norm_cols = normalize_selected_columns(columns, dpv_val)
+        query["c"] = ",".join(norm_cols)
     if candle:
         query["candle"] = candle
     if step and step > 0:
@@ -182,6 +241,10 @@ def build_explorer_url(
         query["w"] = where
     if pv_val is not None:
         query["pv"] = str(pv_val)
+    if pvs_val is not None and pvs_val != 1.0:
+        query["pvs"] = f"{pvs_val:g}"
+    if dpv_val is not None:
+        query["dpv"] = dpv_val
     if run_val is not None:
         query["run"] = run_val
     return f"{origin}/signals/#{urlencode(query)}"

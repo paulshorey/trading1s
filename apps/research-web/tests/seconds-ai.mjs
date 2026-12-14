@@ -4337,6 +4337,648 @@ try {
     });
   }
 
+  // 5) Fast pivot sensitivity (`pvs=`) and raw Derived Pivots (`dpv=rsi_60`) in Chromium:
+  //    Verify Speed selector visibility, real backend requests for sensitivity=0.5 & series=rsi_60,
+  //    auto-selection of `rsi_60`, URL hash persistence, and causal provisional diamond rendering.
+  await page.goto("about:blank");
+  await page.goto(
+    `${base}/signals/#${new URLSearchParams({
+      p: "GC",
+      a: String(day1Start + 10),
+      b: String(day1Start + 50),
+      c: "rsi_15",
+      pins: JSON.stringify({ GC: revB }),
+    })}`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await page.getByLabel("Pivot overlay").waitFor();
+  if ((await page.getByLabel("Pivot sensitivity").count()) !== 0) {
+    failures.push(
+      "Pivot sensitivity selector should be hidden when both Pivots and Derived pivots are Off",
+    );
+  }
+  const fastPriceResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("series=price") &&
+      r.url().includes("sensitivity=0.5") &&
+      r.status() === 200,
+  );
+  await page.getByLabel("Pivot overlay").selectOption("15");
+  await page.getByLabel("Pivot sensitivity").waitFor();
+  await page.getByLabel("Pivot sensitivity").selectOption("0.5");
+  const fastPriceData = await fastPriceResp.then((r) => r.json());
+  if (
+    fastPriceData.source !== "computed" ||
+    fastPriceData.sensitivity !== 0.5
+  ) {
+    failures.push(
+      `unexpected fast price pivots payload: ${JSON.stringify(fastPriceData)}`,
+    );
+  }
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return h.get("pv") === "15" && h.get("pvs") === "0.5";
+  });
+
+  // Select Derived Pivots: RSI 60 (raw) -> auto-adds rsi_60 to selected inputs & fetches series=rsi_60.
+  const rsi60PivotResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("series=rsi_60") &&
+      r.url().includes("sensitivity=0.5") &&
+      r.status() === 200,
+  );
+  await page.getByLabel("Derived pivots").selectOption("rsi_60");
+  const rsi60PivotData = await rsi60PivotResp.then((r) => r.json());
+  if (
+    !rsi60PivotData.available ||
+    rsi60PivotData.series !== "rsi_60" ||
+    rsi60PivotData.source !== "computed"
+  ) {
+    failures.push(
+      `unexpected raw rsi_60 pivots payload: ${JSON.stringify(rsi60PivotData)}`,
+    );
+  }
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    const cols = (h.get("c") || "").split(",");
+    return (
+      h.get("dpv") === "rsi_60" &&
+      h.get("pvs") === "0.5" &&
+      cols.includes("rsi_60")
+    );
+  });
+
+  // Verify canvas rendering of raw rsi_60 confirmed pivots, provisional `~H 72%` diamond,
+  // `rsi_60_pivots` trend strip, and strict causal hiding of provisional when right edge < extreme_t.
+  const provPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  provPage.on("pageerror", (error) =>
+    failures.push(`provPage error: ${error.message}`),
+  );
+  provPage.on("console", (message) => {
+    if (message.type() === "error")
+      failures.push(`provPage console: ${message.text()}`);
+  });
+  await provPage.addInitScript(() => {
+    window.__provTexts = [];
+    window.__provRectColors = [];
+    const origFill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (
+      text,
+      x,
+      y,
+      ...rest
+    ) {
+      window.__provTexts.push(String(text));
+      return origFill.call(this, text, x, y, ...rest);
+    };
+    const origRect = CanvasRenderingContext2D.prototype.fillRect;
+    CanvasRenderingContext2D.prototype.fillRect = function (x, y, w, h) {
+      if (typeof this.fillStyle === "string" && w > 0 && h > 0) {
+        window.__provRectColors.push(this.fillStyle.toLowerCase());
+      }
+      return origRect.call(this, x, y, w, h);
+    };
+  });
+  try {
+    let forceStaleProvisional = false;
+    await provPage.route("**/api/seconds/pivots*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("series") === "rsi_60") {
+        const endT = Number(url.searchParams.get("end"));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            product: "GC",
+            frame: 15,
+            series: "rsi_60",
+            start: Number(url.searchParams.get("start")),
+            end: endT,
+            available: true,
+            total: 1,
+            truncated: false,
+            sensitivity: 0.5,
+            source: "computed",
+            pins: { GC: revB },
+            pivots:
+              endT >= day1Start + 32
+                ? [
+                    {
+                      side: "low",
+                      day: "2021-11-22",
+                      symbol: "GCZ1",
+                      extreme_t: day1Start + 22,
+                      confirmed_t: day1Start + 32,
+                      level: 36.0,
+                      threshold: 3.5,
+                      classification: 1,
+                    },
+                  ]
+                : [],
+            provisional:
+              forceStaleProvisional || endT >= day1Start + 44
+                ? {
+                    side: "high",
+                    day: "2021-11-22",
+                    symbol: "GCZ1",
+                    extreme_t: day1Start + 38,
+                    asof_t: day1Start + 44,
+                    level: 58.0,
+                    threshold: 3.5,
+                    progress: 0.72,
+                    current_value: 55.48,
+                    reversal_remaining: 0.98,
+                  }
+                : null,
+            trend: {
+              t: [day1Start + 10, day1Start + 44],
+              v: [0, 1],
+            },
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await provPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 50),
+        s: "15",
+        c: "rsi_60",
+        pvs: "0.5",
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await provPage.waitForFunction(() => {
+      const texts = window.__provTexts || [];
+      const colors = window.__provRectColors || [];
+      return (
+        texts.includes("HL") &&
+        texts.includes("~H 72%") &&
+        texts.includes("rsi_60_pivots") &&
+        colors.includes("#53b896")
+      );
+    });
+    // Live backward drag on the SAME mounted chart with 15s display step to a cutoff strictly
+    // AFTER extreme_t (+38) and strictly BEFORE asof_t / trend flip (+44) inside the partially
+    // visible [+30, +45] bucket, while keeping the stale asof_t=+44 response active: neither the
+    // diamond marker, legend, nor the partially visible [+30, +45] derived trend strip bucket
+    // may disclose future state (`~H 72%` or bullish green `#53b896`) mid-drag or after settle.
+    forceStaleProvisional = true;
+    const provCanvas = provPage.locator(".plot canvas").last();
+    const provBox = await provCanvas.boundingBox();
+    if (!provBox) {
+      failures.push("provPage canvas boundingBox missing");
+    } else {
+      const plotW = provBox.width - 64;
+      const midY = provBox.y + provBox.height * 0.5;
+      // Current span is 40s ([+10, +50]); dragging right by 22% shifts view back ~9s to [+1, +41],
+      // which lies strictly between +40 (final 10s bucket start) and +44 (provisional asof_t & trend flip).
+      await provPage.mouse.move(provBox.x + plotW * 0.4, midY);
+      await provPage.mouse.down();
+      await provPage.mouse.move(provBox.x + plotW * 0.62, midY, { steps: 4 });
+      await provPage.evaluate(() => {
+        window.__provTexts = [];
+        window.__provRectColors = [];
+      });
+      await provPage.mouse.move(provBox.x + plotW * 0.63, midY, { steps: 1 });
+      await provPage.waitForTimeout(50);
+      const midDragTexts = await provPage.evaluate(() => [
+        ...window.__provTexts,
+      ]);
+      const midDragColors = await provPage.evaluate(() => [
+        ...window.__provRectColors,
+      ]);
+      if (midDragTexts.some((t) => t.includes("~H 72%"))) {
+        failures.push(
+          `live backward drag disclosed future provisional state (~H 72%) before settle: ${JSON.stringify(midDragTexts)}`,
+        );
+      }
+      if (midDragColors.includes("#53b896")) {
+        failures.push(
+          `live backward drag disclosed future derived trend strip (#53b896) before settle: ${JSON.stringify(midDragColors)}`,
+        );
+      }
+      await provPage.evaluate(() => {
+        window.__provTexts = [];
+        window.__provRectColors = [];
+      });
+      await provPage.mouse.up();
+      await provPage.waitForTimeout(260);
+      const settledB = await provPage.evaluate(() =>
+        Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+      );
+      const settledTexts = await provPage.evaluate(() => [
+        ...window.__provTexts,
+      ]);
+      const settledColors = await provPage.evaluate(() => [
+        ...window.__provRectColors,
+      ]);
+      if (
+        !(settledB > day1Start + 38 && settledB < day1Start + 44) ||
+        settledTexts.some((t) => t.includes("~H 72%")) ||
+        settledColors.includes("#53b896")
+      ) {
+        failures.push(
+          `settled backward drag leaked stale provisional or strip color (b=${settledB}, target=(${day1Start + 38},${day1Start + 44}), texts=${JSON.stringify(settledTexts)}, green=${settledColors.includes("#53b896")})`,
+        );
+      }
+    }
+    forceStaleProvisional = false;
+    // Navigate to an earlier cutoff (+35, before provisional extreme_t +38): `~H 72%` must vanish.
+    await provPage.goto("about:blank");
+    await provPage.evaluate(() => {
+      window.__provTexts = [];
+    });
+    await provPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 35),
+        c: "rsi_60",
+        pvs: "0.5",
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await provPage.waitForFunction(() =>
+      (window.__provTexts || []).includes("HL"),
+    );
+    await provPage.waitForTimeout(150);
+    const earlyProvTexts = await provPage.evaluate(() => [
+      ...window.__provTexts,
+    ]);
+    if (earlyProvTexts.includes("~H 72%")) {
+      failures.push(
+        `provisional marker leaked before extreme_t (+38) at cutoff +35 (${JSON.stringify(earlyProvTexts)})`,
+      );
+    }
+  } finally {
+    await provPage.close();
+  }
+
+  // Save and reopen a Casebook annotation with pv=15, pvs=0.5, dpv=rsi_60, and verify
+  // lost-response retry idempotency vs. sensitivity change creating a distinct draft id.
+  await page.getByRole("button", { name: /^Tags \(/ }).click();
+  await page.getByLabel("Pattern tag").fill("fast_pivot_case");
+  await page.getByLabel("Pattern note").fill("Fast 0.5x + raw rsi_60");
+  const saveFastAnn = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/annotations") &&
+      r.request().method() === "POST" &&
+      r.status() === 200,
+  );
+  await page.getByRole("button", { name: "Tag view end" }).click();
+  const savedFastAnn = await saveFastAnn.then((r) => r.json());
+  if (
+    savedFastAnn.pivots !== 15 ||
+    savedFastAnn.pivot_sensitivity !== 0.5 ||
+    savedFastAnn.derived_pivots !== "rsi_60" ||
+    !savedFastAnn.explorer_url.includes("pvs=0.5") ||
+    !savedFastAnn.explorer_url.includes("dpv=rsi_60")
+  ) {
+    failures.push(
+      `saved fast-pivot annotation lost pvs/dpv: ${JSON.stringify(savedFastAnn)}`,
+    );
+  }
+  await page
+    .locator(".ai-drawer")
+    .getByRole("button", { name: "Close" })
+    .click();
+
+  await page.getByLabel("Derived pivots").selectOption("");
+  await page.getByLabel("Pivot overlay").selectOption("0");
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return !h.has("pv") && !h.has("pvs") && !h.has("dpv");
+  });
+
+  // Reopen saved fast-pivot annotation from Tags -> must restore pv=15, pvs=0.5, dpv=rsi_60!
+  await page.getByRole("button", { name: /^Tags \(/ }).click();
+  await page
+    .locator(".ai-ann-jump", { hasText: "Fast 0.5x + raw rsi_60" })
+    .click();
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return (
+      h.get("pv") === "15" &&
+      h.get("pvs") === "0.5" &&
+      h.get("dpv") === "rsi_60"
+    );
+  });
+
+  // Lost-response retry: abort first POST after server would have received it, verify unchanged
+  // retry reuses same id, then change sensitivity to 0.25 and verify a distinct id is generated.
+  await page.getByLabel("Pattern tag").fill("fast_pivot_case");
+  await page.getByLabel("Pattern note").fill("Retry pvs check");
+  const seenRetryIds = [];
+  let failNextPost = true;
+  const retryHandler = async (route) => {
+    if (route.request().method() === "POST") {
+      const body = JSON.parse(route.request().postData() || "{}");
+      seenRetryIds.push({ id: body.id, pvs: body.pivot_sensitivity });
+      if (failNextPost) {
+        failNextPost = false;
+        const resp = await route.fetch();
+        await resp.text();
+        await route.abort("failed");
+        return;
+      }
+    }
+    await route.continue();
+  };
+  await page.route("**/api/seconds/annotations*", retryHandler);
+  expectCompareError = true;
+  try {
+    await page
+      .getByRole("button", { name: /^Tag (view end|pinned second)$/ })
+      .click();
+    await page.waitForTimeout(150);
+    // Retry unchanged draft -> must reuse exact same id and succeed idempotently.
+    const retryOkResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/annotations") &&
+        r.request().method() === "POST" &&
+        r.status() === 200,
+    );
+    await page
+      .getByRole("button", { name: /^Tag (view end|pinned second)$/ })
+      .click();
+    await retryOkResp;
+    // Simulate another lost response, then change sensitivity to 0.25 -> must get a fresh id.
+    await page.getByLabel("Pattern note").fill("Retry pvs changed");
+    failNextPost = true;
+    await page
+      .getByRole("button", { name: /^Tag (view end|pinned second)$/ })
+      .click();
+    await page.waitForTimeout(150);
+    await page.getByLabel("Pivot sensitivity").selectOption("0.25");
+    const retryChangedResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/annotations") &&
+        r.request().method() === "POST" &&
+        r.status() === 200,
+    );
+    await page
+      .getByRole("button", { name: /^Tag (view end|pinned second)$/ })
+      .click();
+    await retryChangedResp;
+  } finally {
+    expectCompareError = false;
+    await page.unroute("**/api/seconds/annotations*", retryHandler);
+  }
+  if (
+    seenRetryIds.length !== 4 ||
+    seenRetryIds[0].id !== seenRetryIds[1].id ||
+    seenRetryIds[2].id === seenRetryIds[3].id ||
+    seenRetryIds[3].pvs !== 0.25
+  ) {
+    failures.push(
+      `retry draft idempotency/sensitivity distinction failed: ${JSON.stringify(seenRetryIds)}`,
+    );
+  }
+  // Clean up all temporary fast_pivot_case test annotations (including the persisted lost-response 0.5x one).
+  for (const noteText of [
+    "Fast 0.5x + raw rsi_60",
+    "Retry pvs check",
+    "Retry pvs changed",
+    "Retry pvs changed",
+  ]) {
+    const delResp = page.waitForResponse(
+      (r) =>
+        r.url().includes("/api/seconds/annotations") &&
+        r.request().method() === "DELETE" &&
+        r.status() === 200,
+    );
+    await page
+      .locator(".ai-ann-row", { hasText: noteText })
+      .first()
+      .locator(".ai-ann-del")
+      .click();
+    await delResp;
+  }
+  await page
+    .locator(".ai-drawer")
+    .getByRole("button", { name: "Close" })
+    .click();
+
+  // Unchecking the underlying `rsi_60` input while `dpv=rsi_60` is active must disable
+  // `derivedPivots`, drop `dpv` from the URL hash, and save/reopen an annotation without
+  // silently re-adding `rsi_60`.
+  await page.getByLabel("Derived pivots").selectOption("rsi_60");
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return (
+      h.get("dpv") === "rsi_60" &&
+      (h.get("c") || "").split(",").includes("rsi_60")
+    );
+  });
+  await page
+    .locator("#selected-inputs label", { hasText: /^rsi_60$/ })
+    .locator('input[type="checkbox"]')
+    .click();
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return !h.has("dpv") && !(h.get("c") || "").split(",").includes("rsi_60");
+  });
+  const dpvAfterUncheck = await page.getByLabel("Derived pivots").inputValue();
+  if (dpvAfterUncheck !== "") {
+    failures.push(
+      `unchecking rsi_60 did not disable Derived pivots (value=${dpvAfterUncheck})`,
+    );
+  }
+  await page.getByRole("button", { name: /^Tags \(/ }).click();
+  await page.getByLabel("Pattern tag").fill("fast_pivot_case");
+  await page.getByLabel("Pattern note").fill("After unchecking rsi_60");
+  const saveUncheckedAnn = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/annotations") &&
+      r.request().method() === "POST" &&
+      r.status() === 200,
+  );
+  await page
+    .getByRole("button", { name: /^Tag (view end|pinned second)$/ })
+    .click();
+  const savedUnchecked = await saveUncheckedAnn.then((r) => r.json());
+  if (
+    savedUnchecked.derived_pivots ||
+    savedUnchecked.columns.includes("rsi_60") ||
+    savedUnchecked.explorer_url.includes("dpv=")
+  ) {
+    failures.push(
+      `annotation after unchecking rsi_60 retained stale derived state: ${JSON.stringify(savedUnchecked)}`,
+    );
+  }
+  await page
+    .locator(".ai-ann-jump", { hasText: "After unchecking rsi_60" })
+    .click();
+  await page.waitForTimeout(150);
+  const reopenedHash = await page.evaluate(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return { dpv: h.get("dpv"), cols: (h.get("c") || "").split(",") };
+  });
+  if (reopenedHash.dpv || reopenedHash.cols.includes("rsi_60")) {
+    failures.push(
+      `reopening unchecked annotation re-added rsi_60 or dpv: ${JSON.stringify(reopenedHash)}`,
+    );
+  }
+  const delUnchecked = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/annotations") &&
+      r.request().method() === "DELETE" &&
+      r.status() === 200,
+  );
+  await page
+    .locator(".ai-ann-row", { hasText: "After unchecking rsi_60" })
+    .first()
+    .locator(".ai-ann-del")
+    .click();
+  await delUnchecked;
+  await page
+    .locator(".ai-drawer")
+    .getByRole("button", { name: "Close" })
+    .click();
+
+  // Selecting a derived pivot series at the 24-input limit must keep the previous selection
+  // and explain the limit instead of enabling an inconsistent overlay without its pane.
+  const limitPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  limitPage.on("pageerror", (error) =>
+    failures.push(`limitPage error: ${error.message}`),
+  );
+  try {
+    const synthNames = Array.from({ length: 24 }, (_, idx) => `f_${idx}`);
+    await limitPage.route("**/api/seconds/timeline*", async (route) => {
+      const resp = await route.fetch();
+      const body = await resp.json();
+      for (const name of synthNames) {
+        body.features[name] = {
+          description: `Synthetic ${name}`,
+          readiness: "1m",
+          unit: "index",
+          discrete: false,
+        };
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      });
+    });
+    await limitPage.route("**/api/seconds/window*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ blocks: [], pins: { GC: revB } }),
+      });
+    });
+    await limitPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 50),
+        c: synthNames.join(","),
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await limitPage.getByLabel("Derived pivots").waitFor();
+    await limitPage.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return !h.has("dpv");
+    });
+    const restoredLimitDpv = await limitPage
+      .getByLabel("Derived pivots")
+      .inputValue();
+    if (restoredLimitDpv !== "") {
+      failures.push(
+        `URL restore with 24 inputs + distinct dpv did not clear Derived pivots (${restoredLimitDpv})`,
+      );
+    }
+    await limitPage.getByLabel("Derived pivots").selectOption("rsi_60");
+    await limitPage.waitForTimeout(100);
+    const limitDpv = await limitPage.getByLabel("Derived pivots").inputValue();
+    const limitFlash = await limitPage.locator(".control-flash").textContent();
+    if (limitDpv !== "" || !(limitFlash || "").includes("24-input limit")) {
+      failures.push(
+        `24-input limit did not refuse derived pivot selection (dpv=${limitDpv}, flash=${limitFlash})`,
+      );
+    }
+  } finally {
+    await limitPage.close();
+  }
+
+  // Revision missing `rsi_60` (revA): URL restore with `dpv=rsi_60` must clear `dpv`, and
+  // interactive selection of `RSI 60 (raw)` must keep Derived pivots off with an explanation.
+  const missingFeatPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  missingFeatPage.on("pageerror", (error) =>
+    failures.push(`missingFeatPage error: ${error.message}`),
+  );
+  try {
+    await missingFeatPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 50),
+        c: "rsi_15",
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revA }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await missingFeatPage.getByLabel("Derived pivots").waitFor();
+    await missingFeatPage.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return !h.has("dpv");
+    });
+    const restoredMissingDpv = await missingFeatPage
+      .getByLabel("Derived pivots")
+      .inputValue();
+    if (restoredMissingDpv !== "") {
+      failures.push(
+        `missing-feature URL restore kept dpv=${restoredMissingDpv}`,
+      );
+    }
+    await missingFeatPage.getByLabel("Derived pivots").selectOption("rsi_60");
+    await missingFeatPage.waitForTimeout(100);
+    const interactiveMissingDpv = await missingFeatPage
+      .getByLabel("Derived pivots")
+      .inputValue();
+    const missingFlash = await missingFeatPage
+      .locator(".control-flash")
+      .textContent();
+    if (
+      interactiveMissingDpv !== "" ||
+      !(missingFlash || "").includes("unavailable")
+    ) {
+      failures.push(
+        `missing-feature interactive selection did not refuse rsi_60 (dpv=${interactiveMissingDpv}, flash=${missingFlash})`,
+      );
+    }
+  } finally {
+    await missingFeatPage.close();
+  }
+
+  await page.getByLabel("Derived pivots").selectOption("");
+  await page.getByLabel("Pivot overlay").selectOption("0");
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return !h.has("pv") && !h.has("pvs") && !h.has("dpv");
+  });
+
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {
     const r = await fetch("/api/seconds/annotations?product=GC");
