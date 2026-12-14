@@ -131,6 +131,12 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
     pvs_raw = parse_pivot_sensitivity(payload.get("pivot_sensitivity"))
     pvs_val = pvs_raw if (pivots_val is not None or dpv_val is not None) else None
     run_val = parse_run_id(payload.get("run"))
+    if dpv_val is not None and dpv_val not in columns:
+        if len(columns) >= 24:
+            raise ValueError(
+                f"Derived pivot series {dpv_val!r} requires room within the 24-input limit"
+            )
+        columns.append(dpv_val)
     where_cols = conditions.names(clauses) if clauses else []
     all_cols = list(dict.fromkeys([*columns, *where_cols]))
     pins_in = payload.get("pins")

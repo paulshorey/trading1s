@@ -493,11 +493,15 @@ export function Explorer({
     ].slice(0, 24);
     const rawDpv = parseDerivedPivotSeries(hash.get("dpv"));
     let dpv: DerivedPivotSeries = rawDpv;
-    if (rawDpv && rawDpv in timeline.features && !base.includes(rawDpv)) {
-      if (base.length < 24) {
-        base.push(rawDpv);
-      } else {
+    if (rawDpv) {
+      if (!(rawDpv in timeline.features)) {
         dpv = "";
+      } else if (!base.includes(rawDpv)) {
+        if (base.length < 24) {
+          base.push(rawDpv);
+        } else {
+          dpv = "";
+        }
       }
     }
     return { base, dpv };
@@ -1047,7 +1051,11 @@ export function Explorer({
       setDerivedPivots("");
       return;
     }
-    if (next in timeline.features && !selected.includes(next)) {
+    if (!(next in timeline.features)) {
+      setFlash(`${next} unavailable on this dataset revision.`);
+      return;
+    }
+    if (!selected.includes(next)) {
       if (selected.length >= 24) {
         setFlash(
           `Remove an input before enabling ${next} pivots (24-input limit).`,

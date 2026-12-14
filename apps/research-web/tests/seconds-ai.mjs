@@ -4888,11 +4888,24 @@ try {
         a: String(day1Start + 10),
         b: String(day1Start + 50),
         c: synthNames.join(","),
+        dpv: "rsi_60",
         pins: JSON.stringify({ GC: revB }),
       })}`,
       { waitUntil: "domcontentloaded" },
     );
     await limitPage.getByLabel("Derived pivots").waitFor();
+    await limitPage.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return !h.has("dpv");
+    });
+    const restoredLimitDpv = await limitPage
+      .getByLabel("Derived pivots")
+      .inputValue();
+    if (restoredLimitDpv !== "") {
+      failures.push(
+        `URL restore with 24 inputs + distinct dpv did not clear Derived pivots (${restoredLimitDpv})`,
+      );
+    }
     await limitPage.getByLabel("Derived pivots").selectOption("rsi_60");
     await limitPage.waitForTimeout(100);
     const limitDpv = await limitPage.getByLabel("Derived pivots").inputValue();
@@ -4904,6 +4917,59 @@ try {
     }
   } finally {
     await limitPage.close();
+  }
+
+  // Revision missing `rsi_60` (revA): URL restore with `dpv=rsi_60` must clear `dpv`, and
+  // interactive selection of `RSI 60 (raw)` must keep Derived pivots off with an explanation.
+  const missingFeatPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  missingFeatPage.on("pageerror", (error) =>
+    failures.push(`missingFeatPage error: ${error.message}`),
+  );
+  try {
+    await missingFeatPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 50),
+        c: "rsi_15",
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revA }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await missingFeatPage.getByLabel("Derived pivots").waitFor();
+    await missingFeatPage.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return !h.has("dpv");
+    });
+    const restoredMissingDpv = await missingFeatPage
+      .getByLabel("Derived pivots")
+      .inputValue();
+    if (restoredMissingDpv !== "") {
+      failures.push(
+        `missing-feature URL restore kept dpv=${restoredMissingDpv}`,
+      );
+    }
+    await missingFeatPage.getByLabel("Derived pivots").selectOption("rsi_60");
+    await missingFeatPage.waitForTimeout(100);
+    const interactiveMissingDpv = await missingFeatPage
+      .getByLabel("Derived pivots")
+      .inputValue();
+    const missingFlash = await missingFeatPage
+      .locator(".control-flash")
+      .textContent();
+    if (
+      interactiveMissingDpv !== "" ||
+      !(missingFlash || "").includes("unavailable")
+    ) {
+      failures.push(
+        `missing-feature interactive selection did not refuse rsi_60 (dpv=${interactiveMissingDpv}, flash=${missingFlash})`,
+      );
+    }
+  } finally {
+    await missingFeatPage.close();
   }
 
   await page.getByLabel("Derived pivots").selectOption("");

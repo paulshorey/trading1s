@@ -1089,6 +1089,161 @@ def test_annotations_preserve_pivot_sensitivity_and_derived_pivots(tmp_path):
     assert "pvs=" not in rec_legacy["explorer_url"]
     assert "dpv=" not in rec_legacy["explorer_url"]
 
+    # 4) Omitting derived_pivots from columns auto-includes it when room exists, and rejects >24.
+    rec_norm = second_annotations.save_annotation(
+        dict(
+            id="dddddddddddd",
+            product="GC",
+            tag="derived_norm",
+            polarity="note",
+            note="Auto-adds rsi_60 to columns",
+            start=day2,
+            end=day2 + 6000,
+            at=day2 + 3000,
+            columns=["rsi_15"],
+            derived_pivots="rsi_60",
+            pins=pins,
+        ),
+        path=ann_path,
+        root=root,
+    )
+    assert "rsi_60" in rec_norm["columns"]
+    with pytest.raises(ValueError, match="24-input limit"):
+        second_annotations.save_annotation(
+            dict(
+                id="eeeeeeeeeeee",
+                product="GC",
+                tag="derived_overflow",
+                polarity="note",
+                note="24 columns + distinct derived_pivots",
+                start=day2,
+                end=day2 + 6000,
+                at=day2 + 3000,
+                columns=[f"c_{i}" for i in range(24)],
+                derived_pivots="rsi_60",
+                pins=pins,
+            ),
+            path=ann_path,
+            root=root,
+        )
+
+
+@pytest.mark.parametrize("rows_format", ("npz", "parquet"))
+def test_cache_verifies_partition_integrity_for_npz_and_parquet(tmp_path, monkeypatch, rows_format):
+    """Cache hits must verify source partition integrity and fail closed on modification/removal."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from strategy_core import fast_pivots
+
+    second_pivots.clear_cache()
+    second_data._verified.cache_clear()
+    tick = int(0.1 * PX)
+    day_defs = [
+        ("2021-11-18", datetime(2021, 11, 18, 14, 0, tzinfo=UTC), 3600),
+        ("2021-11-19", datetime(2021, 11, 19, 14, 0, tzinfo=UTC), 3600),
+    ]
+    root = tmp_path / f"seconds_{rows_format}"
+    days = {}
+    starts = {}
+    ordinal = 1
+    for day, dt_start, n in day_defs:
+        start_s = int(dt_start.timestamp())
+        starts[day] = start_s
+        folder = root / "GC" / day
+        folder.mkdir(parents=True)
+        t = np.arange(n, dtype=np.float64)
+        wave = 3.0 * np.sin(2.0 * np.pi * t / 300.0)
+        close_px = np.rint((1800.0 + wave) * (PX / tick)).astype(np.int64) * tick
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, 0] = np.r_[close_px[0], close_px[:-1]]
+        raw[:, 3] = close_px
+        raw[:, 1] = np.maximum(raw[:, 0], raw[:, 3]) + 2 * tick
+        raw[:, 2] = np.minimum(raw[:, 0], raw[:, 3]) - 2 * tick
+        raw[:, 4] = 8
+        rsi_60 = 50.0 + 18.0 * np.sin(2.0 * np.pi * t / 300.0)
+        if rows_format == "parquet":
+            rows_path = folder / "rows.parquet"
+            cols = {f"raw_{j}": raw[:, j] for j in range(6)}
+            cols["rsi_60"] = rsi_60
+            pq.write_table(pa.table(cols), rows_path)
+        else:
+            rows_path = folder / "rows.npz"
+            np.savez(rows_path, raw=raw, rsi_60=rsi_60)
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_format=rows_format,
+            rows_sha=digest(rows_path),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=ordinal,
+            symbol="GCZ1",
+            delivery="2021-12",
+            status="active",
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+        ordinal += n
+    seal = dict(
+        format=FORMAT,
+        product="GC",
+        edition=second_data.calendar_edition(),
+        days=days,
+        features={"rsi_60": dict(unit="index", description="60m RSI", readiness="15 closes")},
+    )
+    pin = fingerprint(seal)
+    (root / "GC" / (pin + ".json")).write_text(json.dumps(seal))
+    (root / "GC" / "current").write_text(pin)
+    pins = {"GC": pin}
+    ds = second_data.Dataset(root, "GC", pins)
+    day2 = starts["2021-11-19"]
+
+    calls = 0
+    orig_detect = fast_pivots.detect_price_pivots_cached
+
+    def _counting_detect(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return orig_detect(*args, **kwargs)
+
+    monkeypatch.setattr(fast_pivots, "detect_price_pivots_cached", _counting_detect)
+
+    # 1) Cold call computes once and caches.
+    first = second_pivots.window_pivots(
+        ds, day2, day2 + 3000, frame=1, series="price", sensitivity=0.5
+    )
+    assert calls == 1
+    assert len(first["pivots"]) >= 2
+
+    # 2) Unchanged files reuse cached run without recomputing.
+    second = second_pivots.window_pivots(
+        ds, day2, day2 + 3000, frame=1, series="price", sensitivity=0.5
+    )
+    assert calls == 1
+    assert second == first
+
+    # 3) Corrupt earlier warmup day (Day 1, outside visible Day 2 window) -> must fail closed!
+    warmup_file = root / "GC" / "2021-11-18" / f"rows.{rows_format}"
+    backup = warmup_file.read_bytes()
+    warmup_file.write_bytes(backup + b"\x00corrupt")
+    with pytest.raises(ValueError, match="Modified decision rows"):
+        second_pivots.window_pivots(ds, day2, day2 + 3000, frame=1, series="price", sensitivity=0.5)
+
+    # 4) Missing warmup partition -> must fail closed!
+    warmup_file.unlink()
+    with pytest.raises(FileNotFoundError):
+        second_pivots.window_pivots(ds, day2, day2 + 3000, frame=1, series="price", sensitivity=0.5)
+
+    # 5) Restore valid file -> succeeds cleanly again.
+    warmup_file.write_bytes(backup)
+    restored = second_pivots.window_pivots(
+        ds, day2, day2 + 3000, frame=1, series="price", sensitivity=0.5
+    )
+    assert restored == first
+
 
 def test_single_day_inspect_includes_prior_utc_date_on_extremes(tmp_path):
     """Single-UTC-day snapshot must print UTC dates on confirmed and provisional extremes."""

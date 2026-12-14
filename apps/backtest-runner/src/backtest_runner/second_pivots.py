@@ -11,6 +11,7 @@ import numpy as np
 from strategy_core import fast_pivots
 from strategy_core.market import SECOND
 
+from . import second_data
 from .decision_view import session_clock
 from .second_data import Dataset
 
@@ -35,6 +36,7 @@ class _RunEntry:
     day_ends: np.ndarray
     days: tuple[str, ...]
     symbols: tuple[str | None, ...]
+    identities: tuple[tuple[str, tuple[int, int, int, int], str], ...] = ()
 
     @property
     def nbytes(self) -> int:
@@ -79,6 +81,27 @@ def _downsample_trend(t_ns: np.ndarray, vals: np.ndarray) -> dict[str, list]:
     }
 
 
+def _verify_delivery_partitions(
+    root: Path, product: str, selected: list[tuple[str, dict]]
+) -> tuple[tuple[str, tuple[int, int, int, int], str], ...]:
+    """Verify every partition's on-disk identity and SHA (matching `second_data.columns`)."""
+    identities: list[tuple[str, tuple[int, int, int, int], str]] = []
+    for _, meta in selected:
+        rows_format = meta.get("rows_format", "npz")
+        if rows_format == "parquet":
+            path = root / product / meta["id"] / "rows.parquet"
+        elif rows_format == "npz":
+            path = root / product / meta["id"] / "rows.npz"
+        else:
+            raise ValueError(f"Unsupported decision rows format: {rows_format!r}")
+        stat = path.stat()
+        ident = (stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+        expected = meta["rows_sha"]
+        second_data._verified(path, ident, expected)
+        identities.append((str(path), ident, expected))
+    return tuple(identities)
+
+
 def _compute_delivery_run(
     root_str: str,
     product: str,
@@ -90,23 +113,28 @@ def _compute_delivery_run(
     sensitivity: float,
 ) -> _RunEntry:
     global _CACHE_BYTES
+    root = Path(root_str)
+    dataset = Dataset(root, product, {product: pin})
+    all_days = sorted(dataset.spec["days"].items())
+    selected: list[tuple[str, dict]] = [
+        (day, meta) for day, meta in all_days if start_day <= day <= end_day
+    ]
+    # Verify every source partition's identity and SHA before accepting a cache hit so
+    # modified or removed files (including earlier warmup days) always fail closed.
+    identities = _verify_delivery_partitions(root, product, selected)
+
     # Canonicalize cache key: raw derivative series fix their own scale window independently
     # of the selected price pivot frame.
     cache_frame = 0 if series in _DERIVED_CONFIG else int(frame)
     key = (root_str, product, pin, start_day, end_day, cache_frame, series, sensitivity)
     with _CACHE_LOCK:
         hit = _CACHE.get(key)
-        if hit is not None:
+        if hit is not None and hit[0].identities == identities:
             _CACHE.move_to_end(key)
             return hit[0]
 
-    dataset = Dataset(Path(root_str), product, {product: pin})
-    all_days = sorted(dataset.spec["days"].items())
-    selected: list[tuple[str, dict]] = [
-        (day, meta) for day, meta in all_days if start_day <= day <= end_day
-    ]
     if not selected:
-        entry = _RunEntry(None, np.empty(0, np.int64), (), ())
+        entry = _RunEntry(None, np.empty(0, np.int64), (), (), identities)
     else:
         ends_parts: list[np.ndarray] = []
         raw_parts: list[np.ndarray] = []
@@ -136,7 +164,7 @@ def _compute_delivery_run(
             symbols.append(meta.get("symbol"))
 
         if not ends_parts:
-            entry = _RunEntry(None, np.empty(0, np.int64), (), ())
+            entry = _RunEntry(None, np.empty(0, np.int64), (), (), identities)
         else:
             all_ends = np.concatenate(ends_parts)
             if feature_name is None:
@@ -167,6 +195,7 @@ def _compute_delivery_run(
                 day_ends=np.asarray(day_ends, dtype=np.int64),
                 days=tuple(days),
                 symbols=tuple(symbols),
+                identities=identities,
             )
 
     size = entry.nbytes
@@ -412,10 +441,11 @@ def window_pivots(
                 continue
             t_arr = entry.run.result.trend_t
             v_arr = entry.run.result.trend_val
-            mask = (t_arr > start_ns) & (t_arr <= end_ns)
-            if mask.any():
-                trend_t_parts.append(t_arr[mask])
-                trend_v_parts.append(v_arr[mask])
+            lo = int(np.searchsorted(t_arr, start_ns, side="right"))
+            hi = int(np.searchsorted(t_arr, end_ns, side="right"))
+            if hi > lo:
+                trend_t_parts.append(t_arr[lo:hi])
+                trend_v_parts.append(v_arr[lo:hi])
         else:
             _, meta = all_days[idx]
             segs = meta["segments"]
