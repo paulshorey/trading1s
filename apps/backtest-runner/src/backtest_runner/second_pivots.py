@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -15,13 +16,18 @@ from .second_data import Dataset
 
 PIVOT_SERIES = ("price", "rsi", "rsi_60", "mom_60")
 DERIVED_SERIES = ("rsi_60", "mom_60")
-WARMUP_DAYS = 2
 MAX_TREND_BUCKETS = 1200
+MAX_CACHE_BYTES = 384 * 1024 * 1024
+MAX_CACHE_ENTRIES = 16
 
 _DERIVED_CONFIG: dict[str, tuple[int, float]] = {
     "rsi_60": (900, 0.5),
     "mom_60": (900, 0.05),
 }
+
+_CACHE_LOCK = threading.Lock()
+_CACHE: OrderedDict[tuple, tuple[_RunEntry, int]] = OrderedDict()
+_CACHE_BYTES = 0
 
 
 @dataclass(frozen=True)
@@ -30,6 +36,10 @@ class _RunEntry:
     day_ends: np.ndarray
     days: tuple[str, ...]
     symbols: tuple[str | None, ...]
+
+    @property
+    def nbytes(self) -> int:
+        return (self.run.nbytes if self.run is not None else 0) + self.day_ends.nbytes
 
     def locate(self, ts_ns: int) -> tuple[str, str | None]:
         idx = int(np.searchsorted(self.day_ends, int(ts_ns), side="left"))
@@ -40,7 +50,7 @@ class _RunEntry:
 
 def _clean_num(val: float) -> float | None:
     f = float(val)
-    return round(f, 6) if np.isfinite(f) else None
+    return f if np.isfinite(f) else None
 
 
 def _downsample_trend(
@@ -67,7 +77,6 @@ def _downsample_trend(
     }
 
 
-@lru_cache(maxsize=32)
 def _compute_delivery_run(
     root_str: str,
     product: str,
@@ -78,77 +87,107 @@ def _compute_delivery_run(
     series: str,
     sensitivity: float,
 ) -> _RunEntry:
+    global _CACHE_BYTES
+    # Canonicalize cache key: raw derivative series fix their own scale window independently
+    # of the selected price pivot frame.
+    cache_frame = 0 if series in _DERIVED_CONFIG else int(frame)
+    key = (root_str, product, pin, start_day, end_day, cache_frame, series, sensitivity)
+    with _CACHE_LOCK:
+        hit = _CACHE.get(key)
+        if hit is not None:
+            _CACHE.move_to_end(key)
+            return hit[0]
+
     dataset = Dataset(Path(root_str), product, {product: pin})
     all_days = sorted(dataset.spec["days"].items())
     selected: list[tuple[str, dict]] = [
         (day, meta) for day, meta in all_days if start_day <= day <= end_day
     ]
     if not selected:
-        return _RunEntry(None, np.empty(0, np.int64), (), ())
-
-    ends_parts: list[np.ndarray] = []
-    raw_parts: list[np.ndarray] = []
-    val_parts: list[np.ndarray] = []
-    day_ends: list[int] = []
-    days: list[str] = []
-    symbols: list[str | None] = []
-    feature_name = None if series == "price" else (f"rsi_{frame}" if series == "rsi" else series)
-    required = [feature_name] if feature_name is not None else []
-    tick = int(selected[0][1]["tick"])
-
-    for day, meta in selected:
-        rec = dataset.day(day, required)
-        if len(rec.ends) == 0:
-            continue
-        ends_parts.append(rec.ends)
-        if feature_name is None:
-            raw_parts.append(rec.raw)
-        else:
-            vals = rec.values[feature_name].astype(np.float64, copy=True)
-            vals[~rec.eligible] = np.nan
-            val_parts.append(vals)
-        day_ends.append(int(rec.ends[-1]))
-        days.append(day)
-        symbols.append(meta.get("symbol"))
-
-    if not ends_parts:
-        return _RunEntry(None, np.empty(0, np.int64), (), ())
-
-    all_ends = np.concatenate(ends_parts)
-    if feature_name is None:
-        all_raw = np.concatenate(raw_parts)
-        cached = fast_pivots.detect_price_pivots_cached(
-            all_ends,
-            all_raw,
-            tick,
-            frame,
-            sensitivity=sensitivity,
-            use_wicks=True,
-        )
+        entry = _RunEntry(None, np.empty(0, np.int64), (), ())
     else:
-        all_vals = np.concatenate(val_parts)
-        if series in _DERIVED_CONFIG:
-            scale_window, min_floor = _DERIVED_CONFIG[series]
-        else:
-            scale_window, min_floor = int(frame) * 60, 0.5
-        cached = fast_pivots.detect_series_pivots_cached(
-            all_ends,
-            all_vals,
-            sensitivity=sensitivity,
-            scale_window=scale_window,
-            min_floor=min_floor,
+        ends_parts: list[np.ndarray] = []
+        raw_parts: list[np.ndarray] = []
+        val_parts: list[np.ndarray] = []
+        day_ends: list[int] = []
+        days: list[str] = []
+        symbols: list[str | None] = []
+        feature_name = (
+            None if series == "price" else (f"rsi_{frame}" if series == "rsi" else series)
         )
-    return _RunEntry(
-        run=cached,
-        day_ends=np.asarray(day_ends, dtype=np.int64),
-        days=tuple(days),
-        symbols=tuple(symbols),
-    )
+        required = [feature_name] if feature_name is not None else []
+        tick = int(selected[0][1]["tick"])
+
+        for day, meta in selected:
+            rec = dataset.day(day, required)
+            if len(rec.ends) == 0:
+                continue
+            ends_parts.append(rec.ends)
+            if feature_name is None:
+                raw_parts.append(rec.raw)
+            else:
+                vals = rec.values[feature_name].astype(np.float64, copy=True)
+                vals[~rec.eligible] = np.nan
+                val_parts.append(vals)
+            day_ends.append(int(rec.ends[-1]))
+            days.append(day)
+            symbols.append(meta.get("symbol"))
+
+        if not ends_parts:
+            entry = _RunEntry(None, np.empty(0, np.int64), (), ())
+        else:
+            all_ends = np.concatenate(ends_parts)
+            if feature_name is None:
+                all_raw = np.concatenate(raw_parts)
+                cached = fast_pivots.detect_price_pivots_cached(
+                    all_ends,
+                    all_raw,
+                    tick,
+                    frame,
+                    sensitivity=sensitivity,
+                    use_wicks=True,
+                )
+            else:
+                all_vals = np.concatenate(val_parts)
+                if series in _DERIVED_CONFIG:
+                    scale_window, min_floor = _DERIVED_CONFIG[series]
+                else:
+                    scale_window, min_floor = int(frame) * 60, 0.5
+                cached = fast_pivots.detect_series_pivots_cached(
+                    all_ends,
+                    all_vals,
+                    sensitivity=sensitivity,
+                    scale_window=scale_window,
+                    min_floor=min_floor,
+                )
+            entry = _RunEntry(
+                run=cached,
+                day_ends=np.asarray(day_ends, dtype=np.int64),
+                days=tuple(days),
+                symbols=tuple(symbols),
+            )
+
+    size = entry.nbytes
+    with _CACHE_LOCK:
+        prev = _CACHE.pop(key, None)
+        if prev is not None:
+            _CACHE_BYTES -= prev[1]
+        _CACHE[key] = (entry, size)
+        _CACHE_BYTES += size
+        while len(_CACHE) > 1 and (
+            _CACHE_BYTES > MAX_CACHE_BYTES or len(_CACHE) > MAX_CACHE_ENTRIES
+        ):
+            _, (_, evicted_size) = _CACHE.popitem(last=False)
+            _CACHE_BYTES -= evicted_size
+    return entry
 
 
 def clear_cache() -> None:
     """Clear the bounded delivery-run pivot cache (intended for tests)."""
-    _compute_delivery_run.cache_clear()
+    global _CACHE_BYTES
+    with _CACHE_LOCK:
+        _CACHE.clear()
+        _CACHE_BYTES = 0
 
 
 def _is_active_delivery_day(meta: dict) -> bool:
@@ -169,6 +208,7 @@ def window_pivots(
     series: str = "price",
     sensitivity: float = 1.0,
     limit: int = 600,
+    keep: str = "head",
 ) -> dict:
     """Return causal confirmed pivots, provisional state, and trend over `(start, end]`."""
     if end <= start:
@@ -180,10 +220,12 @@ def window_pivots(
     sens = fast_pivots.validate_sensitivity(sensitivity)
     if limit < 1:
         raise ValueError("Invalid pivot limit")
+    if keep not in ("head", "tail"):
+        raise ValueError("Choose keep 'head' or 'tail'")
 
     # Preserve the fast precomputed sidecar path for standard 1.0x price/RSI pivots.
     if series in ("price", "rsi") and sens == 1.0:
-        out = dataset.pivots(start, end, frame, series=series, limit=limit)
+        out = dataset.pivots(start, end, frame, series=series, limit=limit, keep=keep)
         out["sensitivity"] = 1.0
         out["source"] = "sidecar"
         out["provisional"] = None
@@ -236,56 +278,49 @@ def window_pivots(
             pins=dataset.pins,
         )
 
-    # Group overlapping active days into maximal contiguous same-delivery runs.
-    # Each run loads up to `WARMUP_DAYS` immediately preceding active days of the exact
-    # same delivery and tick size, stopping cleanly at any roll exclusion or abstention.
-    runs_spec: list[
-        tuple[int, int, int]
-    ] = []  # (warmup_start_idx, overlap_first_idx, overlap_last_idx)
+    # Map overlapping active days to their canonical maximal contiguous same-delivery,
+    # same-tick segment (stopping cleanly at roll exclusions and abstentions). Starting from
+    # the canonical delivery segment start makes every decision second produce identical
+    # confirmed pivots, classifications, provisional state, and trend regardless of viewport
+    # zoom or pan, and every pan/zoom within the same delivery hits one cached run.
+    runs_spec: list[tuple[int, int]] = []  # (seg_first_idx, seg_last_idx)
     day_to_run: dict[int, int] = {}
-    pos = 0
-    while pos < len(overlap_indices):
-        idx = overlap_indices[pos]
+    seen_segments: dict[tuple[int, int], int] = {}
+    for idx in overlap_indices:
         _, meta = all_days[idx]
         if not _is_active_delivery_day(meta):
-            pos += 1
             continue
         delivery = meta["delivery"]
         tick = int(meta["tick"])
-        first_idx = idx
-        last_idx = idx
-        pos += 1
-        while pos < len(overlap_indices):
-            nxt = overlap_indices[pos]
-            _, nxt_meta = all_days[nxt]
-            if (
-                nxt == last_idx + 1
-                and _is_active_delivery_day(nxt_meta)
-                and nxt_meta["delivery"] == delivery
-                and int(nxt_meta["tick"]) == tick
-            ):
-                last_idx = nxt
-                pos += 1
-            else:
-                break
-        warm_idx = first_idx
-        steps = 0
-        while steps < WARMUP_DAYS and warm_idx > 0:
-            prev_idx = warm_idx - 1
-            _, prev_meta = all_days[prev_idx]
+        seg_first = idx
+        while seg_first > 0:
+            _, prev_meta = all_days[seg_first - 1]
             if (
                 _is_active_delivery_day(prev_meta)
                 and prev_meta["delivery"] == delivery
                 and int(prev_meta["tick"]) == tick
             ):
-                warm_idx = prev_idx
-                steps += 1
+                seg_first -= 1
             else:
                 break
-        run_id = len(runs_spec)
-        runs_spec.append((warm_idx, first_idx, last_idx))
-        for k in range(first_idx, last_idx + 1):
-            day_to_run[k] = run_id
+        seg_last = idx
+        while seg_last + 1 < len(all_days):
+            _, next_meta = all_days[seg_last + 1]
+            if (
+                _is_active_delivery_day(next_meta)
+                and next_meta["delivery"] == delivery
+                and int(next_meta["tick"]) == tick
+            ):
+                seg_last += 1
+            else:
+                break
+        seg_key = (seg_first, seg_last)
+        run_id = seen_segments.get(seg_key)
+        if run_id is None:
+            run_id = len(runs_spec)
+            seen_segments[seg_key] = run_id
+            runs_spec.append(seg_key)
+        day_to_run[idx] = run_id
 
     pin = dataset.pins[dataset.product]
     root_str = str(dataset.root)
@@ -294,40 +329,70 @@ def window_pivots(
             root_str,
             dataset.product,
             pin,
-            all_days[warm_idx][0],
-            all_days[last_idx][0],
+            all_days[seg_first][0],
+            all_days[seg_last][0],
             int(frame),
             series,
             sens,
         )
-        for warm_idx, _, last_idx in runs_spec
+        for seg_first, seg_last in runs_spec
     ]
 
-    items: list[dict] = []
+    # Slice confirmed pivots in O(log N) per contiguous delivery segment while preserving the
+    # detector's exact chronological and intrabar wick emission order (never re-sorting by side).
+    slices: list[tuple[_RunEntry, int, int]] = []
+    total = 0
     for entry in entries:
         if entry.run is None:
             continue
-        for p in entry.run.result.pivots:
-            if not (start_ns < p.confirmed_ns <= end_ns):
-                continue
-            day, symbol = entry.locate(p.confirmed_ns)
-            items.append(
-                dict(
-                    side=p.side,
-                    day=day,
-                    symbol=symbol,
-                    extreme_t=int(p.extreme_ns // SECOND),
-                    confirmed_t=int(p.confirmed_ns // SECOND),
-                    level=_clean_num(p.level),
-                    threshold=_clean_num(p.threshold),
-                    classification=p.classification,
-                )
-            )
-    items.sort(key=lambda p: (p["confirmed_t"], p["extreme_t"], p["side"]))
-    total = len(items)
+        conf_ns = entry.run.piv_confirmed_ns
+        lo = int(np.searchsorted(conf_ns, start_ns, side="right"))
+        hi = int(np.searchsorted(conf_ns, end_ns, side="right"))
+        if hi > lo:
+            slices.append((entry, lo, hi))
+            total += hi - lo
+
     truncated = total > limit
-    if truncated:
-        items = items[:limit]
+    items: list[dict] = []
+
+    def _serialize_pivot(entry: _RunEntry, p: fast_pivots.Pivot) -> dict:
+        day, symbol = entry.locate(p.confirmed_ns)
+        return dict(
+            side=p.side,
+            day=day,
+            symbol=symbol,
+            extreme_t=int(p.extreme_ns // SECOND),
+            confirmed_t=int(p.confirmed_ns // SECOND),
+            level=_clean_num(p.level),
+            threshold=_clean_num(p.threshold),
+            classification=p.classification,
+        )
+
+    if total > 0:
+        if keep == "tail" and truncated:
+            skip = total - limit
+            for entry, lo, hi in slices:
+                count = hi - lo
+                if skip >= count:
+                    skip -= count
+                    continue
+                start_i = lo + skip
+                skip = 0
+                assert entry.run is not None
+                pivs = entry.run.result.pivots
+                for k in range(start_i, hi):
+                    items.append(_serialize_pivot(entry, pivs[k]))
+        else:
+            remaining = limit
+            for entry, lo, hi in slices:
+                if remaining <= 0:
+                    break
+                take_hi = min(hi, lo + remaining)
+                assert entry.run is not None
+                pivs = entry.run.result.pivots
+                for k in range(lo, take_hi):
+                    items.append(_serialize_pivot(entry, pivs[k]))
+                remaining -= take_hi - lo
 
     # Build chronological trend arrays across `(start_ns, end_ns]`, preserving NaN gaps
     # across non-active roll exclusion and abstention sessions.

@@ -207,16 +207,14 @@ def _trend_series(n, ready, ev_kind, ev_row, ev_trend):
 @njit(cache=True)
 def _provisional_at_row(
     target_row,
+    ends_ns,
     ready,
     frozen_theta,
     obs_val,
     obs_row,
-    obs_at,
-    ev_kind,
-    ev_row,
-    ev_at,
-    ev_level,
-    ev_theta,
+    piv_kind,
+    piv_row,
+    piv_conf_obs,
 ):
     """Reconstruct exact causal developing candidate state at `target_row` (0 look-ahead).
 
@@ -231,77 +229,42 @@ def _provisional_at_row(
         if not ready[j]:
             seg_start = j + 1
             break
-    # Find the latest confirmed pivot event at row in [seg_start, target_row].
-    last_ev = -1
-    m = ev_kind.shape[0]
-    for e in range(m - 1, -1, -1):
-        r = ev_row[e]
-        if r > target_row:
-            continue
-        if r < seg_start:
-            break
-        if ev_kind[e] == swings.HIGH or ev_kind[e] == swings.LOW:
-            last_ev = e
-            break
-    if last_ev < 0:
-        return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
-
-    conf_row = ev_row[last_ev]
-    conf_kind = ev_kind[last_ev]
-    # Direction after confirming `conf_kind`: confirming HIGH starts down leg (-1, tracking low);
-    # confirming LOW starts up leg (+1, tracking high).
-    side_flag = -1 if conf_kind == swings.HIGH else 1
-    sign = float(side_flag)
-    # Locate the first observation on `conf_row`.
-    n_obs = obs_val.shape[0]
+    # Binary search for the latest confirmed pivot with `piv_row <= target_row`.
+    n_piv = piv_row.shape[0]
     lo = 0
-    hi = n_obs
+    hi = n_piv
     while lo < hi:
         mid = (lo + hi) >> 1
-        if obs_row[mid] < conf_row:
+        if piv_row[mid] <= target_row:
             lo = mid + 1
         else:
             hi = mid
-    # Walk every pivot confirmation on `conf_row` in chronological order so even a wide 1s bar
-    # with multiple intrabar confirmations lands on the exact confirming observation for `last_ev`.
-    first_ev = last_ev
-    while first_ev > 0 and ev_row[first_ev - 1] == conf_row:
-        first_ev -= 1
-    matched = -1
-    cursor = lo
-    for e in range(first_ev, last_ev + 1):
-        kind_e = ev_kind[e]
-        if kind_e != swings.HIGH and kind_e != swings.LOW:
-            continue
-        sign_e = 1.0 if kind_e == swings.HIGH else -1.0
-        lvl_e = ev_level[e]
-        th_e = ev_theta[e]
-        found = -1
-        i = cursor
-        while i < n_obs and obs_row[i] == conf_row:
-            if sign_e * (lvl_e - obs_val[i]) >= th_e:
-                found = i
-                break
-            i += 1
-        if found < 0:
-            return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
-        matched = found
-        cursor = found + 1
-    if matched < 0:
+    last_ev = lo - 1
+    if last_ev < 0 or piv_row[last_ev] < seg_start:
+        return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
+
+    # Direction after confirming `piv_kind[last_ev]`: confirming HIGH starts down leg (-1,
+    # tracking low); confirming LOW starts up leg (+1, tracking high).
+    side_flag = -1 if piv_kind[last_ev] == swings.HIGH else 1
+    sign = float(side_flag)
+    matched = int(piv_conf_obs[last_ev])
+    n_obs = obs_val.shape[0]
+    if matched < 0 or matched >= n_obs:
         return False, 0, 0, np.nan, np.nan, np.nan, np.nan, np.nan
 
     ext = obs_val[matched]
-    ext_at = obs_at[matched]
+    conf_row = int(obs_row[matched])
+    ext_at = ends_ns[conf_row]
     theta = frozen_theta[conf_row]
     opp = ext
     last_val = ext
     k = matched + 1
     while k < n_obs and obs_row[k] <= target_row:
         p = obs_val[k]
-        r = obs_row[k]
+        r = int(obs_row[k])
         if sign * (p - ext) > 0.0:
             ext = p
-            ext_at = obs_at[k]
+            ext_at = ends_ns[r]
             theta = frozen_theta[r]
             opp = p
         elif sign * (p - opp) < 0.0:
@@ -329,7 +292,7 @@ def _run_detector(
     obs_row: np.ndarray,
     obs_at: np.ndarray,
     scale_to_display: float,
-) -> tuple[FastPivotResult, np.ndarray, np.ndarray]:
+) -> tuple[FastPivotResult, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Run `swings.Detector(ADDITIVE, 1, 1)` and extract pivots, provisional state, and trend."""
     n = len(ends_ns)
     ordinals = np.arange(n, dtype=np.int64)
@@ -343,28 +306,44 @@ def _run_detector(
         pub=ordinals,
         emit=emit,
     )
-    zero = np.zeros(len(obs_val), dtype=np.int64)
-    obs = dict(value=obs_val, row=obs_row, at=obs_at, size=zero, side=zero)
+    n_obs = len(obs_val)
+    zero = np.zeros(n_obs, dtype=np.int64)
+    # Pass exact observation indices as `obs["at"]` (`swings.Detector` treats `at` as an opaque
+    # int64 tag), giving exact confirming and extreme observation indices even inside multi-wick
+    # 1s bars without reverse-engineering from levels/thresholds.
+    obs_idx = np.arange(n_obs, dtype=np.int64)
+    obs = dict(value=obs_val, row=obs_row, at=obs_idx, size=zero, side=zero)
     det = swings.Detector(swings.ADDITIVE, 1, 1)
     out, ev_i, ev_f = det.advance(obs, rows)
 
     pivots: list[Pivot] = []
+    piv_kind_list: list[int] = []
+    piv_row_list: list[int] = []
+    piv_conf_obs_list: list[int] = []
+    piv_confirmed_ns_list: list[int] = []
     for idx in range(len(ev_i)):
         kind = int(ev_i[idx, swings.E_KIND])
         if kind not in (swings.HIGH, swings.LOW):
             continue
+        ext_obs = int(ev_i[idx, swings.E_EXT_AT])
+        conf_obs = int(ev_i[idx, swings.E_AT])
+        ext_ns = int(obs_at[ext_obs])
+        conf_ns = int(obs_at[conf_obs])
         cls_raw = int(ev_i[idx, swings.E_CLS])
         pivots.append(
             Pivot(
-                extreme_ns=int(ev_i[idx, swings.E_EXT_AT]),
-                confirmed_ns=int(ev_i[idx, swings.E_AT]),
+                extreme_ns=ext_ns,
+                confirmed_ns=conf_ns,
                 side="high" if kind == swings.HIGH else "low",
                 level=float(ev_f[idx, swings.X_LEVEL]) * scale_to_display,
                 threshold=float(ev_f[idx, swings.X_THETA]) * scale_to_display,
                 classification=None if cls_raw == swings.NONE else cls_raw,
             )
         )
-    pivots.sort(key=lambda p: (p.confirmed_ns, p.extreme_ns, p.side))
+        piv_kind_list.append(kind)
+        piv_row_list.append(int(ev_i[idx, swings.E_ROW]))
+        piv_conf_obs_list.append(conf_obs)
+        piv_confirmed_ns_list.append(conf_ns)
 
     provisional: ProvisionalPivot | None = None
     if det.g[swings.G_MODE] == swings.ACTIVE and np.isfinite(out[0, swings.O_DIR]):
@@ -375,9 +354,10 @@ def _run_detector(
         progress = float(out[0, swings.O_PROGRESS])
         current = float(det.gf[swings.F_LAST])
         rev_rem = max(0.0, theta - sign * (ext - current))
+        ext_obs = int(det.ki[running, swings.K_AT])
         provisional = ProvisionalPivot(
             side="high" if running == 0 else "low",
-            extreme_ns=int(det.ki[running, swings.K_AT]),
+            extreme_ns=int(obs_at[ext_obs]),
             level=ext * scale_to_display,
             threshold=theta * scale_to_display,
             progress=progress,
@@ -396,11 +376,13 @@ def _run_detector(
         FastPivotResult(
             pivots=tuple(pivots),
             provisional=provisional,
-            trend_t=ends_ns.copy(),
+            trend_t=ends_ns,
             trend_val=trend_val,
         ),
-        ev_i,
-        ev_f,
+        np.asarray(piv_kind_list, dtype=np.int8),
+        np.asarray(piv_row_list, dtype=np.int32),
+        np.asarray(piv_conf_obs_list, dtype=np.int32),
+        np.asarray(piv_confirmed_ns_list, dtype=np.int64),
     )
 
 
@@ -518,14 +500,28 @@ class CachedPivotRun:
     frozen_theta: np.ndarray
     obs_val: np.ndarray
     obs_row: np.ndarray
-    obs_at: np.ndarray
-    ev_kind: np.ndarray
-    ev_row: np.ndarray
-    ev_at: np.ndarray
-    ev_level: np.ndarray
-    ev_theta: np.ndarray
+    piv_kind: np.ndarray
+    piv_row: np.ndarray
+    piv_conf_obs: np.ndarray
+    piv_confirmed_ns: np.ndarray
     scale_to_display: float
     result: FastPivotResult
+
+    @property
+    def nbytes(self) -> int:
+        return (
+            self.ends_ns.nbytes
+            + self.ready.nbytes
+            + self.frozen_theta.nbytes
+            + self.obs_val.nbytes
+            + self.obs_row.nbytes
+            + self.piv_kind.nbytes
+            + self.piv_row.nbytes
+            + self.piv_conf_obs.nbytes
+            + self.piv_confirmed_ns.nbytes
+            + self.result.trend_val.nbytes
+            + len(self.result.pivots) * 128
+        )
 
     def provisional_at(self, end_ns: int) -> tuple[ProvisionalPivot | None, int | None]:
         """Return exact causal `(provisional, asof_ns)` up to `end_ns` (zero look-ahead)."""
@@ -536,16 +532,14 @@ class CachedPivotRun:
         asof_ns = int(self.ends_ns[target_row])
         active, side_flag, ext_ns, level, theta, progress, current, rev_rem = _provisional_at_row(
             target_row,
+            self.ends_ns,
             self.ready,
             self.frozen_theta,
             self.obs_val,
             self.obs_row,
-            self.obs_at,
-            self.ev_kind,
-            self.ev_row,
-            self.ev_at,
-            self.ev_level,
-            self.ev_theta,
+            self.piv_kind,
+            self.piv_row,
+            self.piv_conf_obs,
         )
         if not active:
             return None, asof_ns
@@ -568,7 +562,7 @@ def _build_cached_run(prepared) -> CachedPivotRun | None:
     if prepared is None:
         return None
     ends, ready, frozen_theta, frozen_atr, obs_val, obs_row, obs_at, scale_to_display = prepared
-    result, ev_i, ev_f = _run_detector(
+    result, piv_kind, piv_row, piv_conf_obs, piv_confirmed_ns = _run_detector(
         ends, ready, frozen_theta, frozen_atr, obs_val, obs_row, obs_at, scale_to_display
     )
     return CachedPivotRun(
@@ -576,13 +570,11 @@ def _build_cached_run(prepared) -> CachedPivotRun | None:
         ready=ready,
         frozen_theta=frozen_theta,
         obs_val=obs_val,
-        obs_row=obs_row,
-        obs_at=obs_at,
-        ev_kind=ev_i[:, swings.E_KIND].copy(),
-        ev_row=ev_i[:, swings.E_ROW].copy(),
-        ev_at=ev_i[:, swings.E_AT].copy(),
-        ev_level=ev_f[:, swings.X_LEVEL].copy(),
-        ev_theta=ev_f[:, swings.X_THETA].copy(),
+        obs_row=obs_row.astype(np.int32, copy=False),
+        piv_kind=piv_kind,
+        piv_row=piv_row,
+        piv_conf_obs=piv_conf_obs,
+        piv_confirmed_ns=piv_confirmed_ns,
         scale_to_display=scale_to_display,
         result=result,
     )

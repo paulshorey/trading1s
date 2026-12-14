@@ -377,7 +377,7 @@ class Dataset:
             out["condition"] = conditions.text(clauses)
         return out
 
-    def pivots(self, start, end, frame, series="price", limit=600):
+    def pivots(self, start, end, frame, series="price", limit=600, *, keep="head"):
         if end <= start:
             raise ValueError("Invalid pivot range")
         if frame not in (1, 15, 60):
@@ -386,6 +386,8 @@ class Dataset:
             raise ValueError("Choose price or rsi series")
         if limit < 1:
             raise ValueError("Invalid pivot limit")
+        if keep not in ("head", "tail"):
+            raise ValueError("Choose keep 'head' or 'tail'")
         start_ns = int(start) * SECOND
         end_ns = int(end) * SECOND
         keys = (f"{series}_high_{frame}", f"{series}_low_{frame}")
@@ -407,7 +409,7 @@ class Dataset:
             available_days += 1
             if not meta.get("symbol"):
                 continue
-            cutoff_t = items[-1]["confirmed_t"] if len(items) >= limit else None
+            cutoff_t = items[-1]["confirmed_t"] if keep == "head" and len(items) >= limit else None
             added = False
             for side, key in (("high", keys[0]), ("low", keys[1])):
                 recs = loaded.get(key)
@@ -427,7 +429,8 @@ class Dataset:
                     if len(matched) == 0:
                         continue
                 if len(matched) > limit:
-                    order = np.lexsort((matched["extreme_ns"], matched["confirmed_ns"]))[:limit]
+                    order = np.lexsort((matched["extreme_ns"], matched["confirmed_ns"]))
+                    order = order[:limit] if keep == "head" else order[-limit:]
                     matched = matched[order]
                 for rec in matched:
                     cls_val = int(rec["classification"])
@@ -449,7 +452,10 @@ class Dataset:
             if added:
                 items.sort(key=_pivot_key)
                 if len(items) > limit:
-                    del items[limit:]
+                    if keep == "head":
+                        del items[limit:]
+                    else:
+                        del items[:-limit]
         available = (
             available_days > 0
             if overlapping > 0

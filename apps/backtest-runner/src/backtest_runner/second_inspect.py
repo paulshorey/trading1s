@@ -784,10 +784,7 @@ def inspect_window(
             trend_obj = payload.get("trend")
             latest_trend = None
             if isinstance(trend_obj, dict) and trend_obj.get("v"):
-                for val in reversed(trend_obj["v"]):
-                    if val is not None:
-                        latest_trend = val
-                        break
+                latest_trend = trend_obj["v"][-1]
             return dict(
                 series=payload["series"],
                 frame=payload["frame"],
@@ -812,6 +809,7 @@ def inspect_window(
                     series="price",
                     sensitivity=eff_sens,
                     limit=120,
+                    keep="tail",
                 )
             )
         if dpv_val is not None:
@@ -824,6 +822,7 @@ def inspect_window(
                     series=dpv_val,
                     sensitivity=eff_sens,
                     limit=120,
+                    keep="tail",
                 )
             )
 
@@ -1131,6 +1130,12 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
 
     pivots_map = report.get("pivots") or {}
     if pivots_map:
+        multi_day = (m.get("start_utc") or "")[:10] != (m.get("end_utc") or "")[:10]
+
+        def _fmt_piv_ts(utc_text: str | None) -> str:
+            text = utc_text or ""
+            return text[:19] if multi_day else text[11:19]
+
         lines.append("")
         lines.append("### Causal Pivots")
         for key, pdata in pivots_map.items():
@@ -1148,7 +1153,9 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             parts: list[str] = []
             if items:
                 shown = items[-12:]
-                prefix = f"(+{len(items) - len(shown)} earlier) " if len(items) > len(shown) else ""
+                total_count = int(pdata.get("total", len(items)))
+                omitted = max(0, total_count - len(shown))
+                prefix = f"(+{omitted} earlier) " if omitted > 0 else ""
                 seq_items = []
                 for p in shown:
                     cls_v = p.get("classification")
@@ -1159,8 +1166,8 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
                         tag = "EH" if is_high else "EL"
                     else:
                         tag = ("H" if cls_v > 0 else "L") + ("H" if is_high else "L")
-                    ext_s = (p.get("extreme_utc") or "")[11:19]
-                    conf_s = (p.get("confirmed_utc") or "")[11:19]
+                    ext_s = _fmt_piv_ts(p.get("extreme_utc"))
+                    conf_s = _fmt_piv_ts(p.get("confirmed_utc"))
                     seq_items.append(
                         f"{tag} `{_fmt_num(p.get('level'), digits)}` @ `{ext_s}` (conf `{conf_s}`)"
                     )
@@ -1170,10 +1177,12 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             prov = pdata.get("provisional")
             if isinstance(prov, dict) and prov.get("level") is not None:
                 pct = round(max(0.0, min(1.0, float(prov.get("progress") or 0.0))) * 100)
-                ext_s = (prov.get("extreme_utc") or "")[11:19]
+                ext_s = _fmt_piv_ts(prov.get("extreme_utc"))
+                rem = prov.get("reversal_remaining")
+                rem_note = f"; rem `{_fmt_num(rem, digits)}`" if rem is not None else ""
                 parts.append(
                     f"developing {prov['side']} `{_fmt_num(prov['level'], digits)}` @ `{ext_s}` "
-                    f"({pct}% to confirm)"
+                    f"({pct}% max rev to confirm{rem_note})"
                 )
             if pdata.get("latest_trend") is not None:
                 tr = int(pdata["latest_trend"])

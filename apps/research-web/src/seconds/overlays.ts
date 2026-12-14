@@ -180,18 +180,21 @@ export function pivotOverlayLayers(
   }
   const provSegments: Segment[] = [];
   const provMarkers: Marker[] = [];
+  const provAsofT =
+    provisional?.asof_t !== undefined && Number.isFinite(provisional.asof_t)
+      ? Math.floor(provisional.asof_t)
+      : null;
   if (
     provisional &&
     provisional.level !== null &&
     Number.isFinite(provisional.level) &&
     provisional.extreme_t <= cutoff &&
+    provAsofT !== null &&
+    provAsofT <= cutoff &&
     (!provisional.symbol ||
       symbolMatchesAt(symbolSpans, provisional.extreme_t, provisional.symbol))
   ) {
-    const asofT =
-      provisional.asof_t !== undefined
-        ? Math.min(cutoff, Math.floor(provisional.asof_t))
-        : cutoff;
+    const asofT = provAsofT;
     const knownAt = Math.max(provisional.extreme_t, asofT);
     const pct = Math.round(
       Math.max(0, Math.min(1, provisional.progress)) * 100,

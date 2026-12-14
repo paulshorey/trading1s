@@ -329,10 +329,8 @@ function content(
       legend: hasDerivedPivots
         ? () => [
             {
-              label: `pivots (raw ${pivotSensitivity}×)`,
-              value: derivedProvisional
-                ? `${derivedProvisional.side === "high" ? "~H" : "~L"} ${Math.round(Math.max(0, Math.min(1, derivedProvisional.progress)) * 100)}%`
-                : `${derivedPivotRecords.length}`,
+              label: `pivots (${pivotSensitivity}×)`,
+              value: "raw on-demand",
               color: "#c9a0ff",
             },
           ]

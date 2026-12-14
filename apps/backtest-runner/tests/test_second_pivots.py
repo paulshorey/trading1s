@@ -430,7 +430,8 @@ def test_second_inspect_includes_fast_and_derived_pivots_markdown(tmp_path):
     assert "**Price (15m, 0.5×):**" in md
     assert "**`rsi_60` (raw, 0.5×):**" in md
     assert "developing " in md
-    assert "% to confirm)" in md
+    assert "% max rev to confirm" in md
+    assert "; rem `" in md
 
     # Also test direct Python inspect_window call without pv (only dpv).
     direct = second_inspect.inspect_window(
@@ -447,4 +448,449 @@ def test_second_inspect_includes_fast_and_derived_pivots_markdown(tmp_path):
     assert list(direct["pivots"].keys()) == ["mom_60"]
     direct_md = second_inspect.format_inspect_markdown(direct)
     assert "**`mom_60` (raw, 0.25×):**" in direct_md
-    assert "% to confirm)" in direct_md
+    assert "% max rev to confirm" in direct_md
+
+
+def _build_custom_store(
+    tmp_path,
+    *,
+    product: str,
+    tick: int,
+    day_specs: list[tuple],
+    sidecar_builder=None,
+):
+    """Build a synthetic multi-day one-second store for targeted regression fixtures."""
+    root = tmp_path / f"seconds_{product}"
+    days = {}
+    starts = {}
+    ordinal = 1
+    for day, dt_start, raw, rsi_60, mom_60, status, symbol, delivery in day_specs:
+        n = len(raw)
+        start_s = int(dt_start.timestamp())
+        starts[day] = start_s
+        folder = root / product / day
+        folder.mkdir(parents=True)
+        rows_path = folder / "rows.npz"
+        np.savez(
+            rows_path,
+            raw=raw,
+            candle_1m=raw.copy(),
+            rsi_15=rsi_60.copy(),
+            rsi_60=rsi_60,
+            mom_60=mom_60,
+        )
+        piv_path = folder / "pivots.npz"
+        empty = np.empty(0, dtype=RECORD)
+        if sidecar_builder is not None:
+            sidecar_map = sidecar_builder(day, start_s, n, status)
+        else:
+            sidecar_map = {
+                "price_high_15": empty,
+                "price_low_15": empty,
+                "price_high_1": empty,
+                "price_low_1": empty,
+                "rsi_high_15": empty,
+                "rsi_low_15": empty,
+            }
+        np.savez(piv_path, **sidecar_map)
+        days[day] = dict(
+            day=day,
+            id=day,
+            rows_sha=digest(rows_path),
+            pivots_sha=digest(piv_path),
+            segments=[[start_s * SECOND, (start_s + n) * SECOND]],
+            first=ordinal,
+            symbol=symbol,
+            delivery=delivery,
+            status=status,
+            reason="retain",
+            previous=None,
+            pending=None,
+            first_other_opens={},
+            tick=tick,
+            warmed=[],
+        )
+        ordinal += n
+    features = {
+        "rsi_15": dict(unit="index", description="15m RSI", readiness="15 closes"),
+        "rsi_60": dict(unit="index", description="60m RSI", readiness="15 closes"),
+        "mom_60": dict(unit="atr", description="60m momentum", readiness="Valid endpoints"),
+    }
+    seal = dict(
+        format=FORMAT,
+        product=product,
+        edition=second_data.calendar_edition(),
+        days=days,
+        features=features,
+    )
+    pin = fingerprint(seal)
+    (root / product / (pin + ".json")).write_text(json.dumps(seal))
+    (root / product / "current").write_text(pin)
+    return root, {product: pin}, starts
+
+
+def test_canonical_delivery_history_viewport_invariance(tmp_path):
+    """Same decision second must produce identical pivots, provisional, and trend on zoom/pan."""
+    second_pivots.clear_cache()
+    tick = int(0.1 * PX)
+    # 5 consecutive active dates of one GC delivery, including an early close on Day 3.
+    day_defs = [
+        ("2021-11-15", datetime(2021, 11, 15, 14, 0, tzinfo=UTC), 3600, 1800.0, 4.0),
+        ("2021-11-16", datetime(2021, 11, 16, 14, 0, tzinfo=UTC), 3600, 1804.0, 8.0),
+        ("2021-11-17", datetime(2021, 11, 17, 14, 0, tzinfo=UTC), 1800, 1808.0, 2.5),  # early close
+        ("2021-11-18", datetime(2021, 11, 18, 14, 0, tzinfo=UTC), 3600, 1810.0, 3.0),
+        ("2021-11-19", datetime(2021, 11, 19, 14, 0, tzinfo=UTC), 3600, 1812.0, 3.5),
+    ]
+    specs = []
+    for day, dt_start, n, base_px, amp in day_defs:
+        t = np.arange(n, dtype=np.float64)
+        wave = amp * np.sin(2.0 * np.pi * t / 420.0) + 1.2 * np.cos(2.0 * np.pi * t / 120.0)
+        close_px = np.rint((base_px + wave) * (PX / tick)).astype(np.int64) * tick
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, 0] = np.r_[close_px[0], close_px[:-1]]
+        raw[:, 3] = close_px
+        raw[:, 1] = np.maximum(raw[:, 0], raw[:, 3]) + 2 * tick
+        raw[:, 2] = np.minimum(raw[:, 0], raw[:, 3]) - 2 * tick
+        raw[:, 4] = 8
+        rsi_60 = 50.0 + 20.0 * np.sin(2.0 * np.pi * t / 480.0)
+        mom_60 = 2.0 * np.sin(2.0 * np.pi * t / 480.0)
+        specs.append((day, dt_start, raw, rsi_60, mom_60, "active", "GCZ1", "2021-12"))
+
+    root, pins, starts = _build_custom_store(tmp_path, product="GC", tick=tick, day_specs=specs)
+    day5 = starts["2021-11-19"]
+    end_t = day5 + 3200
+    ds = second_data.Dataset(root, "GC", pins)
+
+    # Query Day 5 only, Days 4-5, Days 3-5, and Days 1-5 ending at the exact same timestamp.
+    window_starts = [
+        starts["2021-11-19"],
+        starts["2021-11-18"],
+        starts["2021-11-17"],
+        starts["2021-11-15"],
+    ]
+    results = []
+    for ws in window_starts:
+        res = second_pivots.window_pivots(
+            ds, ws, end_t, frame=1, series="price", sensitivity=0.5, limit=5000
+        )
+        results.append(res)
+
+    # Cold-cache repetition must also match bit-for-bit.
+    second_pivots.clear_cache()
+    cold_day5 = second_pivots.window_pivots(
+        ds, day5, end_t, frame=1, series="price", sensitivity=0.5, limit=5000
+    )
+    results.append(cold_day5)
+
+    ref_pivs = results[0]["pivots"]
+    ref_prov = results[0]["provisional"]
+    ref_trend_last = results[0]["trend"]["v"][-1]
+    assert len(ref_pivs) >= 6
+    assert ref_prov is not None
+
+    for res in results[1:]:
+        day5_pivs = [p for p in res["pivots"] if p["confirmed_t"] > day5]
+        assert day5_pivs == ref_pivs
+        assert res["provisional"] == ref_prov
+        assert res["trend"]["v"][-1] == ref_trend_last
+        # Every trend timestamp in Day 5 present in both must agree exactly.
+        ref_map = dict(zip(results[0]["trend"]["t"], results[0]["trend"]["v"], strict=True))
+        for tv, vv in zip(res["trend"]["t"], res["trend"]["v"], strict=True):
+            if tv in ref_map:
+                assert vv == ref_map[tv]
+
+
+def test_fractional_tick_6j_precision_preserved(tmp_path):
+    """Real 6J tick size (0.0000005) and odd ticks must survive API and Markdown serialization."""
+    second_pivots.clear_cache()
+    tick = 500  # 0.0000005 in PX=1e9 fixed point
+    n = 1500
+    # Steady 1-tick bars during warmup -> 1m ATR(14) = 1 tick -> 1-tick threshold (0.0000005)!
+    base_ticks = 17_501  # 17501 * 0.0000005 = 0.0087505 (odd 7th decimal!)
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, 0] = base_ticks * tick
+    raw[:, 1] = (base_ticks + 1) * tick
+    raw[:, 2] = base_ticks * tick
+    raw[:, 3] = base_ticks * tick
+    raw[:, 4] = 5
+    # Create clean swings landing on odd 7th-decimal ticks (0.0087505 / 0.0087525 / 0.0087495).
+    raw[1000:1050, 0:4] = (base_ticks + 4) * tick  # 0.0087525
+    raw[1050:1100, 0:4] = (base_ticks - 2) * tick  # 0.0087495
+    raw[1100:1150, 0:4] = (base_ticks + 6) * tick  # 0.0087535
+    raw[1150:1200, 0:4] = (base_ticks + 2) * tick  # 0.0087515
+    # End with a developing high at 0.0087545 and threshold = 0.0000005 (or small fractional tick).
+    raw[1200:1250, 0:4] = (base_ticks + 8) * tick  # 0.0087545
+    raw[1250:, 0:4] = (base_ticks + 8) * tick
+    rsi_60 = np.full(n, 50.0, dtype=np.float64)
+    mom_60 = np.zeros(n, dtype=np.float64)
+
+    root, pins, starts = _build_custom_store(
+        tmp_path,
+        product="6J",
+        tick=tick,
+        day_specs=[
+            (
+                "2021-11-19",
+                datetime(2021, 11, 19, 14, 0, tzinfo=UTC),
+                raw,
+                rsi_60,
+                mom_60,
+                "active",
+                "6JZ1",
+                "2021-12",
+            )
+        ],
+    )
+    day1 = starts["2021-11-19"]
+
+    resp = second_data.route(
+        "pivots",
+        {
+            "product": ["6J"],
+            "start": [str(day1 + 950)],
+            "end": [str(day1 + 1260)],
+            "frame": ["1"],
+            "series": ["price"],
+            "sensitivity": ["0.25"],
+            "pins": [json.dumps(pins)],
+        },
+        root=root,
+    )
+    assert resp["available"] is True
+    assert len(resp["pivots"]) >= 3
+    # Odd 7th-decimal prices and 1-tick thresholds (0.0000005) must NOT round to 6 decimals or 0.
+    levels = [p["level"] for p in resp["pivots"]]
+    thresholds = [p["threshold"] for p in resp["pivots"]]
+    assert any(abs(lvl - 0.0087525) < 1e-12 for lvl in levels), levels
+    assert any(abs(lvl - 0.0087495) < 1e-12 for lvl in levels), levels
+    assert all(th is not None and th >= 0.0000005 - 1e-12 for th in thresholds), thresholds
+    assert any(abs(th - 0.0000005) < 1e-12 for th in thresholds), thresholds
+    prov = resp["provisional"]
+    assert prov is not None
+    assert prov["level"] == pytest.approx(0.0087545, abs=1e-12)
+    assert prov["threshold"] >= 0.0000005 - 1e-12
+
+    insp = second_inspect.inspect_window(
+        root,
+        "6J",
+        day1 + 950,
+        day1 + 1260,
+        ["rsi_60"],
+        pins=pins,
+        pivots=1,
+        pivot_sensitivity=0.25,
+        include_events=False,
+    )
+    md = second_inspect.format_inspect_markdown(insp)
+    assert "0.0087525" in md
+    assert "0.0087545" in md
+
+
+def test_inspect_tail_confirmations_and_multiday_timestamps(tmp_path):
+    """AI snapshots must show the latest confirmations and exact omitted count for both sources."""
+    second_pivots.clear_cache()
+    tick = int(0.1 * PX)
+    # Two consecutive active days with rapid 1m oscillations generating >150 computed confirmations
+    # and >150 sidecar confirmations.
+    day_defs = [
+        ("2021-11-18", datetime(2021, 11, 18, 14, 0, tzinfo=UTC), 3600),
+        ("2021-11-19", datetime(2021, 11, 19, 14, 0, tzinfo=UTC), 3600),
+    ]
+    specs = []
+    for day, dt_start, n in day_defs:
+        t = np.arange(n, dtype=np.float64)
+        # Rapid 20-second oscillations after warmup generate ~150+ 1m/0.25x pivots per day.
+        wave = 2.0 * np.sin(2.0 * np.pi * t / 20.0)
+        close_px = np.rint((1800.0 + wave) * (PX / tick)).astype(np.int64) * tick
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, 0] = np.r_[close_px[0], close_px[:-1]]
+        raw[:, 3] = close_px
+        raw[:, 1] = np.maximum(raw[:, 0], raw[:, 3]) + tick
+        raw[:, 2] = np.minimum(raw[:, 0], raw[:, 3]) - tick
+        raw[:, 4] = 10
+        rsi_60 = 50.0 + 20.0 * np.sin(2.0 * np.pi * t / 40.0)
+        mom_60 = 2.0 * np.sin(2.0 * np.pi * t / 40.0)
+        specs.append((day, dt_start, raw, rsi_60, mom_60, "active", "GCZ1", "2021-12"))
+
+    def _many_sidecars(day, start_s, n, status):
+        # 80 highs + 80 lows per day = 320 total sidecar pivots across the 2 days.
+        hi_rows = [
+            (
+                (start_s + 20 + k * 40) * SECOND,
+                (start_s + 10 + k * 40) * SECOND,
+                (start_s + 20 + k * 40) * SECOND,
+                1805.0 + k * 0.01,
+                1.0,
+                1,
+            )
+            for k in range(80)
+        ]
+        lo_rows = [
+            (
+                (start_s + 40 + k * 40) * SECOND,
+                (start_s + 30 + k * 40) * SECOND,
+                (start_s + 40 + k * 40) * SECOND,
+                1795.0 - k * 0.01,
+                1.0,
+                -1,
+            )
+            for k in range(80)
+        ]
+        empty = np.empty(0, dtype=RECORD)
+        return {
+            "price_high_1": np.array(hi_rows, dtype=RECORD),
+            "price_low_1": np.array(lo_rows, dtype=RECORD),
+            "price_high_15": empty,
+            "price_low_15": empty,
+            "rsi_high_15": empty,
+            "rsi_low_15": empty,
+        }
+
+    root, pins, starts = _build_custom_store(
+        tmp_path, product="GC", tick=tick, day_specs=specs, sidecar_builder=_many_sidecars
+    )
+    start_t = starts["2021-11-18"]
+    end_t = starts["2021-11-19"] + 3600
+    ds = second_data.Dataset(root, "GC", pins)
+
+    # 1) Computed source (0.25x): verify tail confirmations + exact omitted count + full dates.
+    all_comp = second_pivots.window_pivots(
+        ds, start_t, end_t, frame=1, series="price", sensitivity=0.25, limit=5000
+    )
+    assert all_comp["total"] > 120
+    insp_comp = second_inspect.inspect_window(
+        root,
+        "GC",
+        start_t,
+        end_t,
+        ["rsi_60"],
+        pins=pins,
+        pivots=1,
+        pivot_sensitivity=0.25,
+        include_events=False,
+    )
+    comp_summary = insp_comp["pivots"]["price"]
+    assert comp_summary["total"] == all_comp["total"]
+    assert comp_summary["truncated"] is True
+    assert len(comp_summary["pivots"]) == 120
+    assert comp_summary["pivots"][-1]["confirmed_t"] == all_comp["pivots"][-1]["confirmed_t"]
+    md_comp = second_inspect.format_inspect_markdown(insp_comp)
+    assert f"(+{all_comp['total'] - 12} earlier)" in md_comp
+    assert "2021-11-19 " in md_comp
+
+    # 2) Sidecar source (1.0x): verify tail confirmations + exact omitted count + full dates.
+    all_side = second_pivots.window_pivots(
+        ds, start_t, end_t, frame=1, series="price", sensitivity=1.0, limit=5000
+    )
+    assert all_side["total"] == 320
+    insp_side = second_inspect.inspect_window(
+        root,
+        "GC",
+        start_t,
+        end_t,
+        ["rsi_60"],
+        pins=pins,
+        pivots=1,
+        pivot_sensitivity=1.0,
+        include_events=False,
+    )
+    side_summary = insp_side["pivots"]["price"]
+    assert side_summary["total"] == 320
+    assert side_summary["truncated"] is True
+    assert len(side_summary["pivots"]) == 120
+    assert side_summary["pivots"][-1]["confirmed_t"] == all_side["pivots"][-1]["confirmed_t"]
+    md_side = second_inspect.format_inspect_markdown(insp_side)
+    assert "(+308 earlier)" in md_side
+    assert "2021-11-19 " in md_side
+
+
+def test_inspect_trend_resets_at_roll_exclusion_and_incoming_warmup(tmp_path):
+    """Snapshot latest_trend must be None (not stale prior delivery trend) at roll/warmup resets."""
+    second_pivots.clear_cache()
+    root, pins, starts = _build_multi_day_store(tmp_path)
+    day2 = starts["2021-11-19"]
+    day3 = starts["2021-11-22"]  # pre_roll
+    day5 = starts["2021-11-24"]  # active GCG2 (first 12,600s is warmup -> trend undefined)
+
+    # Ending inside pre_roll exclusion after an active GCZ1 session.
+    at_roll = second_inspect.inspect_window(
+        root,
+        "GC",
+        day2,
+        day3 + 600,
+        ["rsi_60"],
+        pins=pins,
+        pivots=15,
+        pivot_sensitivity=0.5,
+        derived_pivots="rsi_60",
+        include_events=False,
+    )
+    assert at_roll["pivots"]["price"]["latest_trend"] is None
+    assert at_roll["pivots"]["price"]["provisional"] is None
+    assert at_roll["pivots"]["rsi_60"]["latest_trend"] is None
+    roll_md = second_inspect.format_inspect_markdown(at_roll)
+    assert "trend `" not in roll_md
+
+    # Ending inside incoming GCG2 warmup before GCG2 establishes its own trend.
+    at_warmup = second_inspect.inspect_window(
+        root,
+        "GC",
+        day2,
+        day5 + 600,
+        ["rsi_60"],
+        pins=pins,
+        pivots=15,
+        pivot_sensitivity=0.5,
+        include_events=False,
+    )
+    assert at_warmup["pivots"]["price"]["latest_trend"] is None
+    warmup_md = second_inspect.format_inspect_markdown(at_warmup)
+    assert "trend `" not in warmup_md
+
+
+def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
+    """window_pivots must preserve detector wick order when confirmations share a timestamp."""
+    second_pivots.clear_cache()
+    tick = int(0.1 * PX)
+    n = 1000
+    raw = np.zeros((n, 6), dtype=np.int64)
+    raw[:, 0] = 1000 * tick
+    raw[:, 1] = 1010 * tick
+    raw[:, 2] = 990 * tick
+    raw[:, 3] = 1000 * tick
+    raw[:, 4] = 5
+    raw[900:, 0:4] = 1000 * tick
+    raw[920, 0:4] = [1005 * tick, 1020 * tick, 1005 * tick, 1020 * tick]
+    raw[921, 0:4] = [1020 * tick, 1020 * tick, 1000 * tick, 1000 * tick]
+    # Up-close bar confirming Low then High at the exact same timestamp (row 925).
+    raw[925, 0:4] = [990 * tick, 1030 * tick, 980 * tick, 1005 * tick]
+    rsi_60 = np.full(n, 50.0, dtype=np.float64)
+    mom_60 = np.zeros(n, dtype=np.float64)
+
+    root, pins, starts = _build_custom_store(
+        tmp_path,
+        product="GC",
+        tick=tick,
+        day_specs=[
+            (
+                "2021-11-19",
+                datetime(2021, 11, 19, 14, 0, tzinfo=UTC),
+                raw,
+                rsi_60,
+                mom_60,
+                "active",
+                "GCZ1",
+                "2021-12",
+            )
+        ],
+    )
+    day1 = starts["2021-11-19"]
+    ds = second_data.Dataset(root, "GC", pins)
+    res = second_pivots.window_pivots(
+        ds, day1 + 910, day1 + 926, frame=1, series="price", sensitivity=0.5
+    )
+    same_bar = [p for p in res["pivots"] if p["confirmed_t"] == day1 + 926]
+    assert len(same_bar) == 2
+    assert [p["side"] for p in same_bar] == ["low", "high"]
+    assert res["provisional"] is not None
+    assert res["provisional"]["side"] == "low"

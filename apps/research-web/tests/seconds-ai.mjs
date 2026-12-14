@@ -4436,6 +4436,7 @@ try {
     };
   });
   try {
+    let forceStaleProvisional = false;
     await provPage.route("**/api/seconds/pivots*", async (route) => {
       const url = new URL(route.request().url());
       if (url.searchParams.get("series") === "rsi_60") {
@@ -4471,7 +4472,7 @@ try {
                   ]
                 : [],
             provisional:
-              endT >= day1Start + 44
+              forceStaleProvisional || endT >= day1Start + 44
                 ? {
                     side: "high",
                     day: "2021-11-22",
@@ -4515,6 +4516,57 @@ try {
         texts.includes("rsi_60_pivots")
       );
     });
+    // Live backward drag on the SAME mounted chart to a cutoff strictly AFTER extreme_t (+38)
+    // and strictly BEFORE asof_t (+44), while keeping the stale asof_t=+44 response active:
+    // neither the diamond marker nor the derived-pane legend may disclose `~H 72%` mid-drag
+    // or after settle.
+    forceStaleProvisional = true;
+    const provCanvas = provPage.locator(".plot canvas").last();
+    const provBox = await provCanvas.boundingBox();
+    if (!provBox) {
+      failures.push("provPage canvas boundingBox missing");
+    } else {
+      const plotW = provBox.width - 64;
+      const midY = provBox.y + provBox.height * 0.5;
+      // Current span is 40s ([+10, +50]); dragging right by 22% shifts view back ~9s to [+1, +41],
+      // which lies strictly between extreme_t (+38) and asof_t (+44).
+      await provPage.mouse.move(provBox.x + plotW * 0.4, midY);
+      await provPage.mouse.down();
+      await provPage.mouse.move(provBox.x + plotW * 0.62, midY, { steps: 4 });
+      await provPage.evaluate(() => {
+        window.__provTexts = [];
+      });
+      await provPage.mouse.move(provBox.x + plotW * 0.63, midY, { steps: 1 });
+      await provPage.waitForTimeout(50);
+      const midDragTexts = await provPage.evaluate(() => [
+        ...window.__provTexts,
+      ]);
+      if (midDragTexts.some((t) => t.includes("~H 72%"))) {
+        failures.push(
+          `live backward drag disclosed future provisional state (~H 72%) before settle: ${JSON.stringify(midDragTexts)}`,
+        );
+      }
+      await provPage.evaluate(() => {
+        window.__provTexts = [];
+      });
+      await provPage.mouse.up();
+      await provPage.waitForTimeout(260);
+      const settledB = await provPage.evaluate(() =>
+        Number(new URLSearchParams(location.hash.slice(1)).get("b")),
+      );
+      const settledTexts = await provPage.evaluate(() => [
+        ...window.__provTexts,
+      ]);
+      if (
+        !(settledB > day1Start + 38 && settledB < day1Start + 44) ||
+        settledTexts.some((t) => t.includes("~H 72%"))
+      ) {
+        failures.push(
+          `settled backward drag leaked stale asof_t=+44 provisional (b=${settledB}, target=(${day1Start + 38},${day1Start + 44}), texts=${JSON.stringify(settledTexts)})`,
+        );
+      }
+    }
+    forceStaleProvisional = false;
     // Navigate to an earlier cutoff (+35, before provisional extreme_t +38): `~H 72%` must vanish.
     await provPage.goto("about:blank");
     await provPage.evaluate(() => {
