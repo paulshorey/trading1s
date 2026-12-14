@@ -483,25 +483,28 @@ export function Explorer({
   const sessions = timeline.sessions;
   const { axis, hash, initial } = useTimelineView(sessions, initialHash);
   const [view, setView] = useState<View>(initial);
-  const [selected, setSelected] = useState(() => {
+  const initialSelection = useMemo(() => {
     const base = [
       ...new Set(
         (hash.has("c") ? (hash.get("c") ?? "") : "rsi_15,mom_60")
           .split(",")
           .filter((k) => k in timeline.features),
       ),
-    ];
-    const dpv = parseDerivedPivotSeries(hash.get("dpv"));
-    if (
-      dpv &&
-      dpv in timeline.features &&
-      !base.includes(dpv) &&
-      base.length < 24
-    ) {
-      base.push(dpv);
+    ].slice(0, 24);
+    const rawDpv = parseDerivedPivotSeries(hash.get("dpv"));
+    let dpv: DerivedPivotSeries = rawDpv;
+    if (rawDpv && rawDpv in timeline.features && !base.includes(rawDpv)) {
+      if (base.length < 24) {
+        base.push(rawDpv);
+      } else {
+        dpv = "";
+      }
     }
-    return base;
-  });
+    return { base, dpv };
+  }, [hash, timeline.features]);
+  const [selected, setSelected] = useState<string[]>(
+    () => initialSelection.base,
+  );
   const [cursor, setCursor] = useState<number | null>(null);
   const [rawPinned, setPinned] = useState<number | null>(() => {
     const v = Number(hash.get("at"));
@@ -523,8 +526,8 @@ export function Explorer({
   const [pivotSensitivity, setPivotSensitivity] = useState<PivotSensitivity>(
     () => parsePivotSensitivity(hash.get("pvs")),
   );
-  const [derivedPivots, setDerivedPivots] = useState<DerivedPivotSeries>(() =>
-    parseDerivedPivotSeries(hash.get("dpv")),
+  const [derivedPivots, setDerivedPivots] = useState<DerivedPivotSeries>(
+    () => initialSelection.dpv,
   );
   const [replayRun, setReplayRun] = useState(() => hash.get("run") ?? "");
   const [replayNonce, setReplayNonce] = useState(1);
@@ -1027,23 +1030,34 @@ export function Explorer({
       ? hoverCandidate
       : undefined;
 
-  const toggle = (name: string) =>
-    setSelected((s) =>
-      s.includes(name)
-        ? s.filter((k) => k !== name)
-        : s.length < 24
-          ? [...s, name]
-          : s,
-    );
+  const toggle = (name: string) => {
+    if (selected.includes(name)) {
+      setSelected((s) => s.filter((k) => k !== name));
+      if (derivedPivots === name) {
+        setDerivedPivots("");
+      }
+    } else if (selected.length < 24) {
+      setSelected((s) => [...s, name]);
+    }
+  };
 
   function selectDerivedPivots(next: DerivedPivotSeries) {
+    if (!next) {
+      setFlash("");
+      setDerivedPivots("");
+      return;
+    }
+    if (next in timeline.features && !selected.includes(next)) {
+      if (selected.length >= 24) {
+        setFlash(
+          `Remove an input before enabling ${next} pivots (24-input limit).`,
+        );
+        return;
+      }
+      setSelected((s) => (s.includes(next) ? s : [...s, next]));
+    }
     setFlash("");
     setDerivedPivots(next);
-    if (next && next in timeline.features) {
-      setSelected((s) =>
-        s.includes(next) || s.length >= 24 ? s : [...s, next],
-      );
-    }
   }
 
   function liveCutoff() {

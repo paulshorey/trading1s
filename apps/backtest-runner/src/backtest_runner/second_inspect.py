@@ -1155,6 +1155,8 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
                 omitted = max(0, total_count - len(shown))
                 prefix = f"(+{omitted} earlier) " if omitted > 0 else ""
                 seq_items = []
+                show_contract = len({p.get("symbol") for p in shown if p.get("symbol")}) > 1
+                prev_sym: str | None = None
                 for p in shown:
                     cls_v = p.get("classification")
                     is_high = p.get("side") == "high"
@@ -1166,8 +1168,14 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
                         tag = ("H" if cls_v > 0 else "L") + ("H" if is_high else "L")
                     ext_s = _fmt_piv_ts(p.get("extreme_utc"))
                     conf_s = _fmt_piv_ts(p.get("confirmed_utc"))
+                    sym = p.get("symbol")
+                    sym_prefix = ""
+                    if show_contract and sym and sym != prev_sym:
+                        sym_prefix = f"[{sym}] "
+                        prev_sym = sym
                     seq_items.append(
-                        f"{tag} `{_fmt_num(p.get('level'), digits)}` @ `{ext_s}` (conf `{conf_s}`)"
+                        f"{sym_prefix}{tag} `{_fmt_num(p.get('level'), digits)}` @ `{ext_s}` "
+                        f"(conf `{conf_s}`)"
                     )
                 parts.append(prefix + " → ".join(seq_items))
             else:

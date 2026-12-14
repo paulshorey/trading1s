@@ -4771,6 +4771,141 @@ try {
     .getByRole("button", { name: "Close" })
     .click();
 
+  // Unchecking the underlying `rsi_60` input while `dpv=rsi_60` is active must disable
+  // `derivedPivots`, drop `dpv` from the URL hash, and save/reopen an annotation without
+  // silently re-adding `rsi_60`.
+  await page.getByLabel("Derived pivots").selectOption("rsi_60");
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return (
+      h.get("dpv") === "rsi_60" &&
+      (h.get("c") || "").split(",").includes("rsi_60")
+    );
+  });
+  await page
+    .locator("#selected-inputs label", { hasText: /^rsi_60$/ })
+    .locator('input[type="checkbox"]')
+    .click();
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return !h.has("dpv") && !(h.get("c") || "").split(",").includes("rsi_60");
+  });
+  const dpvAfterUncheck = await page.getByLabel("Derived pivots").inputValue();
+  if (dpvAfterUncheck !== "") {
+    failures.push(
+      `unchecking rsi_60 did not disable Derived pivots (value=${dpvAfterUncheck})`,
+    );
+  }
+  await page.getByRole("button", { name: /^Tags \(/ }).click();
+  await page.getByLabel("Pattern tag").fill("fast_pivot_case");
+  await page.getByLabel("Pattern note").fill("After unchecking rsi_60");
+  const saveUncheckedAnn = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/annotations") &&
+      r.request().method() === "POST" &&
+      r.status() === 200,
+  );
+  await page
+    .getByRole("button", { name: /^Tag (view end|pinned second)$/ })
+    .click();
+  const savedUnchecked = await saveUncheckedAnn.then((r) => r.json());
+  if (
+    savedUnchecked.derived_pivots ||
+    savedUnchecked.columns.includes("rsi_60") ||
+    savedUnchecked.explorer_url.includes("dpv=")
+  ) {
+    failures.push(
+      `annotation after unchecking rsi_60 retained stale derived state: ${JSON.stringify(savedUnchecked)}`,
+    );
+  }
+  await page
+    .locator(".ai-ann-jump", { hasText: "After unchecking rsi_60" })
+    .click();
+  await page.waitForTimeout(150);
+  const reopenedHash = await page.evaluate(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return { dpv: h.get("dpv"), cols: (h.get("c") || "").split(",") };
+  });
+  if (reopenedHash.dpv || reopenedHash.cols.includes("rsi_60")) {
+    failures.push(
+      `reopening unchecked annotation re-added rsi_60 or dpv: ${JSON.stringify(reopenedHash)}`,
+    );
+  }
+  const delUnchecked = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/annotations") &&
+      r.request().method() === "DELETE" &&
+      r.status() === 200,
+  );
+  await page
+    .locator(".ai-ann-row", { hasText: "After unchecking rsi_60" })
+    .first()
+    .locator(".ai-ann-del")
+    .click();
+  await delUnchecked;
+  await page
+    .locator(".ai-drawer")
+    .getByRole("button", { name: "Close" })
+    .click();
+
+  // Selecting a derived pivot series at the 24-input limit must keep the previous selection
+  // and explain the limit instead of enabling an inconsistent overlay without its pane.
+  const limitPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  limitPage.on("pageerror", (error) =>
+    failures.push(`limitPage error: ${error.message}`),
+  );
+  try {
+    const synthNames = Array.from({ length: 24 }, (_, idx) => `f_${idx}`);
+    await limitPage.route("**/api/seconds/timeline*", async (route) => {
+      const resp = await route.fetch();
+      const body = await resp.json();
+      for (const name of synthNames) {
+        body.features[name] = {
+          description: `Synthetic ${name}`,
+          readiness: "1m",
+          unit: "index",
+          discrete: false,
+        };
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(body),
+      });
+    });
+    await limitPage.route("**/api/seconds/window*", async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ blocks: [], pins: { GC: revB } }),
+      });
+    });
+    await limitPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 50),
+        c: synthNames.join(","),
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await limitPage.getByLabel("Derived pivots").waitFor();
+    await limitPage.getByLabel("Derived pivots").selectOption("rsi_60");
+    await limitPage.waitForTimeout(100);
+    const limitDpv = await limitPage.getByLabel("Derived pivots").inputValue();
+    const limitFlash = await limitPage.locator(".control-flash").textContent();
+    if (limitDpv !== "" || !(limitFlash || "").includes("24-input limit")) {
+      failures.push(
+        `24-input limit did not refuse derived pivot selection (dpv=${limitDpv}, flash=${limitFlash})`,
+      );
+    }
+  } finally {
+    await limitPage.close();
+  }
+
   await page.getByLabel("Derived pivots").selectOption("");
   await page.getByLabel("Pivot overlay").selectOption("0");
   await page.waitForFunction(() => {

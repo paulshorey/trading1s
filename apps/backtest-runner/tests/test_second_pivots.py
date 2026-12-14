@@ -221,7 +221,7 @@ def test_fast_price_and_raw_derived_pivots_api_and_causality(tmp_path):
     assert 0.0 <= fast_px["provisional"]["progress"] <= 1.0
     assert fast_px["provisional"]["extreme_t"] <= day2 + 10_000
     assert fast_px["provisional"]["asof_t"] == day2 + 10_000
-    assert len(fast_px["trend"]["t"]) <= second_pivots.MAX_TREND_BUCKETS
+    assert 0 < len(fast_px["trend"]["t"]) < 10_000
 
     # Causal check: an earlier end cutoff on the same cached day must NOT see later bars.
     earlier = second_data.route(
@@ -263,7 +263,7 @@ def test_fast_price_and_raw_derived_pivots_api_and_causality(tmp_path):
         assert len(derived["pivots"]) >= 2
         assert derived["provisional"] is not None
         assert 0.0 <= derived["provisional"]["progress"] <= 1.0
-        assert len(derived["trend"]["t"]) <= second_pivots.MAX_TREND_BUCKETS
+        assert 0 < len(derived["trend"]["t"]) < 15_000
         assert any(v in (-1, 0, 1) for v in derived["trend"]["v"])
 
     # Invalid sensitivity / series rejected cleanly.
@@ -854,6 +854,23 @@ def test_inspect_trend_resets_at_roll_exclusion_and_incoming_warmup(tmp_path):
     warmup_md = second_inspect.format_inspect_markdown(at_warmup)
     assert "trend `" not in warmup_md
 
+    # Roll-spanning snapshot with confirmations from both GCZ1 and GCG2 marks contract boundaries.
+    across_roll = second_inspect.inspect_window(
+        root,
+        "GC",
+        day2 + 12_000,
+        day5 + 15_000,
+        ["rsi_60"],
+        pins=pins,
+        pivots=15,
+        pivot_sensitivity=0.5,
+        include_events=False,
+    )
+    roll_span_md = second_inspect.format_inspect_markdown(across_roll)
+    piv_sec = roll_span_md.split("### Causal Pivots", 1)[1]
+    assert "[GCZ1] " in piv_sec
+    assert "[GCG2] " in piv_sec
+
 
 def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
     """window_pivots must preserve detector wick order when confirmations share a timestamp."""
@@ -904,35 +921,43 @@ def test_window_pivots_preserves_simultaneous_wick_order(tmp_path):
 
 
 def test_downsample_trend_preserves_mid_window_resets():
-    """Trend encoding must preserve reset-to-None boundaries without carrying stale trend."""
+    """Exact change-point trend encoding must be invariant to dense later transitions and resets."""
     n = 5000
     t_ns = (1_700_000_000 + np.arange(1, n + 1, dtype=np.int64)) * SECOND
-    vals = np.ones(n, dtype=np.float64)
-    # Brief 5-second NaN reset inside a long bullish stretch.
-    vals[2500:2505] = np.nan
-    vals[2505:3000] = -1.0
 
-    encoded = second_pivots._downsample_trend(t_ns, vals, max_buckets=1200)
-    assert len(encoded["t"]) <= 1200
-    # As-of lookup right inside the reset (2502) must be None, NOT carried +1.
-    ts_arr = np.asarray(encoded["t"], dtype=np.int64)
-    idx_before = int(np.searchsorted(ts_arr, int(t_ns[2499] // SECOND), side="right")) - 1
-    idx_reset = int(np.searchsorted(ts_arr, int(t_ns[2502] // SECOND), side="right")) - 1
-    idx_after = int(np.searchsorted(ts_arr, int(t_ns[2600] // SECOND), side="right")) - 1
-    assert encoded["v"][idx_before] == 1
-    assert encoded["v"][idx_reset] is None
-    assert encoded["v"][idx_after] == -1
-    assert encoded["v"][-1] == 1
+    # Shared prefix [0..1000): includes early flip (+1 -> -1 at idx 1), brief 5-second NaN reset
+    # at [200..205), quick recovery to +1, and flip to -1.
+    quiet = np.ones(n, dtype=np.float64)
+    quiet[1:200] = -1.0
+    quiet[200:205] = np.nan
+    quiet[205:500] = 1.0
+    quiet[500:1000] = -1.0
+    quiet[1000:] = -1.0
 
-    # Also verify fallback when transitions exceed max_buckets still preserves reset points.
-    alt = np.where((np.arange(3000) % 2) == 0, 1.0, -1.0)
-    alt[1500] = np.nan
-    capped = second_pivots._downsample_trend(t_ns[:3000], alt, max_buckets=100)
-    assert len(capped["t"]) <= 100
-    assert int(t_ns[1500] // SECOND) in capped["t"]
-    reset_pos = capped["t"].index(int(t_ns[1500] // SECOND))
-    assert capped["v"][reset_pos] is None
-    assert capped["v"][-1] == int(alt[-1])
+    # Dense suffix: identical prefix [0..1000), followed by >2,000 alternating transitions + resets!
+    dense = quiet.copy()
+    for i in range(1000, n):
+        if i % 50 == 0:
+            dense[i] = np.nan
+        else:
+            dense[i] = 1.0 if (i % 2 == 0) else -1.0
+
+    enc_quiet = second_pivots._downsample_trend(t_ns, quiet)
+    enc_dense = second_pivots._downsample_trend(t_ns, dense)
+
+    def _asof(encoded: dict, ts_s: int):
+        ts_arr = np.asarray(encoded["t"], dtype=np.int64)
+        idx = int(np.searchsorted(ts_arr, ts_s, side="right")) - 1
+        return encoded["v"][idx] if idx >= 0 else None
+
+    # Every single second in the shared prefix must reconstruct identically regardless of suffix.
+    for row in (0, 1, 2, 3, 199, 200, 202, 204, 205, 499, 500, 999):
+        ts_s = int(t_ns[row] // SECOND)
+        expected = None if not np.isfinite(quiet[row]) else int(quiet[row])
+        assert _asof(enc_quiet, ts_s) == expected
+        assert _asof(enc_dense, ts_s) == expected
+    assert enc_quiet["v"][-1] == -1
+    assert enc_dense["v"][-1] == int(dense[-1])
 
 
 def test_annotations_preserve_pivot_sensitivity_and_derived_pivots(tmp_path):
