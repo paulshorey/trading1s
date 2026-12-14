@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -132,11 +133,16 @@ def _development_active_days(
 def _select_audited_features(
     root: Path, dataset: second_data.Dataset, resolved_pins: dict[str, str]
 ) -> tuple[list[str], list[str], dict[str, str]]:
-    """Select all delivery-local, calendar clock, and pin-available peer features."""
+    """Select all delivery-local, calendar clock, and pin-available peer features.
+
+    Genuinely unpinned peers are skipped cleanly. When a peer pin is supplied in
+    ``resolved_pins``, its manifest and fingerprint must verify; only an intact manifest
+    that does not define the requested feature column is skipped.
+    """
     audited: list[str] = []
     skipped_peers: list[str] = []
     used_pins = {dataset.product: resolved_pins[dataset.product]}
-    peer_features_cache: dict[str, set[str] | None] = {}
+    peer_features_cache: dict[str, set[str]] = {}
 
     for name in sorted(dataset.spec["features"]):
         if not name.startswith("peer_"):
@@ -151,13 +157,10 @@ def _select_audited_features(
             skipped_peers.append(name)
             continue
         if peer not in peer_features_cache:
-            try:
-                peer_spec = second_data.manifest(root, peer, resolved_pins[peer])
-                peer_features_cache[peer] = set(peer_spec["features"].keys())
-            except (FileNotFoundError, ValueError):
-                peer_features_cache[peer] = None
-        peer_cols = peer_features_cache[peer]
-        if peer_cols is None or key not in peer_cols:
+            _validate_product_and_pin(peer, resolved_pins[peer])
+            peer_spec = second_data.manifest(root, peer, resolved_pins[peer])
+            peer_features_cache[peer] = set(peer_spec["features"].keys())
+        if key not in peer_features_cache[peer]:
             skipped_peers.append(name)
             continue
         audited.append(name)
@@ -166,9 +169,14 @@ def _select_audited_features(
     return audited, skipped_peers, dict(sorted(used_pins.items()))
 
 
+def _screen_report_digest(data: dict) -> str:
+    payload = json.dumps(data, sort_keys=True, allow_nan=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def _load_screen_report(
     screen_path: Path,
-) -> tuple[dict, dict[tuple[str, int], dict], dict[str, list[dict]]]:
+) -> tuple[dict, str, dict[tuple[str, int], dict], dict[str, list[dict]]]:
     path = Path(screen_path)
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
@@ -198,6 +206,8 @@ def _load_screen_report(
     if missing_pins:
         raise ValueError(f"Screen report pins missing declared products: {missing_pins}")
 
+    report_digest = _screen_report_digest(data)
+
     by_feat_h: dict[tuple[str, int], dict] = {}
     by_feat: dict[str, list[dict]] = {}
     for row in data["rows"]:
@@ -214,7 +224,7 @@ def _load_screen_report(
             continue
         by_feat_h[(feat, horizon)] = row
         by_feat.setdefault(feat, []).append(row)
-    return data, by_feat_h, by_feat
+    return data, report_digest, by_feat_h, by_feat
 
 
 def _horizon_screen_entry(row: dict, product: str) -> dict:
@@ -371,10 +381,10 @@ def build_audit(
             raise ValueError(f"No dataset pin available for product {product}")
         _validate_product_and_pin(product, resolved_pins[product])
 
-    screen_data = by_feat_h = by_feat = None
+    screen_data = screen_digest = by_feat_h = by_feat = None
     screen_pins: dict[str, str] = {}
     if screen_path is not None:
-        screen_data, by_feat_h, by_feat = _load_screen_report(Path(screen_path))
+        screen_data, screen_digest, by_feat_h, by_feat = _load_screen_report(Path(screen_path))
         screen_pins = _validate_screen_for_products(product_list, resolved_pins, screen_data)
 
     reports: dict[str, dict] = {}
@@ -454,6 +464,15 @@ def build_audit(
                 "horizons": screen_data.get("horizons"),
                 "start": screen_data["start"],
                 "end": screen_data["end"],
+                "sample_seconds": screen_data.get("sample_seconds"),
+                "common_rows": screen_data.get("common_rows"),
+                "min_rows": screen_data.get("min_rows"),
+                "resamples": screen_data.get("resamples"),
+                "seed": screen_data.get("seed"),
+                "units": screen_data.get("units"),
+                "request": screen_data.get("request"),
+                "provenance": screen_data.get("provenance"),
+                "report_sha256": screen_digest,
                 "pin_match": True,
             }
 

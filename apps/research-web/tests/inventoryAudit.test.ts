@@ -192,4 +192,110 @@ describe("inventoryAudit per-horizon evidence & export", () => {
       /3600s: -0\.0410 \(t=-5\.13\) · 2\/2 · GC -0\.0480 \[PASS\]/,
     );
   });
+
+  it("distinguishes screen sampling/mode/digest and preserves exact redundancy threshold in export", () => {
+    const gcPin = "1".repeat(64);
+    const esPin = "2".repeat(64);
+    const entry = makeEntry({
+      ic_3600: -0.041,
+      t_3600: -5.125,
+      passed_3600: true,
+      screen_horizons: {
+        "3600": {
+          horizon_seconds: 3600,
+          ic: -0.041,
+          t_stat: -5.125,
+          passed: true,
+          agree: "2/2",
+          product_ic: -0.048,
+        },
+      },
+    });
+    const baseAudit: FeatureAuditResponse = {
+      available: true,
+      product: "GC",
+      pin: gcPin,
+      pins: { ES: esPin, GC: gcPin },
+      period: "development",
+      start_day: "2021-11-22",
+      end_day: "2021-11-23",
+      active_days: 2,
+      sampled_rows: 120,
+      sample_seconds: 300,
+      redundancy_threshold: 0.925,
+      has_screen: true,
+      features: { rsi_15: entry },
+    };
+
+    const mdPerFeature = buildRetireMarkdown(
+      "GC",
+      gcPin,
+      ["rsi_15"],
+      baseAudit.features,
+      {
+        ...baseAudit,
+        screen: {
+          period: "development",
+          products: ["GC", "ES"],
+          pins: { ES: esPin, GC: gcPin },
+          horizons: [3600],
+          start: "2021-11-22",
+          end: "2021-11-23",
+          sample_seconds: 60,
+          common_rows: false,
+          min_rows: 500,
+          resamples: 200,
+          seed: 11,
+          units: "horizon volatility units",
+          request: { features: null },
+          provenance: { code: "code-sha-1" },
+          report_sha256: "a".repeat(64),
+        },
+      },
+    );
+
+    const mdCommonRows = buildRetireMarkdown(
+      "GC",
+      gcPin,
+      ["rsi_15"],
+      baseAudit.features,
+      {
+        ...baseAudit,
+        screen: {
+          period: "development",
+          products: ["GC", "ES"],
+          pins: { ES: esPin, GC: gcPin },
+          horizons: [3600],
+          start: "2021-11-22",
+          end: "2021-11-23",
+          sample_seconds: 300,
+          common_rows: true,
+          min_rows: 1000,
+          resamples: 400,
+          seed: 22,
+          units: "horizon volatility units",
+          request: { features: ["rsi_15", "mom_60"] },
+          provenance: { code: "code-sha-1" },
+          report_sha256: "b".repeat(64),
+        },
+      },
+    );
+
+    assert.match(mdPerFeature, /redundancy \|r\| >= 0\.925/);
+    assert.match(mdPerFeature, /sample @ 60s · mode: per-feature/);
+    assert.match(mdPerFeature, /requested features: all catalog/);
+    assert.match(
+      mdPerFeature,
+      new RegExp(`report_sha256=\`${"a".repeat(64)}\``),
+    );
+
+    assert.match(mdCommonRows, /sample @ 300s · mode: common-rows/);
+    assert.match(mdCommonRows, /requested features \(2\): \[rsi_15, mom_60\]/);
+    assert.match(mdCommonRows, /min_rows=1000 · resamples=400 · seed=22/);
+    assert.match(
+      mdCommonRows,
+      new RegExp(`report_sha256=\`${"b".repeat(64)}\``),
+    );
+    assert.notEqual(mdPerFeature, mdCommonRows);
+  });
 });

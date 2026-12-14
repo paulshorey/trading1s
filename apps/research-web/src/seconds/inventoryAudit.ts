@@ -56,6 +56,22 @@ export type FeatureAuditScreenMeta = {
   horizons?: number[];
   start?: string;
   end?: string;
+  sample_seconds?: number | null;
+  common_rows?: boolean | null;
+  min_rows?: number | null;
+  resamples?: number | null;
+  seed?: number | null;
+  units?: string | null;
+  request?: {
+    features?: string[] | null;
+    [key: string]: unknown;
+  } | null;
+  provenance?: {
+    code?: string;
+    uv_lock?: string;
+    [key: string]: unknown;
+  } | null;
+  report_sha256?: string | null;
   pin_match?: boolean | null;
 };
 
@@ -240,6 +256,37 @@ export function formatHorizonSummary(
   return parts.join(" ");
 }
 
+export function formatThreshold(value: number | null | undefined): string {
+  const num = value ?? 0.9;
+  if (!Number.isFinite(num)) return "0.90";
+  const fixed2 = num.toFixed(2);
+  return Number(fixed2) === num ? fixed2 : String(num);
+}
+
+export function formatScreenMetaLine(
+  screen: FeatureAuditScreenMeta | null | undefined,
+): string | null {
+  if (!screen) return null;
+  const parts: string[] = [];
+  if (screen.start && screen.end) {
+    parts.push(`${screen.start}..${screen.end}`);
+  }
+  if (screen.products && screen.products.length > 0) {
+    parts.push(`[${screen.products.join(", ")}]`);
+  }
+  if (
+    screen.sample_seconds !== null &&
+    screen.sample_seconds !== undefined &&
+    Number.isFinite(screen.sample_seconds)
+  ) {
+    parts.push(`@ ${screen.sample_seconds}s`);
+  }
+  if (typeof screen.common_rows === "boolean") {
+    parts.push(screen.common_rows ? "common-rows" : "per-feature");
+  }
+  return parts.length > 0 ? parts.join(" ") : null;
+}
+
 export function buildRetireMarkdown(
   product: string,
   pin: string,
@@ -277,7 +324,7 @@ export function buildRetireMarkdown(
     }
     if (auditData.redundancy_threshold !== undefined) {
       details.push(
-        `redundancy |r| >= ${auditData.redundancy_threshold.toFixed(2)}`,
+        `redundancy |r| >= ${formatThreshold(auditData.redundancy_threshold)}`,
       );
     }
     lines.push(`- Audit context: ${details.join(" · ")}`);
@@ -294,8 +341,53 @@ export function buildRetireMarkdown(
     if (s.horizons && s.horizons.length > 0) {
       sParts.push(`horizons [${s.horizons.map((h) => `${h}s`).join(", ")}]`);
     }
+    if (
+      s.sample_seconds !== null &&
+      s.sample_seconds !== undefined &&
+      Number.isFinite(s.sample_seconds)
+    ) {
+      sParts.push(`sample @ ${s.sample_seconds}s`);
+    }
+    if (typeof s.common_rows === "boolean") {
+      sParts.push(s.common_rows ? "mode: common-rows" : "mode: per-feature");
+    }
+    if (s.request && Array.isArray(s.request.features)) {
+      sParts.push(
+        `requested features (${s.request.features.length}): [${s.request.features.join(", ")}]`,
+      );
+    } else if (s.request && s.request.features === null) {
+      sParts.push("requested features: all catalog");
+    }
+    if (s.min_rows !== null && s.min_rows !== undefined) {
+      sParts.push(`min_rows=${s.min_rows}`);
+    }
+    if (s.resamples !== null && s.resamples !== undefined) {
+      sParts.push(`resamples=${s.resamples}`);
+    }
+    if (s.seed !== null && s.seed !== undefined) {
+      sParts.push(`seed=${s.seed}`);
+    }
+    if (s.units) {
+      sParts.push(`units=${s.units}`);
+    }
     if (sParts.length > 0) {
       lines.push(`- Screen provenance: ${sParts.join(" · ")}`);
+    }
+    const idParts: string[] = [];
+    if (s.report_sha256) {
+      idParts.push(`report_sha256=\`${s.report_sha256}\``);
+    }
+    if (s.provenance && typeof s.provenance === "object") {
+      for (const [k, v] of Object.entries(s.provenance).sort(([a], [b]) =>
+        a.localeCompare(b),
+      )) {
+        if (typeof v === "string" && v) {
+          idParts.push(`${k}=\`${v}\``);
+        }
+      }
+    }
+    if (idParts.length > 0) {
+      lines.push(`- Screen identity: ${idParts.join(" · ")}`);
     }
   }
   lines.push(

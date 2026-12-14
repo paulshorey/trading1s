@@ -14,7 +14,9 @@ import {
   buildRetireMarkdown,
   formatHorizonSummary,
   formatPct,
+  formatScreenMetaLine,
   formatSigned,
+  formatThreshold,
   getScreenHorizons,
   hasStrongScreenT,
   statusMeta,
@@ -81,7 +83,11 @@ export function Inventory({
           (e) => getScreenHorizons(e).length > 0,
         )),
   );
-  const thresholdLabel = (auditData?.redundancy_threshold ?? 0.9).toFixed(2);
+  const thresholdLabel = formatThreshold(auditData?.redundancy_threshold);
+  const screenMetaLine = formatScreenMetaLine(auditData?.screen);
+  const pinnedSnapshotArg = hash.has("pins")
+    ? ` --pins '${JSON.stringify(pins)}'`
+    : "";
 
   const { start, end } = viewBounds(axis, view);
   useLocation({
@@ -288,8 +294,13 @@ export function Inventory({
 
         {auditData && !auditAvailable && (
           <p className="audit-hint" role="status">
-            Run <code>uv run research second-audit {product}</code> to populate
-            noise, redundancy, and screen diagnostics.
+            Run{" "}
+            <code>
+              uv run research second-audit {product}
+              {pinnedSnapshotArg}
+            </code>{" "}
+            (add <code>--screen PATH</code> to merge screen metrics) to populate
+            coverage, redundancy, and screen diagnostics.
           </p>
         )}
 
@@ -322,7 +333,11 @@ export function Inventory({
                 {auditData.sampled_rows !== undefined
                   ? ` · ${auditData.sampled_rows.toLocaleString()} rows @ ${auditData.sample_seconds}s`
                   : ""}
-                {hasScreen ? " · Screen merged" : ""}
+                {hasScreen
+                  ? screenMetaLine
+                    ? ` · Screen ${screenMetaLine}`
+                    : " · Screen merged"
+                  : ""}
               </div>
             </div>
 

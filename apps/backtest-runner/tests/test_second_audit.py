@@ -665,6 +665,154 @@ def test_per_horizon_screen_pass_and_partial_horizon_metrics(tmp_path):
     assert feats["rsi_15"]["passed_3600"] is True
 
 
+def test_broken_explicit_peer_pin_fails_and_preserves_prior_report(tmp_path):
+    root, pins = _build_synthetic_store(tmp_path, rows_format="npz")
+    out_dir = tmp_path / "audits"
+
+    # 1. Publish a valid report containing peer ES.
+    initial = second_audit.build_audit(root, ["GC"], sample_seconds=2, output_dir=out_dir)
+    assert "peer_ES_mom_60" in initial["products"]["GC"]["features"]
+    assert initial["products"]["GC"]["pins"] == pins
+
+    # 2. Retry with a well-formed but nonexistent ES peer pin -> fails & preserves prior report.
+    missing_es_pin = "e" * 64
+    with pytest.raises(FileNotFoundError):
+        second_audit.build_audit(
+            root,
+            ["GC"],
+            sample_seconds=2,
+            pins={"GC": pins["GC"], "ES": missing_es_pin},
+            output_dir=out_dir,
+        )
+
+    # 3. Retry with an ES manifest whose fingerprint fails verification -> fails & preserves prior.
+    bad_es_pin = "d" * 64
+    es_seal = json.loads((root / "ES" / f"{pins['ES']}.json").read_text())
+    es_seal["features"]["mom_60"]["description"] = "tampered without matching fingerprint"
+    (root / "ES" / f"{bad_es_pin}.json").write_text(json.dumps(es_seal))
+    with pytest.raises(ValueError, match="Invalid decision dataset"):
+        second_audit.build_audit(
+            root,
+            ["GC"],
+            sample_seconds=2,
+            pins={"GC": pins["GC"], "ES": bad_es_pin},
+            output_dir=out_dir,
+        )
+
+    # 4. Original snapshot still serves original peer metrics untouched.
+    served = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(pins)]}, root=root, output_dir=out_dir
+    )
+    assert served["available"] is True
+    assert "peer_ES_mom_60" in served["features"]
+    assert served["pins"]["ES"] == pins["ES"]
+
+    # 5. Valid replacement ES revision succeeds and updates read-back.
+    es_seal_v2 = json.loads((root / "ES" / f"{pins['ES']}.json").read_text())
+    es_seal_v2["features"]["mom_60"]["description"] = "60m momentum v2"
+    new_es_pin = fingerprint(es_seal_v2)
+    (root / "ES" / f"{new_es_pin}.json").write_text(json.dumps(es_seal_v2))
+    updated_pins = {"GC": pins["GC"], "ES": new_es_pin}
+    second_audit.build_audit(root, ["GC"], sample_seconds=2, pins=updated_pins, output_dir=out_dir)
+    served_v2 = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(updated_pins)]}, root=root, output_dir=out_dir
+    )
+    assert served_v2["available"] is True
+    assert "peer_ES_mom_60" in served_v2["features"]
+    assert served_v2["pins"]["ES"] == new_es_pin
+
+    # 6. An intact older ES manifest lacking mom_60 still skips cleanly without error.
+    es_seal_v3 = json.loads((root / "ES" / f"{pins['ES']}.json").read_text())
+    es_seal_v3["features"] = {}
+    no_mom_es_pin = fingerprint(es_seal_v3)
+    (root / "ES" / f"{no_mom_es_pin}.json").write_text(json.dumps(es_seal_v3))
+    skipped = second_audit.build_audit(
+        root,
+        ["GC"],
+        sample_seconds=2,
+        pins={"GC": pins["GC"], "ES": no_mom_es_pin},
+        output_dir=tmp_path / "audits-skip",
+    )["products"]["GC"]
+    assert "peer_ES_mom_60" in skipped["skipped_peers"]
+
+
+def test_screen_provenance_preserves_request_parameters_and_digest(tmp_path):
+    root, pins = _build_synthetic_store(tmp_path, rows_format="npz")
+
+    common_base = {
+        "kind": "second_screen",
+        "period": "development",
+        "products": ["GC", "ES"],
+        "pins": pins,
+        "start": "2021-11-22",
+        "end": "2021-11-23",
+        "horizons": [3600],
+        "units": "horizon volatility units",
+        "provenance": {"code": "abc123", "uv_lock": "def456"},
+        "rows": [],
+    }
+    screen_a = tmp_path / "screen_a.json"
+    screen_a.write_text(
+        json.dumps(
+            {
+                **common_base,
+                "sample_seconds": 60,
+                "common_rows": False,
+                "min_rows": 500,
+                "resamples": 200,
+                "seed": 11,
+                "request": {"features": None, "sample_seconds": 60, "common_rows": False},
+            }
+        )
+    )
+    screen_b = tmp_path / "screen_b.json"
+    screen_b.write_text(
+        json.dumps(
+            {
+                **common_base,
+                "sample_seconds": 300,
+                "common_rows": True,
+                "min_rows": 1000,
+                "resamples": 400,
+                "seed": 22,
+                "request": {
+                    "features": ["rsi_15", "mom_60"],
+                    "sample_seconds": 300,
+                    "common_rows": True,
+                },
+            }
+        )
+    )
+
+    rep_a = second_audit.build_audit(
+        root,
+        ["GC"],
+        sample_seconds=2,
+        threshold=0.925,
+        screen_path=screen_a,
+        output_dir=tmp_path / "out_a",
+    )["products"]["GC"]
+    rep_b = second_audit.build_audit(
+        root,
+        ["GC"],
+        sample_seconds=2,
+        threshold=0.925,
+        screen_path=screen_b,
+        output_dir=tmp_path / "out_b",
+    )["products"]["GC"]
+
+    assert rep_a["redundancy_threshold"] == 0.925
+    assert rep_a["screen"]["sample_seconds"] == 60
+    assert rep_a["screen"]["common_rows"] is False
+    assert rep_a["screen"]["units"] == "horizon volatility units"
+    assert rep_a["screen"]["provenance"] == {"code": "abc123", "uv_lock": "def456"}
+    assert rep_b["screen"]["sample_seconds"] == 300
+    assert rep_b["screen"]["common_rows"] is True
+    assert rep_b["screen"]["request"]["features"] == ["rsi_15", "mom_60"]
+    assert rep_a["screen"]["report_sha256"] != rep_b["screen"]["report_sha256"]
+    assert len(rep_a["screen"]["report_sha256"]) == 64
+
+
 def test_second_audit_cli_and_http_route(tmp_path, monkeypatch, capsys):
     root, pins = _build_synthetic_store(tmp_path, rows_format="parquet")
     out_dir = tmp_path / "audits"
