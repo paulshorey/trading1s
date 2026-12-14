@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -355,36 +355,8 @@ def window_pivots(
 
     pin = dataset.pins[dataset.product]
     root_str = str(dataset.root)
-    entries: list[_RunEntry] = [
-        _compute_delivery_run(
-            root_str,
-            dataset.product,
-            pin,
-            all_days[seg_first][0],
-            all_days[seg_last][0],
-            int(frame),
-            series,
-            sens,
-        )
-        for seg_first, seg_last in runs_spec
-    ]
-
-    # Slice confirmed pivots in O(log N) per contiguous delivery segment while preserving the
-    # detector's exact chronological and intrabar wick emission order (never re-sorting by side).
-    slices: list[tuple[_RunEntry, int, int]] = []
-    total = 0
-    for entry in entries:
-        if entry.run is None:
-            continue
-        conf_ns = entry.run.piv_confirmed_ns
-        lo = int(np.searchsorted(conf_ns, start_ns, side="right"))
-        hi = int(np.searchsorted(conf_ns, end_ns, side="right"))
-        if hi > lo:
-            slices.append((entry, lo, hi))
-            total += hi - lo
-
-    truncated = total > limit
-    items: list[dict] = []
+    last_overlap_idx = overlap_indices[-1]
+    last_active_rid = day_to_run.get(last_overlap_idx)
 
     def _serialize_pivot(entry: _RunEntry, p: fast_pivots.Pivot) -> dict:
         day, symbol = entry.locate(p.confirmed_ns)
@@ -399,92 +371,113 @@ def window_pivots(
             classification=p.classification,
         )
 
-    if total > 0:
-        if keep == "tail" and truncated:
-            skip = total - limit
-            for entry, lo, hi in slices:
-                count = hi - lo
-                if skip >= count:
-                    skip -= count
-                    continue
-                start_i = lo + skip
-                skip = 0
-                assert entry.run is not None
-                pivs = entry.run.result.pivots
-                for k in range(start_i, hi):
-                    items.append(_serialize_pivot(entry, pivs[k]))
-        else:
-            remaining = limit
-            for entry, lo, hi in slices:
-                if remaining <= 0:
-                    break
-                take_hi = min(hi, lo + remaining)
-                assert entry.run is not None
-                pivs = entry.run.result.pivots
-                for k in range(lo, take_hi):
-                    items.append(_serialize_pivot(entry, pivs[k]))
-                remaining -= take_hi - lo
-
-    # Build chronological trend arrays across `(start_ns, end_ns]`, preserving NaN gaps
-    # across non-active roll exclusion and abstention sessions.
-    trend_t_parts: list[np.ndarray] = []
-    trend_v_parts: list[np.ndarray] = []
+    # Stream one canonical delivery segment at a time so wide multi-delivery windows never
+    # retain all overlapping runs simultaneously (respecting the LRU cache memory budget).
+    total = 0
+    items_head: list[dict] = []
+    items_tail: deque[dict] = deque(maxlen=limit)
+    trend_t_out: list[int] = []
+    trend_v_out: list[int | None] = []
+    last_trend_t: int | None = None
+    last_trend_v: int | None = None
+    provisional_out: dict | None = None
     emitted_runs: set[int] = set()
+
+    def _append_trend_chunk(chunk_t: list[int], chunk_v: list[int | None]) -> None:
+        nonlocal last_trend_t, last_trend_v
+        for tv, vv in zip(chunk_t, chunk_v, strict=True):
+            if not trend_t_out or vv != trend_v_out[-1]:
+                trend_t_out.append(tv)
+                trend_v_out.append(vv)
+            last_trend_t = tv
+            last_trend_v = vv
+
     for idx in overlap_indices:
         if idx in day_to_run:
             rid = day_to_run[idx]
             if rid in emitted_runs:
                 continue
             emitted_runs.add(rid)
-            entry = entries[rid]
-            if entry.run is None:
-                continue
-            t_arr = entry.run.result.trend_t
-            v_arr = entry.run.result.trend_val
-            lo = int(np.searchsorted(t_arr, start_ns, side="right"))
-            hi = int(np.searchsorted(t_arr, end_ns, side="right"))
-            if hi > lo:
-                trend_t_parts.append(t_arr[lo:hi])
-                trend_v_parts.append(v_arr[lo:hi])
+            seg_first, seg_last = runs_spec[rid]
+            entry = _compute_delivery_run(
+                root_str,
+                dataset.product,
+                pin,
+                all_days[seg_first][0],
+                all_days[seg_last][0],
+                int(frame),
+                series,
+                sens,
+            )
+            if entry.run is not None:
+                # 1) Confirmed pivots in (start_ns, end_ns], preserving exact detector wick order.
+                conf_ns = entry.run.piv_confirmed_ns
+                lo = int(np.searchsorted(conf_ns, start_ns, side="right"))
+                hi = int(np.searchsorted(conf_ns, end_ns, side="right"))
+                if hi > lo:
+                    seg_count = hi - lo
+                    total += seg_count
+                    pivs = entry.run.result.pivots
+                    if keep == "tail":
+                        take_lo = max(lo, hi - limit)
+                        for k in range(take_lo, hi):
+                            items_tail.append(_serialize_pivot(entry, pivs[k]))
+                    else:
+                        rem = limit - len(items_head)
+                        if rem > 0:
+                            take_hi = min(hi, lo + rem)
+                            for k in range(lo, take_hi):
+                                items_head.append(_serialize_pivot(entry, pivs[k]))
+
+                # 2) Exact change-point trend over (start_ns, end_ns] for this segment.
+                t_arr = entry.run.result.trend_t
+                v_arr = entry.run.result.trend_val
+                t_lo = int(np.searchsorted(t_arr, start_ns, side="right"))
+                t_hi = int(np.searchsorted(t_arr, end_ns, side="right"))
+                if t_hi > t_lo:
+                    chunk = _downsample_trend(t_arr[t_lo:t_hi], v_arr[t_lo:t_hi])
+                    _append_trend_chunk(chunk["t"], chunk["v"])
+
+                # 3) Strictly causal provisional pivot evaluated at `end_ns` for the final segment.
+                if rid == last_active_rid:
+                    prov, asof_ns = entry.run.provisional_at(end_ns)
+                    if prov is not None and asof_ns is not None and prov.extreme_ns <= end_ns:
+                        day, symbol = entry.locate(asof_ns)
+                        provisional_out = dict(
+                            side=prov.side,
+                            day=day,
+                            symbol=symbol,
+                            extreme_t=int(prov.extreme_ns // SECOND),
+                            asof_t=int(asof_ns // SECOND),
+                            level=_clean_num(prov.level),
+                            threshold=_clean_num(prov.threshold),
+                            progress=round(float(prov.progress), 4),
+                            current_value=_clean_num(prov.current_value),
+                            reversal_remaining=_clean_num(prov.reversal_remaining),
+                        )
+            del entry
         else:
             _, meta = all_days[idx]
             segs = meta["segments"]
             ends = session_clock(
                 dict(intervals=segs, scheduled_seconds=sum((b - a) // SECOND for a, b in segs))
             )
-            mask = (ends > start_ns) & (ends <= end_ns)
-            if mask.any():
-                trend_t_parts.append(ends[mask])
-                trend_v_parts.append(np.full(int(mask.sum()), np.nan, dtype=np.float64))
+            e_lo = int(np.searchsorted(ends, start_ns, side="right"))
+            e_hi = int(np.searchsorted(ends, end_ns, side="right"))
+            if e_hi > e_lo:
+                first_t = int(ends[e_lo] // SECOND)
+                last_t = int(ends[e_hi - 1] // SECOND)
+                if last_t == first_t:
+                    _append_trend_chunk([first_t], [None])
+                else:
+                    _append_trend_chunk([first_t, last_t], [None, None])
 
-    if trend_t_parts:
-        trend_t_all = np.concatenate(trend_t_parts)
-        trend_v_all = np.concatenate(trend_v_parts)
-        trend = _downsample_trend(trend_t_all, trend_v_all)
-    else:
-        trend = {"t": [], "v": []}
-
-    # Strictly causal provisional pivot evaluated at `end_ns` (never beyond the window cutoff).
-    provisional_out: dict | None = None
-    last_overlap_idx = overlap_indices[-1]
-    if last_overlap_idx in day_to_run:
-        entry = entries[day_to_run[last_overlap_idx]]
-        if entry.run is not None:
-            prov, asof_ns = entry.run.provisional_at(end_ns)
-            if prov is not None and asof_ns is not None and prov.extreme_ns <= end_ns:
-                day, symbol = entry.locate(asof_ns)
-                provisional_out = dict(
-                    side=prov.side,
-                    day=day,
-                    symbol=symbol,
-                    extreme_t=int(prov.extreme_ns // SECOND),
-                    asof_t=int(asof_ns // SECOND),
-                    level=_clean_num(prov.level),
-                    threshold=_clean_num(prov.threshold),
-                    progress=round(float(prov.progress), 4),
-                    current_value=_clean_num(prov.current_value),
-                    reversal_remaining=_clean_num(prov.reversal_remaining),
-                )
+    if last_trend_t is not None and (not trend_t_out or trend_t_out[-1] != last_trend_t):
+        trend_t_out.append(last_trend_t)
+        trend_v_out.append(last_trend_v)
+    trend = {"t": trend_t_out, "v": trend_v_out}
+    items = list(items_tail) if keep == "tail" else items_head
+    truncated = total > limit
 
     return dict(
         product=dataset.product,

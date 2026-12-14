@@ -1465,6 +1465,140 @@ def test_cache_verifies_partition_integrity_for_npz_and_parquet(tmp_path, monkey
     assert restored == first
 
 
+def test_wide_multi_delivery_streams_runs_without_retaining_evicted_entries(tmp_path, monkeypatch):
+    """Streaming segments must allow evicted deliveries to be GC'd mid-request with exact output."""
+    import gc
+    import weakref
+
+    second_pivots.clear_cache()
+    tick = int(0.1 * PX)
+    # 4 distinct active deliveries separated by roll exclusions -> 4 independent delivery segments.
+    specs = []
+    deliveries = [
+        (
+            "2021-02-01",
+            datetime(2021, 2, 1, 14, 0, tzinfo=UTC),
+            "active",
+            "GCG1",
+            "2021-02",
+            1800.0,
+        ),
+        (
+            "2021-02-02",
+            datetime(2021, 2, 2, 14, 0, tzinfo=UTC),
+            "pre_roll",
+            "GCG1",
+            "2021-02",
+            1802.0,
+        ),
+        (
+            "2021-04-01",
+            datetime(2021, 4, 1, 14, 0, tzinfo=UTC),
+            "active",
+            "GCJ1",
+            "2021-04",
+            1820.0,
+        ),
+        (
+            "2021-04-02",
+            datetime(2021, 4, 2, 14, 0, tzinfo=UTC),
+            "pre_roll",
+            "GCJ1",
+            "2021-04",
+            1822.0,
+        ),
+        (
+            "2021-06-01",
+            datetime(2021, 6, 1, 14, 0, tzinfo=UTC),
+            "active",
+            "GCM1",
+            "2021-06",
+            1840.0,
+        ),
+        (
+            "2021-06-02",
+            datetime(2021, 6, 2, 14, 0, tzinfo=UTC),
+            "pre_roll",
+            "GCM1",
+            "2021-06",
+            1842.0,
+        ),
+        (
+            "2021-08-01",
+            datetime(2021, 8, 1, 14, 0, tzinfo=UTC),
+            "active",
+            "GCQ1",
+            "2021-08",
+            1860.0,
+        ),
+    ]
+    for day, dt_start, status, sym, deliv, base_px in deliveries:
+        n = 2400 if status == "active" else 300
+        t = np.arange(n, dtype=np.float64)
+        wave = 3.5 * np.sin(2.0 * np.pi * t / 240.0) + 1.0 * np.cos(2.0 * np.pi * t / 90.0)
+        close_px = np.rint((base_px + wave) * (PX / tick)).astype(np.int64) * tick
+        raw = np.zeros((n, 6), dtype=np.int64)
+        raw[:, 0] = np.r_[close_px[0], close_px[:-1]]
+        raw[:, 3] = close_px
+        raw[:, 1] = np.maximum(raw[:, 0], raw[:, 3]) + 2 * tick
+        raw[:, 2] = np.minimum(raw[:, 0], raw[:, 3]) - 2 * tick
+        raw[:, 4] = 8
+        rsi_60 = 50.0 + 18.0 * np.sin(2.0 * np.pi * t / 240.0)
+        mom_60 = 2.0 * np.sin(2.0 * np.pi * t / 240.0)
+        specs.append((day, dt_start, raw, rsi_60, mom_60, status, sym, deliv))
+
+    root, pins, starts = _build_custom_store(tmp_path, product="GC", tick=tick, day_specs=specs)
+    ds = second_data.Dataset(root, "GC", pins)
+    start_t = starts["2021-02-01"]
+    end_t = starts["2021-08-01"] + 2200
+
+    # Baseline with generous cache budget: capture full head, tail, trend, and provisional.
+    full_all = second_pivots.window_pivots(
+        ds, start_t, end_t, frame=1, series="price", sensitivity=0.5, limit=5000, keep="head"
+    )
+    assert full_all["total"] >= 16
+    assert full_all["provisional"] is not None
+    assert full_all["provisional"]["symbol"] == "GCQ1"
+
+    # Now constrain cache budget to 1 byte (so LRU keeps at most 1 entry) and verify that
+    # evicted earlier delivery runs are actually collectible while later segments are computing!
+    second_pivots.clear_cache()
+    monkeypatch.setattr(second_pivots, "MAX_CACHE_BYTES", 1)
+    orig_compute = second_pivots._compute_delivery_run
+    seen_refs: list[weakref.ref] = []
+    evicted_collected_mid_request = False
+
+    def _tracking_compute(*args, **kwargs):
+        nonlocal evicted_collected_mid_request
+        if len(seen_refs) >= 2:
+            gc.collect()
+            if seen_refs[0]() is None:
+                evicted_collected_mid_request = True
+        entry = orig_compute(*args, **kwargs)
+        seen_refs.append(weakref.ref(entry))
+        return entry
+
+    monkeypatch.setattr(second_pivots, "_compute_delivery_run", _tracking_compute)
+    head_lim = second_pivots.window_pivots(
+        ds, start_t, end_t, frame=1, series="price", sensitivity=0.5, limit=5, keep="head"
+    )
+    assert evicted_collected_mid_request, "Evicted delivery run remained referenced mid-request"
+    assert head_lim["total"] == full_all["total"]
+    assert head_lim["truncated"] is True
+    assert head_lim["pivots"] == full_all["pivots"][:5]
+    assert head_lim["trend"] == full_all["trend"]
+    assert head_lim["provisional"] == full_all["provisional"]
+
+    tail_lim = second_pivots.window_pivots(
+        ds, start_t, end_t, frame=1, series="price", sensitivity=0.5, limit=5, keep="tail"
+    )
+    assert tail_lim["total"] == full_all["total"]
+    assert tail_lim["truncated"] is True
+    assert tail_lim["pivots"] == full_all["pivots"][-5:]
+    assert tail_lim["trend"] == full_all["trend"]
+    assert tail_lim["provisional"] == full_all["provisional"]
+
+
 def test_single_day_inspect_includes_prior_utc_date_on_extremes(tmp_path):
     """Single-UTC-day snapshot must print UTC dates on confirmed and provisional extremes."""
     second_pivots.clear_cache()
