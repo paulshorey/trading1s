@@ -274,8 +274,22 @@ describe("inventoryAudit per-horizon evidence & export", () => {
           resamples: 400,
           seed: 22,
           units: "horizon volatility units",
-          request: { features: ["rsi_15", "mom_60"] },
-          provenance: { code: "code-sha-1" },
+          request: {
+            features: ["rsi_15", "mom_60"],
+            start: "2021-11-01",
+            end: "2021-11-30",
+            pins: { ES: esPin, GC: gcPin },
+          },
+          provenance: {
+            numpy: "2.2.0",
+            uv_lock_sha: "uv-lock-sha-999",
+            code: {
+              "second_screen.py": "sha-screen-1",
+              "second_data.py": "sha-data-2",
+              "second_study.py": "sha-study-3",
+              "research_stats.py": "sha-stats-4",
+            },
+          },
           report_sha256: "b".repeat(64),
         },
       },
@@ -296,6 +310,13 @@ describe("inventoryAudit per-horizon evidence & export", () => {
       mdCommonRows,
       new RegExp(`report_sha256=\`${"b".repeat(64)}\``),
     );
+    // Production-shaped nested code hashes, uv_lock_sha, explicit requested dates, and screen pins are preserved losslessly.
+    assert.match(mdCommonRows, /"second_screen\.py": "sha-screen-1"/);
+    assert.match(mdCommonRows, /"research_stats\.py": "sha-stats-4"/);
+    assert.match(mdCommonRows, /"uv_lock_sha": "uv-lock-sha-999"/);
+    assert.match(mdCommonRows, /"start": "2021-11-01"/);
+    assert.match(mdCommonRows, /"end": "2021-11-30"/);
+    assert.match(mdCommonRows, new RegExp(`"ES": "${esPin}"`));
     assert.notEqual(mdPerFeature, mdCommonRows);
   });
 });

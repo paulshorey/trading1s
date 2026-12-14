@@ -721,19 +721,45 @@ def test_broken_explicit_peer_pin_fails_and_preserves_prior_report(tmp_path):
     assert "peer_ES_mom_60" in served_v2["features"]
     assert served_v2["pins"]["ES"] == new_es_pin
 
-    # 6. An intact older ES manifest lacking mom_60 still skips cleanly without error.
+    # 6. An intact older ES manifest lacking mom_60 still skips cleanly AND records ES as a
+    #    dependency so switching to a newer ES revision invalidates the cached partial audit.
     es_seal_v3 = json.loads((root / "ES" / f"{pins['ES']}.json").read_text())
     es_seal_v3["features"] = {}
     no_mom_es_pin = fingerprint(es_seal_v3)
     (root / "ES" / f"{no_mom_es_pin}.json").write_text(json.dumps(es_seal_v3))
+    skip_dir = tmp_path / "audits-skip"
+    old_pins = {"GC": pins["GC"], "ES": no_mom_es_pin}
     skipped = second_audit.build_audit(
         root,
         ["GC"],
         sample_seconds=2,
-        pins={"GC": pins["GC"], "ES": no_mom_es_pin},
-        output_dir=tmp_path / "audits-skip",
+        pins=old_pins,
+        output_dir=skip_dir,
     )["products"]["GC"]
     assert "peer_ES_mom_60" in skipped["skipped_peers"]
+    assert skipped["pins"]["ES"] == no_mom_es_pin
+
+    # Reading against the older snapshot serves the skipped-peer audit.
+    old_served = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(old_pins)]}, root=root, output_dir=skip_dir
+    )
+    assert old_served["available"] is True
+    assert "peer_ES_mom_60" in old_served["skipped_peers"]
+
+    # Reading against a newer ES revision that includes mom_60 invalidates the old audit.
+    newer_served = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(pins)]}, root=root, output_dir=skip_dir
+    )
+    assert newer_served["available"] is False
+
+    # Rebuilding against the newer ES revision restores availability and includes peer_ES_mom_60.
+    second_audit.build_audit(root, ["GC"], sample_seconds=2, pins=pins, output_dir=skip_dir)
+    rebuilt_served = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps(pins)]}, root=root, output_dir=skip_dir
+    )
+    assert rebuilt_served["available"] is True
+    assert "peer_ES_mom_60" in rebuilt_served["features"]
+    assert "peer_ES_mom_60" not in rebuilt_served["skipped_peers"]
 
 
 def test_screen_provenance_preserves_request_parameters_and_digest(tmp_path):

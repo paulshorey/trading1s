@@ -64,11 +64,15 @@ export type FeatureAuditScreenMeta = {
   units?: string | null;
   request?: {
     features?: string[] | null;
+    start?: string | null;
+    end?: string | null;
+    pins?: Record<string, string> | null;
     [key: string]: unknown;
   } | null;
   provenance?: {
-    code?: string;
-    uv_lock?: string;
+    numpy?: string;
+    uv_lock_sha?: string;
+    code?: Record<string, string> | string;
     [key: string]: unknown;
   } | null;
   report_sha256?: string | null;
@@ -287,6 +291,20 @@ export function formatScreenMetaLine(
   return parts.length > 0 ? parts.join(" ") : null;
 }
 
+function sortKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(sortKeysDeep);
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = sortKeysDeep((value as Record<string, unknown>)[key]);
+    }
+    return out;
+  }
+  return value;
+}
+
 export function buildRetireMarkdown(
   product: string,
   pin: string,
@@ -419,6 +437,26 @@ export function buildRetireMarkdown(
             .join("; ")
         : "—";
     lines.push(`| \`${name}\` | ${status} | ${valid} | ${peer} | ${screen} |`);
+  }
+  if (auditData?.screen) {
+    const s = auditData.screen;
+    const screenPayload: Record<string, unknown> = {};
+    if (s.report_sha256) screenPayload.report_sha256 = s.report_sha256;
+    if (s.pins) screenPayload.pins = s.pins;
+    if (s.request) screenPayload.request = s.request;
+    if (s.provenance) screenPayload.provenance = s.provenance;
+    if (Object.keys(screenPayload).length > 0) {
+      lines.push(
+        "",
+        "<details>",
+        "<summary>Screen request & calculation provenance (JSON)</summary>",
+        "",
+        "```json",
+        JSON.stringify(sortKeysDeep(screenPayload), null, 2),
+        "```",
+        "</details>",
+      );
+    }
   }
   return lines.join("\n") + "\n";
 }

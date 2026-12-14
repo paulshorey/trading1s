@@ -160,11 +160,11 @@ def _select_audited_features(
             _validate_product_and_pin(peer, resolved_pins[peer])
             peer_spec = second_data.manifest(root, peer, resolved_pins[peer])
             peer_features_cache[peer] = set(peer_spec["features"].keys())
+            used_pins[peer] = resolved_pins[peer]
         if key not in peer_features_cache[peer]:
             skipped_peers.append(name)
             continue
         audited.append(name)
-        used_pins[peer] = resolved_pins[peer]
 
     return audited, skipped_peers, dict(sorted(used_pins.items()))
 
