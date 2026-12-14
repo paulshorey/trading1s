@@ -4337,6 +4337,224 @@ try {
     });
   }
 
+  // 5) Fast pivot sensitivity (`pvs=`) and raw Derived Pivots (`dpv=rsi_60`) in Chromium:
+  //    Verify Speed selector visibility, real backend requests for sensitivity=0.5 & series=rsi_60,
+  //    auto-selection of `rsi_60`, URL hash persistence, and causal provisional diamond rendering.
+  await page.goto("about:blank");
+  await page.goto(
+    `${base}/signals/#${new URLSearchParams({
+      p: "GC",
+      a: String(day1Start + 10),
+      b: String(day1Start + 50),
+      c: "rsi_15",
+      pins: JSON.stringify({ GC: revB }),
+    })}`,
+    { waitUntil: "domcontentloaded" },
+  );
+  await page.getByLabel("Pivot overlay").waitFor();
+  if ((await page.getByLabel("Pivot sensitivity").count()) !== 0) {
+    failures.push(
+      "Pivot sensitivity selector should be hidden when both Pivots and Derived pivots are Off",
+    );
+  }
+  const fastPriceResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("series=price") &&
+      r.url().includes("sensitivity=0.5") &&
+      r.status() === 200,
+  );
+  await page.getByLabel("Pivot overlay").selectOption("15");
+  await page.getByLabel("Pivot sensitivity").waitFor();
+  await page.getByLabel("Pivot sensitivity").selectOption("0.5");
+  const fastPriceData = await fastPriceResp.then((r) => r.json());
+  if (
+    fastPriceData.source !== "computed" ||
+    fastPriceData.sensitivity !== 0.5
+  ) {
+    failures.push(
+      `unexpected fast price pivots payload: ${JSON.stringify(fastPriceData)}`,
+    );
+  }
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return h.get("pv") === "15" && h.get("pvs") === "0.5";
+  });
+
+  // Select Derived Pivots: RSI 60 (raw) -> auto-adds rsi_60 to selected inputs & fetches series=rsi_60.
+  const rsi60PivotResp = page.waitForResponse(
+    (r) =>
+      r.url().includes("/api/seconds/pivots") &&
+      r.url().includes("series=rsi_60") &&
+      r.url().includes("sensitivity=0.5") &&
+      r.status() === 200,
+  );
+  await page.getByLabel("Derived pivots").selectOption("rsi_60");
+  const rsi60PivotData = await rsi60PivotResp.then((r) => r.json());
+  if (
+    !rsi60PivotData.available ||
+    rsi60PivotData.series !== "rsi_60" ||
+    rsi60PivotData.source !== "computed"
+  ) {
+    failures.push(
+      `unexpected raw rsi_60 pivots payload: ${JSON.stringify(rsi60PivotData)}`,
+    );
+  }
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    const cols = (h.get("c") || "").split(",");
+    return (
+      h.get("dpv") === "rsi_60" &&
+      h.get("pvs") === "0.5" &&
+      cols.includes("rsi_60")
+    );
+  });
+
+  // Verify canvas rendering of raw rsi_60 confirmed pivots, provisional `~H 72%` diamond,
+  // `rsi_60_pivots` trend strip, and strict causal hiding of provisional when right edge < extreme_t.
+  const provPage = await browser.newPage({
+    viewport: { width: 1400, height: 900 },
+  });
+  provPage.on("pageerror", (error) =>
+    failures.push(`provPage error: ${error.message}`),
+  );
+  provPage.on("console", (message) => {
+    if (message.type() === "error")
+      failures.push(`provPage console: ${message.text()}`);
+  });
+  await provPage.addInitScript(() => {
+    window.__provTexts = [];
+    const origFill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (
+      text,
+      x,
+      y,
+      ...rest
+    ) {
+      window.__provTexts.push(String(text));
+      return origFill.call(this, text, x, y, ...rest);
+    };
+  });
+  try {
+    await provPage.route("**/api/seconds/pivots*", async (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get("series") === "rsi_60") {
+        const endT = Number(url.searchParams.get("end"));
+        await route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            product: "GC",
+            frame: 15,
+            series: "rsi_60",
+            start: Number(url.searchParams.get("start")),
+            end: endT,
+            available: true,
+            total: 1,
+            truncated: false,
+            sensitivity: 0.5,
+            source: "computed",
+            pins: { GC: revB },
+            pivots:
+              endT >= day1Start + 32
+                ? [
+                    {
+                      side: "low",
+                      day: "2021-11-22",
+                      symbol: "GCZ1",
+                      extreme_t: day1Start + 22,
+                      confirmed_t: day1Start + 32,
+                      level: 36.0,
+                      threshold: 3.5,
+                      classification: 1,
+                    },
+                  ]
+                : [],
+            provisional:
+              endT >= day1Start + 44
+                ? {
+                    side: "high",
+                    day: "2021-11-22",
+                    symbol: "GCZ1",
+                    extreme_t: day1Start + 38,
+                    asof_t: day1Start + 44,
+                    level: 58.0,
+                    threshold: 3.5,
+                    progress: 0.72,
+                    current_value: 55.48,
+                    reversal_remaining: 0.98,
+                  }
+                : null,
+            trend: {
+              t: [day1Start + 20, day1Start + 32, day1Start + 44],
+              v: [0, 1, 1],
+            },
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await provPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 50),
+        c: "rsi_60",
+        pvs: "0.5",
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await provPage.waitForFunction(() => {
+      const texts = window.__provTexts || [];
+      return (
+        texts.includes("HL") &&
+        texts.includes("~H 72%") &&
+        texts.includes("rsi_60_pivots")
+      );
+    });
+    // Navigate to an earlier cutoff (+35, before provisional extreme_t +38): `~H 72%` must vanish.
+    await provPage.goto("about:blank");
+    await provPage.evaluate(() => {
+      window.__provTexts = [];
+    });
+    await provPage.goto(
+      `${base}/signals/#${new URLSearchParams({
+        p: "GC",
+        a: String(day1Start + 10),
+        b: String(day1Start + 35),
+        c: "rsi_60",
+        pvs: "0.5",
+        dpv: "rsi_60",
+        pins: JSON.stringify({ GC: revB }),
+      })}`,
+      { waitUntil: "domcontentloaded" },
+    );
+    await provPage.waitForFunction(() =>
+      (window.__provTexts || []).includes("HL"),
+    );
+    await provPage.waitForTimeout(150);
+    const earlyProvTexts = await provPage.evaluate(() => [
+      ...window.__provTexts,
+    ]);
+    if (earlyProvTexts.includes("~H 72%")) {
+      failures.push(
+        `provisional marker leaked before extreme_t (+38) at cutoff +35 (${JSON.stringify(earlyProvTexts)})`,
+      );
+    }
+  } finally {
+    await provPage.close();
+  }
+
+  await page.getByLabel("Derived pivots").selectOption("");
+  await page.getByLabel("Pivot overlay").selectOption("0");
+  await page.waitForFunction(() => {
+    const h = new URLSearchParams(location.hash.slice(1));
+    return !h.has("pv") && !h.has("pvs") && !h.has("dpv");
+  });
+
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {
     const r = await fetch("/api/seconds/annotations?product=GC");

@@ -21,7 +21,9 @@ import { timeFormatter } from "@/signals/format";
 import {
   buildInspectQuery,
   isDiscreteFeature,
+  parseDerivedPivotSeries,
   parsePivotFrame,
+  parsePivotSensitivity,
   parseUtcInput,
   sessionOpenView,
   useData,
@@ -31,13 +33,17 @@ import {
   warmupDetail,
   type Annotation,
   type CalendarEvent,
+  type DerivedPivotSeries,
   type EventsResponse,
   type ExactPoint,
   type FindResponse,
   type InspectResponse,
   type PivotFrame,
   type PivotRecord,
+  type PivotSensitivity,
   type PivotsResponse,
+  type PivotTrendSeries,
+  type ProvisionalPivot,
   type ReplayRunsResponse,
   type ReplayTrade,
   type ReplayTradesResponse,
@@ -54,6 +60,7 @@ import {
   replayRunBounds,
   replayTradeLayers,
   symbolMatchesAt,
+  trendValueAt,
   type SymbolSpan,
 } from "@/seconds/overlays";
 
@@ -168,8 +175,15 @@ function content(
   annotations: Annotation[],
   where: string,
   pivotFrame: PivotFrame,
+  pivotSensitivity: PivotSensitivity,
+  derivedPivots: DerivedPivotSeries,
   pricePivots: PivotRecord[],
+  priceProvisional: ProvisionalPivot | null,
   rsiPivots: PivotRecord[],
+  derivedPivotRecords: PivotRecord[],
+  derivedProvisional: ProvisionalPivot | null,
+  derivedTrend: PivotTrendSeries | null,
+  derivedAvailable: boolean,
   replayTrades: ReplayTrade[],
   replayTradesData: ReplayTradesResponse | null,
 ): Content {
@@ -191,7 +205,12 @@ function content(
       }),
     ),
     ...(pivotFrame
-      ? pivotOverlayLayers(pricePivots, pivotEdge, symbolSpans)
+      ? pivotOverlayLayers(
+          pricePivots,
+          pivotEdge,
+          symbolSpans,
+          priceProvisional,
+        )
       : []),
     ...replayLayers,
   ];
@@ -237,8 +256,10 @@ function content(
     },
   ];
 
-  if (discrete.length > 0 || hasMatch) {
-    const rowCount = discrete.length + (hasMatch ? 1 : 0);
+  const hasDerivedStrip = Boolean(derivedPivots && derivedAvailable);
+  if (discrete.length > 0 || hasMatch || hasDerivedStrip) {
+    const rowCount =
+      discrete.length + (hasMatch ? 1 : 0) + (hasDerivedStrip ? 1 : 0);
     panes.push({
       id: "signals",
       title: "Signals",
@@ -248,6 +269,15 @@ function content(
           label: name,
           color: (i: number) => stripColor(b.columns[name]?.[i]),
         }));
+        if (hasDerivedStrip) {
+          rows.push({
+            label: `${derivedPivots}_pivots`,
+            color: (i: number) =>
+              b.status === "active"
+                ? stripColor(trendValueAt(derivedTrend, b.t[i], pivotEdge))
+                : null,
+          });
+        }
         if (hasMatch) {
           rows.unshift({
             label: "condition",
@@ -276,8 +306,19 @@ function content(
     );
     const ref = referenceLines(name);
     if (ref) layers.unshift(ref);
-    const hasRsiPivots = pivotFrame > 0 && name === `rsi_${pivotFrame}`;
-    if (hasRsiPivots) {
+    const hasDerivedPivots = Boolean(derivedPivots && name === derivedPivots);
+    const hasRsiPivots =
+      !hasDerivedPivots && pivotFrame > 0 && name === `rsi_${pivotFrame}`;
+    if (hasDerivedPivots) {
+      layers.push(
+        ...pivotOverlayLayers(
+          derivedPivotRecords,
+          pivotEdge,
+          symbolSpans,
+          derivedProvisional,
+        ),
+      );
+    } else if (hasRsiPivots) {
       layers.push(...pivotOverlayLayers(rsiPivots, pivotEdge, symbolSpans));
     }
     panes.push({
@@ -285,15 +326,25 @@ function content(
       title: name,
       weight: 1,
       layers,
-      legend: hasRsiPivots
+      legend: hasDerivedPivots
         ? () => [
             {
-              label: `pivots (${pivotFrame}m)`,
-              value: "phase-avg RSI",
+              label: `pivots (raw ${pivotSensitivity}×)`,
+              value: derivedProvisional
+                ? `${derivedProvisional.side === "high" ? "~H" : "~L"} ${Math.round(Math.max(0, Math.min(1, derivedProvisional.progress)) * 100)}%`
+                : `${derivedPivotRecords.length}`,
               color: "#c9a0ff",
             },
           ]
-        : undefined,
+        : hasRsiPivots
+          ? () => [
+              {
+                label: `pivots (${pivotFrame}m)`,
+                value: "phase-avg RSI",
+                color: "#c9a0ff",
+              },
+            ]
+          : undefined,
     });
   }
 
@@ -430,13 +481,25 @@ export function Explorer({
   const sessions = timeline.sessions;
   const { axis, hash, initial } = useTimelineView(sessions, initialHash);
   const [view, setView] = useState<View>(initial);
-  const [selected, setSelected] = useState(() => [
-    ...new Set(
-      (hash.has("c") ? (hash.get("c") ?? "") : "rsi_15,mom_60")
-        .split(",")
-        .filter((k) => k in timeline.features),
-    ),
-  ]);
+  const [selected, setSelected] = useState(() => {
+    const base = [
+      ...new Set(
+        (hash.has("c") ? (hash.get("c") ?? "") : "rsi_15,mom_60")
+          .split(",")
+          .filter((k) => k in timeline.features),
+      ),
+    ];
+    const dpv = parseDerivedPivotSeries(hash.get("dpv"));
+    if (
+      dpv &&
+      dpv in timeline.features &&
+      !base.includes(dpv) &&
+      base.length < 24
+    ) {
+      base.push(dpv);
+    }
+    return base;
+  });
   const [cursor, setCursor] = useState<number | null>(null);
   const [rawPinned, setPinned] = useState<number | null>(() => {
     const v = Number(hash.get("at"));
@@ -454,6 +517,12 @@ export function Explorer({
   const [showEvents, setShowEvents] = useState(true);
   const [pivotFrame, setPivotFrame] = useState<PivotFrame>(() =>
     parsePivotFrame(hash.get("pv")),
+  );
+  const [pivotSensitivity, setPivotSensitivity] = useState<PivotSensitivity>(
+    () => parsePivotSensitivity(hash.get("pvs")),
+  );
+  const [derivedPivots, setDerivedPivots] = useState<DerivedPivotSeries>(() =>
+    parseDerivedPivotSeries(hash.get("dpv")),
   );
   const [replayRun, setReplayRun] = useState(() => hash.get("run") ?? "");
   const [replayNonce, setReplayNonce] = useState(1);
@@ -616,27 +685,33 @@ export function Explorer({
     }
   }, [rawPinned, pivotEnd]);
 
-  const pricePivotsResult = useData<PivotsResponse>(
-    pivotFrame && pivotEnd > start
-      ? "seconds/pivots?" +
-          new URLSearchParams({
-            product,
-            start: String(start),
-            end: String(pivotEnd),
-            frame: String(pivotFrame),
-            series: "price",
-            limit: "400",
-            pins: JSON.stringify(timeline.pins),
-          })
-      : null,
-  );
+  const pricePivotsQuery = useMemo(() => {
+    if (!pivotFrame || pivotEnd <= start) return null;
+    const q = new URLSearchParams({
+      product,
+      start: String(start),
+      end: String(pivotEnd),
+      frame: String(pivotFrame),
+      series: "price",
+      limit: "400",
+      pins: JSON.stringify(timeline.pins),
+    });
+    if (pivotSensitivity !== 1) q.set("sensitivity", String(pivotSensitivity));
+    return "seconds/pivots?" + q;
+  }, [pivotFrame, pivotEnd, start, product, timeline.pins, pivotSensitivity]);
+  const pricePivotsResult = useData<PivotsResponse>(pricePivotsQuery);
   const pricePivots = useMemo(
     () => (pivotFrame ? (pricePivotsResult?.data?.pivots ?? []) : []),
     [pivotFrame, pricePivotsResult],
   );
+  const priceProvisional = pivotFrame
+    ? (pricePivotsResult?.data?.provisional ?? null)
+    : null;
 
   const wantsRsiPivots =
-    pivotFrame > 0 && selected.includes(`rsi_${pivotFrame}`);
+    pivotFrame > 0 &&
+    selected.includes(`rsi_${pivotFrame}`) &&
+    derivedPivots !== `rsi_${pivotFrame}`;
   const rsiPivotsResult = useData<PivotsResponse>(
     wantsRsiPivots && pivotEnd > start
       ? "seconds/pivots?" +
@@ -654,6 +729,43 @@ export function Explorer({
   const rsiPivots = useMemo(
     () => (wantsRsiPivots ? (rsiPivotsResult?.data?.pivots ?? []) : []),
     [wantsRsiPivots, rsiPivotsResult],
+  );
+
+  const derivedPivotsQuery = useMemo(() => {
+    if (!derivedPivots || pivotEnd <= start) return null;
+    const q = new URLSearchParams({
+      product,
+      start: String(start),
+      end: String(pivotEnd),
+      frame: String(pivotFrame || 15),
+      series: derivedPivots,
+      sensitivity: String(pivotSensitivity),
+      limit: "400",
+      pins: JSON.stringify(timeline.pins),
+    });
+    return "seconds/pivots?" + q;
+  }, [
+    derivedPivots,
+    pivotEnd,
+    start,
+    product,
+    pivotFrame,
+    pivotSensitivity,
+    timeline.pins,
+  ]);
+  const derivedPivotsResult = useData<PivotsResponse>(derivedPivotsQuery);
+  const derivedPivotRecords = useMemo(
+    () => (derivedPivots ? (derivedPivotsResult?.data?.pivots ?? []) : []),
+    [derivedPivots, derivedPivotsResult],
+  );
+  const derivedProvisional = derivedPivots
+    ? (derivedPivotsResult?.data?.provisional ?? null)
+    : null;
+  const derivedTrend = derivedPivots
+    ? (derivedPivotsResult?.data?.trend ?? null)
+    : null;
+  const derivedAvailable = Boolean(
+    derivedPivots && derivedPivotsResult?.data?.available,
   );
 
   const runsQuery = useMemo(() => {
@@ -799,8 +911,15 @@ export function Explorer({
         annotations,
         where,
         pivotFrame,
+        pivotSensitivity,
+        derivedPivots,
         pricePivots,
+        priceProvisional,
         rsiPivots,
+        derivedPivotRecords,
+        derivedProvisional,
+        derivedTrend,
+        derivedAvailable,
         replayTrades,
         activeReplayEquity,
       ),
@@ -817,8 +936,15 @@ export function Explorer({
       annotations,
       where,
       pivotFrame,
+      pivotSensitivity,
+      derivedPivots,
       pricePivots,
+      priceProvisional,
       rsiPivots,
+      derivedPivotRecords,
+      derivedProvisional,
+      derivedTrend,
+      derivedAvailable,
       replayTrades,
       activeReplayEquity,
     ],
@@ -855,6 +981,8 @@ export function Explorer({
     pinned,
     where,
     pivots: pivotFrame,
+    pivotSensitivity,
+    derivedPivots,
     run: replayRun,
     pins: timeline.pins,
   });
@@ -905,6 +1033,16 @@ export function Explorer({
           ? [...s, name]
           : s,
     );
+
+  function selectDerivedPivots(next: DerivedPivotSeries) {
+    setFlash("");
+    setDerivedPivots(next);
+    if (next && next in timeline.features) {
+      setSelected((s) =>
+        s.includes(next) || s.length >= 24 ? s : [...s, next],
+      );
+    }
+  }
 
   function liveCutoff() {
     const liveView =
@@ -1006,6 +1144,8 @@ export function Explorer({
         pinned: live.pinned,
         where,
         pivots: pivotFrame,
+        pivotSensitivity,
+        derivedPivots,
         run: replayRun,
         pins: timeline.pins,
       });
@@ -1096,6 +1236,10 @@ export function Explorer({
       if (live.pinned !== null) q.set("at", String(live.pinned));
       if (where) q.set("w", where);
       if (pivotFrame) q.set("pv", String(pivotFrame));
+      if ((pivotFrame || derivedPivots) && pivotSensitivity !== 1) {
+        q.set("pvs", String(pivotSensitivity));
+      }
+      if (derivedPivots) q.set("dpv", derivedPivots);
     }
     onOpenUrl("/signals/#" + q.toString(), null);
   }
@@ -1155,18 +1299,25 @@ export function Explorer({
   }
 
   const pivotError =
-    pivotFrame > 0
+    (pivotFrame > 0
       ? (pricePivotsResult?.error ?? rsiPivotsResult?.error ?? null)
-      : null;
+      : null) ?? (derivedPivots ? (derivedPivotsResult?.error ?? null) : null);
   const pivotHint =
-    pivotFrame > 0
+    pivotFrame > 0 || derivedPivots
       ? (pivotError ??
-        (pricePivotsResult?.data && !pricePivotsResult.data.available
+        (pivotFrame > 0 &&
+        pricePivotsResult?.data &&
+        !pricePivotsResult.data.available
           ? "Pivots unavailable on this dataset revision"
-          : pricePivotsResult?.data?.truncated ||
-              rsiPivotsResult?.data?.truncated
-            ? "Pivots capped at 400 (zoom in)"
-            : null))
+          : derivedPivots &&
+              derivedPivotsResult?.data &&
+              !derivedPivotsResult.data.available
+            ? `${derivedPivots} unavailable on this dataset revision`
+            : pricePivotsResult?.data?.truncated ||
+                rsiPivotsResult?.data?.truncated ||
+                derivedPivotsResult?.data?.truncated
+              ? "Pivots capped at 400 (zoom in)"
+              : null))
       : null;
 
   const replayFetchError = replayRun
@@ -1427,6 +1578,41 @@ export function Explorer({
               <option value={60}>60m</option>
             </select>
           </label>
+          {(pivotFrame > 0 || Boolean(derivedPivots)) && (
+            <label>
+              Speed{" "}
+              <select
+                aria-label="Pivot sensitivity"
+                className="pivot-speed-select"
+                value={String(pivotSensitivity)}
+                onChange={(e) => {
+                  setFlash("");
+                  setPivotSensitivity(parsePivotSensitivity(e.target.value));
+                }}
+              >
+                <option value="0.25">0.25× Fast</option>
+                <option value="0.35">0.35×</option>
+                <option value="0.5">0.5×</option>
+                <option value="0.75">0.75×</option>
+                <option value="1">1.0× Std</option>
+              </select>
+            </label>
+          )}
+          <label>
+            Derived pivots{" "}
+            <select
+              aria-label="Derived pivots"
+              className="derived-pivot-select"
+              value={derivedPivots}
+              onChange={(e) =>
+                selectDerivedPivots(parseDerivedPivotSeries(e.target.value))
+              }
+            >
+              <option value="">Off</option>
+              <option value="rsi_60">RSI 60 (raw)</option>
+              <option value="mom_60">Mom 60 (raw)</option>
+            </select>
+          </label>
           <label>
             Replay{" "}
             <select
@@ -1620,6 +1806,8 @@ export function Explorer({
           pinned={pinned}
           where={where}
           pivots={pivotFrame}
+          pivotSensitivity={pivotSensitivity}
+          derivedPivots={derivedPivots}
           run={replayRun}
           pins={timeline.pins}
           getLiveBounds={liveCutoff}

@@ -10,6 +10,8 @@ import type {
 import type {
   Pins,
   PivotRecord,
+  PivotTrendSeries,
+  ProvisionalPivot,
   ReplayRunSummary,
   ReplayTrade,
   ReplayTradesResponse,
@@ -120,18 +122,18 @@ export function pivotClassText(pivot: PivotRecord): string | undefined {
   return (cls > 0 ? "H" : "L") + (isHigh ? "H" : "L");
 }
 
-/** Build causal pivot overlay layers: extreme triangles, dotted confirmation leads, and hollow confirmation circles. */
+/** Build causal pivot overlay layers: extreme triangles, dotted confirmation leads, hollow confirmation circles, and optional developing provisional diamond. */
 export function pivotOverlayLayers(
   pivots: PivotRecord[],
   maxConfirmedT: number,
   symbolSpans: readonly SymbolSpan[],
+  provisional?: ProvisionalPivot | null,
 ): Layer[] {
   const cutoff = Math.floor(maxConfirmedT);
   const valid = pivots.filter(
     (p): p is PivotRecord & { level: number } =>
       p.level !== null && Number.isFinite(p.level) && p.confirmed_t <= cutoff,
   );
-  if (!valid.length) return [];
   const labelled = valid.length <= PIVOT_LABEL_CAP;
   const leads: Segment[] = [];
   const confirmations: Marker[] = [];
@@ -176,13 +178,75 @@ export function pivotOverlayLayers(
       });
     }
   }
+  const provSegments: Segment[] = [];
+  const provMarkers: Marker[] = [];
+  if (
+    provisional &&
+    provisional.level !== null &&
+    Number.isFinite(provisional.level) &&
+    provisional.extreme_t <= cutoff &&
+    (!provisional.symbol ||
+      symbolMatchesAt(symbolSpans, provisional.extreme_t, provisional.symbol))
+  ) {
+    const asofT =
+      provisional.asof_t !== undefined
+        ? Math.min(cutoff, Math.floor(provisional.asof_t))
+        : cutoff;
+    const knownAt = Math.max(provisional.extreme_t, asofT);
+    const pct = Math.round(
+      Math.max(0, Math.min(1, provisional.progress)) * 100,
+    );
+    const text = `${provisional.side === "high" ? "~H" : "~L"} ${pct}%`;
+    if (
+      asofT > provisional.extreme_t &&
+      (!provisional.symbol ||
+        symbolMatchesAt(symbolSpans, asofT, provisional.symbol))
+    ) {
+      provSegments.push({
+        t0: provisional.extreme_t,
+        y0: provisional.level,
+        t1: asofT,
+        y1: provisional.level,
+        color: WARN_COLOR + "aa",
+        dash: [3, 3],
+        width: 1.2,
+        knownAt,
+      });
+    }
+    provMarkers.push({
+      t: provisional.extreme_t,
+      y: provisional.level,
+      shape: "diamond",
+      hollow: true,
+      color: WARN_COLOR,
+      size: 5.5,
+      text,
+      knownAt,
+    });
+  }
   const layers: Layer[] = [];
   if (leads.length) layers.push({ type: "segments", items: leads });
+  if (provSegments.length)
+    layers.push({ type: "segments", items: provSegments });
   if (confirmations.length)
     layers.push({ type: "markers", items: confirmations, scale: true });
   if (extremes.length)
     layers.push({ type: "markers", items: extremes, scale: true });
+  if (provMarkers.length)
+    layers.push({ type: "markers", items: provMarkers, scale: true });
   return layers;
+}
+
+/** Causal as-of lookup of a downsampled pivot trend value at timestamp `t` (bounded by `maxT`). */
+export function trendValueAt(
+  trend: PivotTrendSeries | null | undefined,
+  t: number,
+  maxT: number,
+): number | null {
+  if (!trend || !trend.t.length || t > maxT) return null;
+  const k = upperBound(trend.t, t) - 1;
+  if (k < 0) return null;
+  return trend.v[k] ?? null;
 }
 
 /** Build replay trade overlay layers on Price: bracket boxes, dotted paths, entry triangles, and exit crosses. */

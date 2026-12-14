@@ -566,11 +566,17 @@ def route(
         limit = min(chart_overlays.EVENT_LIMIT, int(query.get("limit", ["200"])[0]))
         return chart_overlays.events(product, start, end, limit)
     if action == "pivots":
-        return dataset.pivots(
+        from . import second_pivots
+
+        sens_raw = query.get("sensitivity", [None])[0]
+        sensitivity = float(sens_raw) if sens_raw not in (None, "") else 1.0
+        return second_pivots.window_pivots(
+            dataset,
             int(query["start"][0]),
             int(query["end"][0]),
-            int(query.get("frame", ["15"])[0]),
+            frame=int(query.get("frame", ["15"])[0]),
             series=query.get("series", ["price"])[0],
+            sensitivity=sensitivity,
             limit=min(5000, max(1, int(query.get("limit", ["600"])[0]))),
         )
     if action == "point":
@@ -606,6 +612,8 @@ def route(
         step_raw = query.get("step", [None])[0]
         at_raw = query.get("at", [None])[0]
         pv_raw = query.get("pv", [None])[0]
+        pvs_raw = query.get("pvs", [None])[0]
+        dpv_raw = query.get("dpv", [None])[0]
         run_raw = query.get("run", [None])[0]
         report = second_inspect.inspect_window(
             root,
@@ -619,6 +627,8 @@ def route(
             pins=pins,
             where=query.get("where", [None])[0],
             pivots=pv_raw,
+            pivot_sensitivity=pvs_raw,
+            derived_pivots=dpv_raw,
             run=run_raw,
             include_series=query.get("series", ["0"])[0] in ("1", "true", "yes"),
             max_rows=min(300, max(1, int(query.get("max_rows", ["120"])[0]))),

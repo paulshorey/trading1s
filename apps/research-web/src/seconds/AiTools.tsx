@@ -5,9 +5,11 @@ import {
   writeApi,
   type Annotation,
   type ComparisonResponse,
+  type DerivedPivotSeries,
   type InspectResponse,
   type Pins,
   type PivotFrame,
+  type PivotSensitivity,
   type Polarity,
 } from "@/seconds/data";
 
@@ -59,6 +61,8 @@ export function SnapshotDrawer({
   pinned,
   where,
   pivots,
+  pivotSensitivity,
+  derivedPivots,
   run,
   pins,
   getLiveBounds,
@@ -75,6 +79,8 @@ export function SnapshotDrawer({
   pinned: number | null;
   where: string;
   pivots: PivotFrame;
+  pivotSensitivity?: PivotSensitivity;
+  derivedPivots?: DerivedPivotSeries;
   run: string;
   pins: Pins;
   getLiveBounds?: () => LiveBounds;
@@ -147,6 +153,8 @@ export function SnapshotDrawer({
         pinned: live ? live.pinned : pinned,
         where,
         pivots,
+        pivotSensitivity,
+        derivedPivots,
         run,
         pins,
         note,
