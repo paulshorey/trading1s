@@ -280,37 +280,63 @@ def test_build_audit_and_load_audit_with_screen_merge(tmp_path, rows_format):
     assert feats["rsi_15"]["cluster_id"] == feats["rsi_15_dup"]["cluster_id"] == 1
     assert feats["rsi_15"]["cluster_size"] == 2
 
-    # Merged screen metrics
+    # Merged screen metrics (flat convenience + per-horizon attribution)
     assert feats["rsi_15"]["ic_300"] == -0.015
     assert feats["rsi_15"]["t_300"] == -3.0
+    assert feats["rsi_15"]["passed_300"] is False
     assert feats["rsi_15"]["ic_900"] == -0.028
     assert feats["rsi_15"]["t_900"] == -4.6667
+    assert feats["rsi_15"]["passed_900"] is True
     assert feats["rsi_15"]["ic_3600"] == -0.041
     assert feats["rsi_15"]["t_3600"] == -5.125
+    assert feats["rsi_15"]["passed_3600"] is True
     assert feats["rsi_15"]["agree_3600"] == "2/2"
     assert feats["rsi_15"]["passed"] is True
+    assert feats["rsi_15"]["passed_horizons"] == [900, 3600]
     assert feats["rsi_15"]["product_ic_3600"] == -0.048
+    assert sorted(feats["rsi_15"]["screen_horizons"].keys()) == ["300", "3600", "900"]
+    assert feats["rsi_15"]["screen_horizons"]["300"]["passed"] is False
+    assert feats["rsi_15"]["screen_horizons"]["900"]["passed"] is True
+    assert feats["rsi_15"]["screen_horizons"]["3600"]["product_ic"] == -0.048
 
     assert feats["mom_60"]["ic_3600"] == 0.004
     assert feats["mom_60"]["agree_3600"] == "1/2"
     assert feats["mom_60"]["passed"] is False
+    assert feats["mom_60"]["passed_3600"] is False
+    assert feats["mom_60"]["passed_horizons"] == []
     assert feats["mom_60"]["product_ic_3600"] == 0.012
     assert feats["dead_const"]["ic_3600"] is None
     assert feats["dead_const"]["passed"] is None
+    assert feats["dead_const"]["screen_horizons"] == {}
 
-    # Persisted atomic files & pin-matched load_audit
+    # Persisted atomic file (no unused -latest pointer) & strict pin-matched load_audit
     expected_file = out_dir / f"GC-{pins['GC'][:12]}.json"
     assert expected_file.is_file()
-    assert (out_dir / "GC-latest.json").is_file()
+    assert not (out_dir / "GC-latest.json").exists()
 
-    loaded = second_audit.load_audit("GC", pins["GC"], output_dir=out_dir)
+    loaded = second_audit.load_audit("GC", pins["GC"], pins=pins, output_dir=out_dir)
     assert loaded["available"] is True
     assert loaded["pin"] == pins["GC"]
     assert loaded["features"]["rsi_15"]["top_peer"] == "rsi_15_dup"
 
-    # Mismatched pin gracefully returns available=False
+    # Extra unrelated catalog pin does not invalidate the audit
+    with_extra = second_audit.load_audit(
+        "GC",
+        pins["GC"],
+        pins={**pins, "CL": "f" * 64},
+        output_dir=out_dir,
+    )
+    assert with_extra["available"] is True
+
+    # Missing peer/screen dependency pin returns available=False
+    missing_peer = second_audit.load_audit("GC", pins["GC"], output_dir=out_dir)
+    assert missing_peer["available"] is False
+
+    # Mismatched primary pin gracefully returns available=False
     wrong_pin = "0" * 64
-    missing = second_audit.load_audit("GC", wrong_pin, output_dir=out_dir)
+    missing = second_audit.load_audit(
+        "GC", wrong_pin, pins={"GC": wrong_pin, "ES": pins["ES"]}, output_dir=out_dir
+    )
     assert missing == {
         "available": False,
         "product": "GC",
@@ -319,13 +345,15 @@ def test_build_audit_and_load_audit_with_screen_merge(tmp_path, rows_format):
     }
 
     # Missing output directory gracefully returns available=False
-    no_dir = second_audit.load_audit("GC", pins["GC"], output_dir=tmp_path / "does-not-exist")
+    no_dir = second_audit.load_audit(
+        "GC", pins["GC"], pins=pins, output_dir=tmp_path / "does-not-exist"
+    )
     assert no_dir["available"] is False
     assert no_dir["features"] == {}
 
 
 def test_development_period_guard_refuses_confirmation_and_holdout(tmp_path):
-    root, _ = _build_synthetic_store(tmp_path, rows_format="npz")
+    root, pins = _build_synthetic_store(tmp_path, rows_format="npz")
     out_dir = tmp_path / "audits"
 
     with pytest.raises(ValueError, match="development period"):
@@ -346,19 +374,295 @@ def test_development_period_guard_refuses_confirmation_and_holdout(tmp_path):
             output_dir=out_dir,
         )
 
-    # Non-development screen JSON is also rejected
-    bad_screen = tmp_path / "bad_screen.json"
-    bad_screen.write_text(
-        json.dumps({"kind": "second_screen", "period": "confirmation", "rows": []})
+    base_valid_screen = {
+        "kind": "second_screen",
+        "period": "development",
+        "products": ["GC", "ES"],
+        "pins": pins,
+        "start": "2021-11-22",
+        "end": "2021-11-23",
+        "horizons": [3600],
+        "rows": [],
+    }
+
+    invalid_screens = [
+        ({**base_valid_screen, "period": "confirmation"}, "development"),
+        ({k: v for k, v in base_valid_screen.items() if k != "period"}, "development"),
+        ({**base_valid_screen, "period": None}, "development"),
+        ({**base_valid_screen, "kind": "second_fit"}, "second_screen"),
+        (
+            {**base_valid_screen, "start": "2023-01-03", "end": "2023-06-30"},
+            "development period",
+        ),
+        ({**base_valid_screen, "start": "2026-09-01", "end": "2026-09-05"}, "holdout"),
+        ({**base_valid_screen, "start": "2021-11-23", "end": "2021-11-22"}, "before start"),
+    ]
+    for idx, (payload, match) in enumerate(invalid_screens):
+        bad_screen = tmp_path / f"bad_screen_{idx}.json"
+        bad_screen.write_text(json.dumps(payload))
+        with pytest.raises(ValueError, match=match):
+            second_audit.build_audit(
+                root,
+                ["GC"],
+                sample_seconds=2,
+                screen_path=bad_screen,
+                output_dir=out_dir,
+            )
+    assert not out_dir.exists()
+
+    # Persisted non-development / out-of-period audit with matching product+pin is refused on read.
+    out_dir.mkdir(parents=True)
+    target = out_dir / f"GC-{pins['GC'][:12]}.json"
+    tampered_audit = {
+        "kind": "second_audit",
+        "available": True,
+        "product": "GC",
+        "pin": pins["GC"],
+        "pins": pins,
+        "period": "confirmation",
+        "start_day": "2023-01-03",
+        "end_day": "2023-06-30",
+        "sampled_rows": 120,
+        "features": {"rsi_15": {"status": "active"}},
+    }
+    target.write_text(json.dumps(tampered_audit))
+    assert (
+        second_audit.load_audit("GC", pins["GC"], pins=pins, output_dir=out_dir)["available"]
+        is False
     )
-    with pytest.raises(ValueError, match="development"):
+    assert (
+        second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)["available"]
+        is False
+    )
+
+    # A persisted audit declaring development with confirmation dates is also refused.
+    tampered_audit["period"] = "development"
+    target.write_text(json.dumps(tampered_audit))
+    assert (
+        second_audit.load_audit("GC", pins["GC"], pins=pins, output_dir=out_dir)["available"]
+        is False
+    )
+
+    # Corrected retry succeeds and API subsequently serves only the validated result.
+    good_screen = tmp_path / "good_screen.json"
+    good_screen.write_text(json.dumps(base_valid_screen))
+    second_audit.build_audit(
+        root,
+        ["GC"],
+        sample_seconds=2,
+        screen_path=good_screen,
+        output_dir=out_dir,
+    )
+    served = second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)
+    assert served["available"] is True
+    assert served["period"] == "development"
+    assert served["start_day"] == "2021-11-22"
+
+
+def test_strict_dependency_and_screen_pin_matching(tmp_path):
+    root, pins = _build_synthetic_store(tmp_path, rows_format="npz")
+    out_dir = tmp_path / "audits"
+
+    base_screen = {
+        "kind": "second_screen",
+        "period": "development",
+        "products": ["GC", "ES"],
+        "pins": dict(pins),
+        "start": "2021-11-22",
+        "end": "2021-11-23",
+        "horizons": [3600],
+        "rows": [],
+    }
+
+    # 1. Mismatched primary product pin in screen -> rejected before publishing.
+    stale_gc_screen = tmp_path / "stale_gc_screen.json"
+    stale_gc_screen.write_text(
+        json.dumps({**base_screen, "pins": {"GC": "a" * 64, "ES": pins["ES"]}})
+    )
+    with pytest.raises(ValueError, match="does not match audit pin"):
         second_audit.build_audit(
-            root,
-            ["GC"],
-            sample_seconds=2,
-            screen_path=bad_screen,
-            output_dir=out_dir,
+            root, ["GC"], sample_seconds=2, screen_path=stale_gc_screen, output_dir=out_dir
         )
+
+    # 2. Screen that omits the audited product -> rejected before publishing.
+    es_only_screen = tmp_path / "es_only_screen.json"
+    es_only_screen.write_text(
+        json.dumps({**base_screen, "products": ["ES"], "pins": {"ES": pins["ES"]}})
+    )
+    with pytest.raises(ValueError, match="do not include 'GC'"):
+        second_audit.build_audit(
+            root, ["GC"], sample_seconds=2, screen_path=es_only_screen, output_dir=out_dir
+        )
+
+    # 3. Mismatched contributing/dependency pin in screen -> rejected before publishing.
+    stale_es_screen = tmp_path / "stale_es_screen.json"
+    stale_es_screen.write_text(
+        json.dumps({**base_screen, "pins": {"GC": pins["GC"], "ES": "b" * 64}})
+    )
+    with pytest.raises(ValueError, match="dependency pin for ES"):
+        second_audit.build_audit(
+            root, ["GC"], sample_seconds=2, screen_path=stale_es_screen, output_dir=out_dir
+        )
+    assert not out_dir.exists()
+
+    # Build a valid audit with matching GC+ES pins.
+    good_screen = tmp_path / "good_screen.json"
+    good_screen.write_text(json.dumps(base_screen))
+    second_audit.build_audit(
+        root, ["GC"], sample_seconds=2, screen_path=good_screen, output_dir=out_dir
+    )
+    assert (
+        second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)["available"]
+        is True
+    )
+
+    # 4. Explicit request with missing peer pin -> unavailable.
+    missing_peer_resp = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps({"GC": pins["GC"]})]},
+        root=root,
+        output_dir=out_dir,
+    )
+    assert missing_peer_resp["available"] is False
+
+    # 5. Explicit request with changed peer pin while primary pin is unchanged -> unavailable.
+    changed_peer_resp = second_audit.audit_route(
+        {"product": ["GC"], "pins": [json.dumps({"GC": pins["GC"], "ES": "c" * 64})]},
+        root=root,
+        output_dir=out_dir,
+    )
+    assert changed_peer_resp["available"] is False
+
+    # 6. Republish ES to a new revision; default GET without explicit pins becomes unavailable.
+    es_seal = json.loads((root / "ES" / f"{pins['ES']}.json").read_text())
+    es_seal["features"]["mom_60"]["description"] = "60m momentum v2"
+    new_es_pin = fingerprint(es_seal)
+    assert new_es_pin != pins["ES"]
+    (root / "ES" / f"{new_es_pin}.json").write_text(json.dumps(es_seal))
+    (root / "ES" / "current").write_text(new_es_pin)
+
+    after_republish = second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)
+    assert after_republish["available"] is False
+
+    # 7. Rebuilding against the updated snapshot restores availability cleanly.
+    updated_screen = tmp_path / "updated_screen.json"
+    updated_screen.write_text(
+        json.dumps({**base_screen, "pins": {"GC": pins["GC"], "ES": new_es_pin}})
+    )
+    second_audit.build_audit(
+        root, ["GC"], sample_seconds=2, screen_path=updated_screen, output_dir=out_dir
+    )
+    recovered = second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)
+    assert recovered["available"] is True
+    assert recovered["pins"]["ES"] == new_es_pin
+
+
+def test_empty_sample_refused_and_preserves_previous_report(tmp_path):
+    root, _ = _build_synthetic_store(tmp_path, rows_format="npz")
+    out_dir = tmp_path / "audits"
+
+    # Default sample_seconds=300 yields 0 sampled rows on 2x120s synthetic fixture -> refused.
+    with pytest.raises(ValueError, match="No eligible development rows survived sampling"):
+        second_audit.build_audit(root, ["GC"], output_dir=out_dir)
+    assert not out_dir.exists()
+
+    # Build valid report at sample_seconds=2.
+    valid = second_audit.build_audit(root, ["GC"], sample_seconds=2, output_dir=out_dir)
+    assert valid["products"]["GC"]["sampled_rows"] == 120
+    assert valid["products"]["GC"]["features"]["rsi_15"]["status"] == "active"
+
+    # A subsequent empty-sample rebuild fails and preserves the previous valid report untouched.
+    with pytest.raises(ValueError, match="No eligible development rows survived sampling"):
+        second_audit.build_audit(root, ["GC"], sample_seconds=300, output_dir=out_dir)
+    served = second_audit.audit_route({"product": ["GC"]}, root=root, output_dir=out_dir)
+    assert served["available"] is True
+    assert served["sampled_rows"] == 120
+    assert served["features"]["rsi_15"]["status"] == "active"
+
+
+def test_per_horizon_screen_pass_and_partial_horizon_metrics(tmp_path):
+    root, pins = _build_synthetic_store(tmp_path, rows_format="npz")
+    out_dir = tmp_path / "audits"
+
+    screen_path = tmp_path / "horizons_screen.json"
+    screen_payload = {
+        "kind": "second_screen",
+        "period": "development",
+        "products": ["GC", "ES"],
+        "pins": pins,
+        "start": "2021-11-22",
+        "end": "2021-11-23",
+        "horizons": [60, 300, 900, 3600],
+        "rows": [
+            # Passing 60s, failing 300s/900s/3600s
+            {
+                "feature": "mom_60",
+                "horizon_seconds": 60,
+                "ic": 0.025,
+                "t_stat": 5.0,
+                "products": {"GC": 0.028, "ES": 0.022},
+                "pooled_products": ["GC", "ES"],
+                "requested_products": 2,
+                "passed": True,
+            },
+            {
+                "feature": "mom_60",
+                "horizon_seconds": 3600,
+                "ic": -0.001,
+                "t_stat": -0.2,
+                "products": {"GC": -0.002, "ES": 0.0},
+                "pooled_products": ["GC", "ES"],
+                "requested_products": 2,
+                "passed": False,
+            },
+            # Strong 300s-only result
+            {
+                "feature": "low_cov",
+                "horizon_seconds": 300,
+                "ic": 0.018,
+                "t_stat": 3.2,
+                "products": {"GC": 0.021, "ES": 0.015},
+                "pooled_products": ["GC", "ES"],
+                "requested_products": 2,
+                "passed": False,
+            },
+            # 3600s-only result (no 900s row)
+            {
+                "feature": "rsi_15",
+                "horizon_seconds": 3600,
+                "ic": -0.041,
+                "t_stat": -5.125,
+                "products": {"GC": -0.048, "ES": -0.034},
+                "pooled_products": ["GC", "ES"],
+                "requested_products": 2,
+                "passed": True,
+            },
+        ],
+    }
+    screen_path.write_text(json.dumps(screen_payload))
+
+    report = second_audit.build_audit(
+        root, ["GC"], sample_seconds=2, screen_path=screen_path, output_dir=out_dir
+    )["products"]["GC"]
+    feats = report["features"]
+
+    # mom_60 passed ONLY at 60s, NOT at 3600s
+    assert feats["mom_60"]["passed"] is True
+    assert feats["mom_60"]["passed_horizons"] == [60]
+    assert feats["mom_60"]["passed_3600"] is False
+    assert feats["mom_60"]["screen_horizons"]["60"]["passed"] is True
+    assert feats["mom_60"]["screen_horizons"]["3600"]["passed"] is False
+
+    # low_cov has only 300s metrics
+    assert list(feats["low_cov"]["screen_horizons"].keys()) == ["300"]
+    assert feats["low_cov"]["screen_horizons"]["300"]["t_stat"] == 3.2
+    assert feats["low_cov"]["ic_3600"] is None
+
+    # rsi_15 has 3600s-only with product_ic populated independently of 900s
+    assert list(feats["rsi_15"]["screen_horizons"].keys()) == ["3600"]
+    assert feats["rsi_15"]["ic_900"] is None
+    assert feats["rsi_15"]["product_ic_3600"] == -0.048
+    assert feats["rsi_15"]["screen_horizons"]["3600"]["product_ic"] == -0.048
+    assert feats["rsi_15"]["passed_3600"] is True
 
 
 def test_second_audit_cli_and_http_route(tmp_path, monkeypatch, capsys):

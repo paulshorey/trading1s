@@ -6,6 +6,7 @@ import json
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -39,9 +40,11 @@ def _normalize_products(products) -> list[str]:
 def _parse_iso_bound(value, label: str) -> date | None:
     if value is None:
         return None
-    if isinstance(value, date):
+    if isinstance(value, date) and not isinstance(value, datetime):
         return value
-    raw = str(value).strip()
+    if not isinstance(value, str):
+        raise ValueError(f"{label} must be a valid YYYY-MM-DD date string, got {value!r}")
+    raw = value.strip()
     try:
         parsed = date.fromisoformat(raw)
     except ValueError:
@@ -49,6 +52,14 @@ def _parse_iso_bound(value, label: str) -> date | None:
     if parsed.isoformat() != raw:
         raise ValueError(f"{label} must be formatted as YYYY-MM-DD, got {value!r}")
     return parsed
+
+
+def _validate_development_bounds(start_val, end_val, label: str) -> tuple[date, date]:
+    if start_val is None or end_val is None:
+        raise ValueError(f"{label} must specify both start and end YYYY-MM-DD dates")
+    start_d = _parse_iso_bound(start_val, f"{label} start")
+    end_d = _parse_iso_bound(end_val, f"{label} end")
+    return periods.research_dates("development", start_d, end_d)
 
 
 def _validate_positive_int(value, label: str) -> int:
@@ -62,6 +73,26 @@ def _validate_product_and_pin(product: str, pin: str) -> None:
         raise ValueError(f"Invalid product: {product!r}")
     if not isinstance(pin, str) or not _PIN_RE.fullmatch(pin):
         raise ValueError(f"Invalid dataset revision pin: {pin!r}")
+
+
+def _valid_pin_map(value) -> dict[str, str] | None:
+    if not isinstance(value, dict) or not value:
+        return None
+    out: dict[str, str] = {}
+    for prod, pin in value.items():
+        try:
+            _validate_product_and_pin(prod, pin)
+        except ValueError:
+            return None
+        out[prod] = pin
+    return dict(sorted(out.items()))
+
+
+def _pins_match(required_pins: Mapping[str, str], requested_pins: Mapping[str, object]) -> bool:
+    return all(
+        isinstance(requested_pins.get(prod), str) and requested_pins.get(prod) == pin
+        for prod, pin in required_pins.items()
+    )
 
 
 def _atomic_write_json(path: Path, payload: dict) -> None:
@@ -140,11 +171,33 @@ def _load_screen_report(
 ) -> tuple[dict, dict[tuple[str, int], dict], dict[str, list[dict]]]:
     path = Path(screen_path)
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or not isinstance(data.get("rows"), list):
+    if not isinstance(data, dict):
         raise ValueError(f"Invalid second-screen JSON report: {path}")
+    kind = data.get("kind")
+    if kind != "second_screen":
+        raise ValueError(f"Screen report kind must be 'second_screen', got {kind!r}")
     period = data.get("period")
-    if period is not None and period != "development":
+    if period != "development":
         raise ValueError(f"Screen report period must be 'development', got {period!r}")
+    if not isinstance(data.get("rows"), list):
+        raise ValueError(f"Invalid second-screen JSON report (missing rows list): {path}")
+
+    _validate_development_bounds(data.get("start"), data.get("end"), "screen report")
+
+    raw_products = data.get("products")
+    if (
+        not isinstance(raw_products, list)
+        or not raw_products
+        or not all(isinstance(p, str) and _PRODUCT_RE.fullmatch(p) for p in raw_products)
+    ):
+        raise ValueError(f"Screen report must declare a non-empty valid products list: {path}")
+    screen_pins = _valid_pin_map(data.get("pins"))
+    if screen_pins is None:
+        raise ValueError(f"Screen report must declare a valid non-empty pins map: {path}")
+    missing_pins = [p for p in raw_products if p not in screen_pins]
+    if missing_pins:
+        raise ValueError(f"Screen report pins missing declared products: {missing_pins}")
+
     by_feat_h: dict[tuple[str, int], dict] = {}
     by_feat: dict[str, list[dict]] = {}
     for row in data["rows"]:
@@ -152,11 +205,50 @@ def _load_screen_report(
             continue
         feat = row.get("feature")
         horizon = row.get("horizon_seconds")
-        if not isinstance(feat, str) or isinstance(horizon, bool) or not isinstance(horizon, int):
+        if (
+            not isinstance(feat, str)
+            or isinstance(horizon, bool)
+            or not isinstance(horizon, int)
+            or horizon <= 0
+        ):
             continue
         by_feat_h[(feat, horizon)] = row
         by_feat.setdefault(feat, []).append(row)
     return data, by_feat_h, by_feat
+
+
+def _horizon_screen_entry(row: dict, product: str) -> dict:
+    ic = _finite_round(row.get("ic"), 6)
+    t_stat = _finite_round(row.get("t_stat"), 4)
+    passed = bool(row.get("passed"))
+    agree = None
+    product_ic = None
+    products_map = row.get("products")
+    if isinstance(products_map, dict):
+        product_ic = _finite_round(products_map.get(product), 6)
+        raw_ic = row.get("ic")
+        if raw_ic is not None and np.isfinite(raw_ic) and float(raw_ic) != 0.0:
+            pooled_prods = row.get("pooled_products") or list(products_map.keys())
+            pool_ics = [
+                float(products_map[p])
+                for p in pooled_prods
+                if p in products_map
+                and products_map[p] is not None
+                and np.isfinite(products_map[p])
+            ]
+            denom = int(row.get("requested_products") or len(products_map))
+            if denom > 0 and pool_ics:
+                sign = 1 if float(raw_ic) > 0 else -1
+                same_sign = sum(1 for v in pool_ics if v != 0.0 and (1 if v > 0 else -1) == sign)
+                agree = f"{same_sign}/{denom}"
+    return {
+        "horizon_seconds": int(row["horizon_seconds"]),
+        "ic": ic,
+        "t_stat": t_stat,
+        "passed": passed,
+        "agree": agree,
+        "product_ic": product_ic,
+    }
 
 
 def _merge_screen_metrics(
@@ -168,13 +260,18 @@ def _merge_screen_metrics(
     empty = {
         "ic_300": None,
         "t_300": None,
+        "passed_300": None,
         "ic_900": None,
         "t_900": None,
+        "passed_900": None,
         "ic_3600": None,
         "t_3600": None,
+        "passed_3600": None,
         "agree_3600": None,
         "passed": None,
+        "passed_horizons": [],
         "product_ic_3600": None,
+        "screen_horizons": {},
     }
     if not by_feat_h or not by_feat:
         return empty
@@ -183,38 +280,61 @@ def _merge_screen_metrics(
         return empty
 
     out = dict(empty)
-    for horizon in (300, 900, 3600):
+    sorted_horizons = sorted({int(r["horizon_seconds"]) for r in feat_rows})
+    horizons_map: dict[str, dict] = {}
+    for horizon in sorted_horizons:
         row = by_feat_h.get((feature_name, horizon))
         if row is None:
             continue
-        out[f"ic_{horizon}"] = _finite_round(row.get("ic"), 6)
-        out[f"t_{horizon}"] = _finite_round(row.get("t_stat"), 4)
+        horizons_map[str(horizon)] = _horizon_screen_entry(row, product)
 
-    out["passed"] = any(bool(r.get("passed")) for r in feat_rows)
+    out["screen_horizons"] = horizons_map
+    passed_horizons = [
+        h for h in sorted_horizons if str(h) in horizons_map and horizons_map[str(h)]["passed"]
+    ]
+    out["passed_horizons"] = passed_horizons
+    out["passed"] = bool(passed_horizons)
 
-    row_3600 = by_feat_h.get((feature_name, 3600))
-    if row_3600 is not None:
-        products_map = row_3600.get("products")
-        if isinstance(products_map, dict):
-            out["product_ic_3600"] = _finite_round(products_map.get(product), 6)
-            ic_3600 = row_3600.get("ic")
-            if ic_3600 is not None and np.isfinite(ic_3600) and float(ic_3600) != 0.0:
-                pooled_prods = row_3600.get("pooled_products") or list(products_map.keys())
-                pool_ics = [
-                    float(products_map[p])
-                    for p in pooled_prods
-                    if p in products_map
-                    and products_map[p] is not None
-                    and np.isfinite(products_map[p])
-                ]
-                denom = int(row_3600.get("requested_products") or len(products_map))
-                if denom > 0 and pool_ics:
-                    sign = 1 if float(ic_3600) > 0 else -1
-                    same_sign = sum(
-                        1 for v in pool_ics if v != 0.0 and (1 if v > 0 else -1) == sign
-                    )
-                    out["agree_3600"] = f"{same_sign}/{denom}"
+    for horizon in (300, 900, 3600):
+        entry = horizons_map.get(str(horizon))
+        if entry is None:
+            continue
+        out[f"ic_{horizon}"] = entry["ic"]
+        out[f"t_{horizon}"] = entry["t_stat"]
+        out[f"passed_{horizon}"] = entry["passed"]
+
+    entry_3600 = horizons_map.get("3600")
+    if entry_3600 is not None:
+        out["agree_3600"] = entry_3600["agree"]
+        out["product_ic_3600"] = entry_3600["product_ic"]
     return out
+
+
+def _validate_screen_for_products(
+    product_list: list[str],
+    resolved_pins: Mapping[str, str],
+    screen_data: dict,
+) -> dict[str, str]:
+    screen_products = set(screen_data["products"])
+    screen_pins = _valid_pin_map(screen_data["pins"])
+    assert screen_pins is not None
+    for product in product_list:
+        if product not in screen_products:
+            raise ValueError(
+                f"Screen report products {screen_data['products']} do not include {product!r}"
+            )
+        if screen_pins.get(product) != resolved_pins.get(product):
+            raise ValueError(
+                f"Screen report pin for {product} ({screen_pins.get(product)!r}) "
+                f"does not match audit pin ({resolved_pins.get(product)!r})"
+            )
+    for dep_prod, dep_pin in screen_pins.items():
+        if resolved_pins.get(dep_prod) != dep_pin:
+            raise ValueError(
+                f"Screen report dependency pin for {dep_prod} ({dep_pin!r}) "
+                f"does not match resolved pin ({resolved_pins.get(dep_prod)!r})"
+            )
+    return screen_pins
 
 
 def build_audit(
@@ -238,20 +358,30 @@ def build_audit(
         raise ValueError("threshold must be in (0, 1]")
     threshold = float(threshold)
 
+    # Validate explicit date bounds up-front before touching datasets or writing files.
+    periods.research_dates(
+        "development",
+        _parse_iso_bound(start_day, "start_day"),
+        _parse_iso_bound(end_day, "end_day"),
+    )
+
     resolved_pins = dict(pins) if pins is not None else second_data.revisions(store_root)
+    for product in product_list:
+        if product not in resolved_pins:
+            raise ValueError(f"No dataset pin available for product {product}")
+        _validate_product_and_pin(product, resolved_pins[product])
 
     screen_data = by_feat_h = by_feat = None
+    screen_pins: dict[str, str] = {}
     if screen_path is not None:
         screen_data, by_feat_h, by_feat = _load_screen_report(Path(screen_path))
+        screen_pins = _validate_screen_for_products(product_list, resolved_pins, screen_data)
 
     reports: dict[str, dict] = {}
     files: dict[str, str] = {}
 
     for product in product_list:
-        if product not in resolved_pins:
-            raise ValueError(f"No dataset pin available for product {product}")
         pin = resolved_pins[product]
-        _validate_product_and_pin(product, pin)
         dataset = second_data.Dataset(store_root, product, resolved_pins)
         days = _development_active_days(dataset, start_day=start_day, end_day=end_day)
         audited_features, skipped_peers, used_pins = _select_audited_features(
@@ -272,13 +402,22 @@ def build_audit(
             for name in audited_features:
                 buffers[name].append(np.asarray(rows.values[name][idx], dtype=np.float64))
 
-        values_by_name = {
-            name: (np.concatenate(parts) if parts else np.empty(0, dtype=np.float64))
-            for name, parts in buffers.items()
-        }
+        if sampled_rows == 0:
+            raise ValueError(
+                f"No eligible development rows survived sampling for {product} "
+                f"({len(days)} active days, sample_seconds={sample_seconds}); "
+                "widen the date range or use a smaller --sample-seconds"
+            )
+
+        # Pop each feature's chunk list during concatenation to avoid retaining both copies.
+        values_by_name: dict[str, np.ndarray] = {}
+        for name in audited_features:
+            parts = buffers.pop(name)
+            values_by_name[name] = np.concatenate(parts)
 
         health = feature_audit.summarize_feature_health(values_by_name)
         redundancy = feature_audit.find_redundancy_clusters(values_by_name, threshold=threshold)
+        del values_by_name
 
         features_out: dict[str, dict] = {}
         for name in audited_features:
@@ -307,23 +446,25 @@ def build_audit(
 
         screen_meta = None
         if screen_data is not None:
-            screen_pins = screen_data.get("pins") or {}
             screen_meta = {
                 "path": str(Path(screen_path)),
-                "products": screen_data.get("products"),
+                "period": "development",
+                "products": list(screen_data["products"]),
+                "pins": dict(screen_pins),
                 "horizons": screen_data.get("horizons"),
-                "start": screen_data.get("start"),
-                "end": screen_data.get("end"),
-                "pin_match": screen_pins.get(product) == pin if product in screen_pins else None,
+                "start": screen_data["start"],
+                "end": screen_data["end"],
+                "pin_match": True,
             }
 
+        required_pins = dict(sorted({**used_pins, **screen_pins}.items()))
         generated_at = datetime.now(UTC).isoformat(timespec="seconds")
         report = {
             "kind": "second_audit",
             "available": True,
             "product": product,
             "pin": pin,
-            "pins": used_pins,
+            "pins": required_pins,
             "period": "development",
             "generated_at": generated_at,
             "start_day": days[0],
@@ -345,17 +486,11 @@ def build_audit(
             "features": features_out,
         }
 
-        target = out_dir / f"{product}-{pin[:PIN_PREFIX_LEN]}.json"
-        _atomic_write_json(target, report)
-        pointer = {
-            "product": product,
-            "pin": pin,
-            "file": target.name,
-            "generated_at": generated_at,
-        }
-        _atomic_write_json(out_dir / f"{product}-latest.json", pointer)
-
         reports[product] = report
+
+    for product, report in reports.items():
+        target = out_dir / f"{product}-{report['pin'][:PIN_PREFIX_LEN]}.json"
+        _atomic_write_json(target, report)
         files[product] = str(target)
 
     return {
@@ -367,37 +502,100 @@ def build_audit(
     }
 
 
-def _read_matching_audit(path: Path, product: str, pin: str) -> dict | None:
+def _read_matching_audit(
+    path: Path, product: str, pin: str, expected_pins: Mapping[str, object]
+) -> dict | None:
     if not path.is_file():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return None
+    if not isinstance(data, dict):
+        return None
     if (
-        isinstance(data, dict)
-        and data.get("product") == product
-        and data.get("pin") == pin
-        and isinstance(data.get("features"), dict)
+        data.get("kind") != "second_audit"
+        or data.get("period") != "development"
+        or data.get("product") != product
+        or data.get("pin") != pin
+        or not isinstance(data.get("features"), dict)
     ):
-        return {**data, "available": True}
-    return None
+        return None
+
+    sampled_rows = data.get("sampled_rows")
+    if isinstance(sampled_rows, bool) or not isinstance(sampled_rows, int) or sampled_rows <= 0:
+        return None
+
+    try:
+        _validate_development_bounds(data.get("start_day"), data.get("end_day"), "audit")
+    except ValueError:
+        return None
+
+    report_pins = _valid_pin_map(data.get("pins"))
+    if (
+        report_pins is None
+        or report_pins.get(product) != pin
+        or not _pins_match(report_pins, expected_pins)
+    ):
+        return None
+
+    if data.get("has_screen") or data.get("screen") is not None:
+        screen = data.get("screen")
+        if not isinstance(screen, dict) or screen.get("period") != "development":
+            return None
+        try:
+            _validate_development_bounds(screen.get("start"), screen.get("end"), "audit screen")
+        except ValueError:
+            return None
+        screen_products = screen.get("products")
+        if (
+            not isinstance(screen_products, list)
+            or not screen_products
+            or product not in screen_products
+            or not all(isinstance(p, str) and _PRODUCT_RE.fullmatch(p) for p in screen_products)
+        ):
+            return None
+        screen_pins = _valid_pin_map(screen.get("pins"))
+        if (
+            screen_pins is None
+            or any(p not in screen_pins for p in screen_products)
+            or screen_pins.get(product) != pin
+            or not _pins_match(screen_pins, expected_pins)
+        ):
+            return None
+
+    return {**data, "available": True}
 
 
-def load_audit(product: str, pin: str, *, output_dir=AUDIT_DIR) -> dict:
-    """Load the pin-matched audit JSON, or return an unavailable fallback gracefully."""
+def load_audit(
+    product: str,
+    pin: str,
+    *,
+    pins: Mapping[str, object] | None = None,
+    output_dir=AUDIT_DIR,
+) -> dict:
+    """Load the pin-matched development audit JSON, or return an unavailable fallback."""
     _validate_product_and_pin(product, pin)
+    if pins is not None:
+        if not isinstance(pins, Mapping):
+            raise ValueError("pins must be a mapping")
+        if product in pins and pins[product] != pin:
+            raise ValueError(f"Requested pin for {product} does not match pins[{product!r}]")
+        expected_pins: dict[str, object] = {**dict(pins), product: pin}
+    else:
+        expected_pins = {product: pin}
+
     out_dir = Path(output_dir)
     if out_dir.is_dir():
         primary = out_dir / f"{product}-{pin[:PIN_PREFIX_LEN]}.json"
-        matched = _read_matching_audit(primary, product, pin)
+        matched = _read_matching_audit(primary, product, pin, expected_pins)
         if matched is not None:
             return matched
-        latest_name = f"{product}-latest.json"
+        legacy_latest = f"{product}-latest.json"
         for candidate in sorted(out_dir.glob(f"{product}-*.json")):
-            if candidate.name == latest_name or candidate == primary:
+            if candidate.name == legacy_latest or candidate == primary:
                 continue
-            matched = _read_matching_audit(candidate, product, pin)
+            matched = _read_matching_audit(candidate, product, pin, expected_pins)
             if matched is not None:
                 return matched
     return {
@@ -409,7 +607,7 @@ def load_audit(product: str, pin: str, *, output_dir=AUDIT_DIR) -> dict:
 
 
 def audit_route(query: dict, *, root=None, output_dir=None) -> dict:
-    """Resolve the pinned revision for ``product`` and return ``load_audit(...)``."""
+    """Resolve the pinned snapshot for ``product`` and return ``load_audit(...)``."""
     store_root = second_data.STORE if root is None else Path(root)
     audit_dir = AUDIT_DIR if output_dir is None else Path(output_dir)
     product = query["product"][0]
@@ -423,4 +621,4 @@ def audit_route(query: dict, *, root=None, output_dir=None) -> dict:
         raise ValueError(f"Unknown product pin: {product}")
     pin = pins[product]
     second_data.manifest(store_root, product, pin)
-    return load_audit(product, pin, output_dir=audit_dir)
+    return load_audit(product, pin, pins=pins, output_dir=audit_dir)

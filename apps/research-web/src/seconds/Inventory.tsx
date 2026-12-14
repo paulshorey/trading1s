@@ -10,175 +10,19 @@ import {
   type SessionWarmup,
   type Timeline,
 } from "@/seconds/data";
+import {
+  buildRetireMarkdown,
+  formatHorizonSummary,
+  formatPct,
+  formatSigned,
+  getScreenHorizons,
+  hasStrongScreenT,
+  statusMeta,
+  type AuditFilter,
+  type AuditSort,
+  type FeatureAuditResponse,
+} from "@/seconds/inventoryAudit";
 import "@/seconds/inventory-audit.css";
-
-type AuditStatus =
-  | "active"
-  | "dead_constant"
-  | "low_coverage"
-  | "mostly_missing";
-
-type FeatureAuditEntry = {
-  total_rows: number;
-  valid_rows: number;
-  valid_share: number;
-  missing_share: number;
-  zero_share: number | null;
-  unique_sample_count: number;
-  is_constant: boolean;
-  mean: number | null;
-  std: number | null;
-  p05: number | null;
-  p50: number | null;
-  p95: number | null;
-  status: AuditStatus;
-  top_peer: string | null;
-  top_corr: number | null;
-  cluster_id: number | null;
-  cluster_size: number;
-  redundant: boolean;
-  ic_300: number | null;
-  t_300: number | null;
-  ic_900: number | null;
-  t_900: number | null;
-  ic_3600: number | null;
-  t_3600: number | null;
-  agree_3600: string | null;
-  passed: boolean | null;
-  product_ic_3600: number | null;
-};
-
-type FeatureAuditResponse = {
-  available: boolean;
-  product: string;
-  pin: string;
-  start_day?: string;
-  end_day?: string;
-  active_days?: number;
-  sampled_rows?: number;
-  sample_seconds?: number;
-  redundancy_threshold?: number;
-  has_screen?: boolean;
-  summary?: {
-    total_features: number;
-    active: number;
-    dead_constant: number;
-    low_coverage: number;
-    mostly_missing: number;
-    redundant: number;
-    cluster_count: number;
-    screen_passed: number;
-  };
-  features: Record<string, FeatureAuditEntry>;
-};
-
-type AuditFilter =
-  | "all"
-  | "active"
-  | "dead_constant"
-  | "low_coverage"
-  | "redundant"
-  | "screen_t2";
-
-type AuditSort =
-  | "name"
-  | "valid_asc"
-  | "corr_desc"
-  | "ic3600_desc"
-  | "t3600_desc";
-
-function formatPct(share: number | null | undefined): string {
-  if (share === null || share === undefined || !Number.isFinite(share)) {
-    return "—";
-  }
-  return `${(share * 100).toFixed(1)}%`;
-}
-
-function formatSigned(
-  value: number | null | undefined,
-  digits: number,
-): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) {
-    return "—";
-  }
-  const sign = value > 0 ? "+" : "";
-  return `${sign}${value.toFixed(digits)}`;
-}
-
-function statusMeta(status: AuditStatus | undefined): {
-  label: string;
-  className: string;
-} {
-  switch (status) {
-    case "active":
-      return { label: "Active", className: "audit-badge audit-badge-active" };
-    case "dead_constant":
-      return {
-        label: "Dead / Constant",
-        className: "audit-badge audit-badge-dead",
-      };
-    case "low_coverage":
-      return {
-        label: "Low coverage",
-        className: "audit-badge audit-badge-low",
-      };
-    case "mostly_missing":
-      return {
-        label: "Mostly missing",
-        className: "audit-badge audit-badge-missing",
-      };
-    default:
-      return {
-        label: "Not audited",
-        className: "audit-badge audit-badge-none",
-      };
-  }
-}
-
-function hasStrongScreenT(entry: FeatureAuditEntry | undefined): boolean {
-  if (!entry) return false;
-  return (
-    (entry.t_3600 !== null && Math.abs(entry.t_3600) >= 2) ||
-    (entry.t_900 !== null && Math.abs(entry.t_900) >= 2) ||
-    (entry.t_300 !== null && Math.abs(entry.t_300) >= 2)
-  );
-}
-
-function buildRetireMarkdown(
-  product: string,
-  pin: string,
-  selectedNames: string[],
-  auditFeatures: Record<string, FeatureAuditEntry>,
-): string {
-  const lines = [
-    `## Candidate Inputs to Retire / Prune (${product})`,
-    "",
-    `- Dataset pin: \`${pin.slice(0, 12)}\``,
-    `- Selected inputs (${selectedNames.length}):`,
-    "",
-    "| Input | Status | Valid % | Top Correlated Peer | Screen 3600s IC (t) |",
-    "| --- | --- | ---: | --- | --- |",
-  ];
-  for (const name of selectedNames) {
-    const entry = auditFeatures[name];
-    const status = entry ? statusMeta(entry.status).label : "Not audited";
-    const valid = entry ? formatPct(entry.valid_share) : "—";
-    const peer =
-      entry?.top_peer && entry.top_corr !== null
-        ? `\`${entry.top_peer}\` (${formatSigned(entry.top_corr, 3)})${
-            entry.cluster_id !== null ? ` [C${entry.cluster_id}]` : ""
-          }`
-        : "—";
-    const screen =
-      entry?.ic_3600 !== null && entry?.ic_3600 !== undefined
-        ? `${formatSigned(entry.ic_3600, 4)}${
-            entry.t_3600 !== null ? ` (t=${formatSigned(entry.t_3600, 2)})` : ""
-          }${entry.agree_3600 ? ` · ${entry.agree_3600}` : ""}`
-        : "—";
-    lines.push(`| \`${name}\` | ${status} | ${valid} | ${peer} | ${screen} |`);
-  }
-  return lines.join("\n") + "\n";
-}
 
 export function Inventory({
   timeline,
@@ -234,7 +78,7 @@ export function Inventory({
     auditAvailable &&
       (auditData?.has_screen ||
         Object.values(auditFeatures).some(
-          (e) => e.ic_3600 !== null || e.ic_900 !== null || e.ic_300 !== null,
+          (e) => getScreenHorizons(e).length > 0,
         )),
   );
   const thresholdLabel = (auditData?.redundancy_threshold ?? 0.9).toFixed(2);
@@ -398,6 +242,7 @@ export function Inventory({
       pins[product] ?? "",
       ordered,
       auditFeatures,
+      auditData,
     );
     try {
       await navigator.clipboard.writeText(markdown);
@@ -452,7 +297,10 @@ export function Inventory({
           <>
             <div className="audit-banner" aria-label="Input audit summary">
               <div className="audit-stats">
-                <span className="audit-stat audit-stat-active">
+                <span
+                  className="audit-stat audit-stat-active"
+                  title="Sufficient finite coverage (≥80%) and non-constant variation; does not establish predictive signal without a screen"
+                >
                   <strong>{counts.active}</strong> Active
                 </span>
                 <span className="audit-stat audit-stat-dead">
@@ -594,7 +442,7 @@ export function Inventory({
                     <th>Status</th>
                     <th>Valid %</th>
                     <th>Redundant With</th>
-                    <th>Screen 900s / 3600s</th>
+                    <th>Screen (by horizon)</th>
                   </>
                 )}
                 <th>Definition</th>
@@ -606,6 +454,7 @@ export function Inventory({
               {items.map(([name, f]) => {
                 const entry = auditFeatures[name];
                 const badge = statusMeta(entry?.status);
+                const screenHorizons = getScreenHorizons(entry);
                 return (
                   <tr key={name}>
                     {auditAvailable && (
@@ -637,7 +486,9 @@ export function Inventory({
                     {auditAvailable && (
                       <>
                         <td>
-                          <span className={badge.className}>{badge.label}</span>
+                          <span className={badge.className} title={badge.title}>
+                            {badge.label}
+                          </span>
                         </td>
                         <td
                           className="audit-num"
@@ -683,33 +534,18 @@ export function Inventory({
                           )}
                         </td>
                         <td className="audit-screen-cell">
-                          {entry &&
-                          (entry.ic_3600 !== null || entry.ic_900 !== null) ? (
-                            <>
-                              <div>
-                                3600s: {formatSigned(entry.ic_3600, 4)}
-                                {entry.t_3600 !== null
-                                  ? ` (t ${formatSigned(entry.t_3600, 2)})`
-                                  : ""}
-                                {entry.agree_3600
-                                  ? ` · ${entry.agree_3600}`
-                                  : ""}
-                                {entry.passed && (
+                          {screenHorizons.length > 0 ? (
+                            screenHorizons.map((h, idx) => (
+                              <div
+                                key={h.horizon_seconds}
+                                className={idx === 0 ? undefined : "audit-sub"}
+                              >
+                                {formatHorizonSummary(h, product)}
+                                {h.passed && (
                                   <span className="audit-pass-tag">PASS</span>
                                 )}
                               </div>
-                              {entry.ic_900 !== null && (
-                                <span className="audit-sub">
-                                  900s: {formatSigned(entry.ic_900, 4)}
-                                  {entry.t_900 !== null
-                                    ? ` (t ${formatSigned(entry.t_900, 2)})`
-                                    : ""}
-                                  {entry.product_ic_3600 !== null
-                                    ? ` · ${product} 3600s ${formatSigned(entry.product_ic_3600, 4)}`
-                                    : ""}
-                                </span>
-                              )}
-                            </>
+                            ))
                           ) : (
                             <span className="audit-muted">—</span>
                           )}
