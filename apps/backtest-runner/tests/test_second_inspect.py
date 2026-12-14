@@ -1335,6 +1335,7 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
         with np.load(src, allow_pickle=False) as saved:
             arrays = {k: saved[k] for k in saved.files}
         arrays["rsi_15"] = arrays["rsi_15"] + 10.0
+        arrays["rsi_60"] = np.clip(arrays["rsi_15"] + 4.0, 5.0, 95.0)
         np.savez(dst, **arrays)
         pivots_dst = dst_dir / "pivots.npz"
         if day == "2021-11-22":
@@ -1430,6 +1431,11 @@ def test_seconds_ai_explorer_in_the_browser(tmp_path, monkeypatch):
         manifest_b["days"][day]["id"] = dst_id
         manifest_b["days"][day]["rows_sha"] = digest(dst)
         manifest_b["days"][day]["pivots_sha"] = digest(pivots_dst)
+    manifest_b["features"]["rsi_60"] = dict(
+        unit="index",
+        description="Wilder RSI(14) of 60-minute closes",
+        readiness="15 closes",
+    )
     rev_b = fingerprint(manifest_b)
     (root / "GC" / (rev_b + ".json")).write_text(json.dumps(manifest_b))
     (root / "GC" / "current").write_text(rev_b)

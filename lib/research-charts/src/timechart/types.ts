@@ -91,7 +91,10 @@ export type Layer =
       /** Optional exact bucket start timestamps; overrides `step` for left edges. */
       starts?: number[];
       step: number;
-      rows: { label: string; color(index: number): string | null }[];
+      rows: {
+        label: string;
+        color(index: number, rightEdgeT?: number): string | null;
+      }[];
     }
   | { type: "bands"; items: Band[] }
   | { type: "boxes"; items: Box[] }

@@ -25,7 +25,10 @@ from .second_urls import (
     _subset_pins,
     build_explorer_url,
     fmt_utc,
+    normalize_selected_columns,
+    parse_derived_pivots,
     parse_pivot_frame,
+    parse_pivot_sensitivity,
     parse_run_id,
     parse_utc,
 )
@@ -120,17 +123,25 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
     cols_raw = payload.get("columns") or []
     if not isinstance(cols_raw, list):
         raise ValueError("columns must be a list")
-    columns = list(dict.fromkeys(str(c).strip() for c in cols_raw if str(c).strip()))
     where_raw = str(payload.get("where") or "").strip() or None
     clauses = conditions.parse(where_raw) if where_raw else None
     where = conditions.text(clauses) if clauses else None
     pivots_val = parse_pivot_frame(payload.get("pivots"))
+    dpv_val = parse_derived_pivots(payload.get("derived_pivots"))
+    pvs_raw = parse_pivot_sensitivity(payload.get("pivot_sensitivity"))
+    pvs_val = pvs_raw if (pivots_val is not None or dpv_val is not None) else None
     run_val = parse_run_id(payload.get("run"))
-    where_cols = conditions.names(clauses) if clauses else []
-    all_cols = list(dict.fromkeys([*columns, *where_cols]))
     pins_in = payload.get("pins")
     resolved_pins = _pick_pins(root, product, pins_in if isinstance(pins_in, dict) else None)
     dataset = Dataset(root, product, resolved_pins)
+    columns = normalize_selected_columns(
+        cols_raw,
+        dpv_val,
+        available_features=dataset.spec["features"],
+        allow_unavailable_derived=False,
+    )
+    where_cols = conditions.names(clauses) if clauses else []
+    all_cols = list(dict.fromkeys([*columns, *where_cols]))
     unknown = set(all_cols) - dataset.spec["features"].keys()
     if unknown:
         raise ValueError(f"Unknown inputs: {sorted(unknown)}")
@@ -195,12 +206,18 @@ def save_annotation(payload: dict, *, path: Path | None = None, root: Path | Non
             at=point["t"],
             where=where,
             pivots=pivots_val,
+            pivot_sensitivity=pvs_val,
+            derived_pivots=dpv_val,
             run=run_val,
             pins=minimal_pins,
         ),
     )
     if pivots_val is not None:
         record["pivots"] = pivots_val
+    if pvs_val is not None and pvs_val != 1.0:
+        record["pivot_sensitivity"] = pvs_val
+    if dpv_val is not None:
+        record["derived_pivots"] = dpv_val
     if run_val is not None:
         record["run"] = run_val
     path.parent.mkdir(parents=True, exist_ok=True)

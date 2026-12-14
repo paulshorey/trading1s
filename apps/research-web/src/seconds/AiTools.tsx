@@ -5,9 +5,11 @@ import {
   writeApi,
   type Annotation,
   type ComparisonResponse,
+  type DerivedPivotSeries,
   type InspectResponse,
   type Pins,
   type PivotFrame,
+  type PivotSensitivity,
   type Polarity,
 } from "@/seconds/data";
 
@@ -59,6 +61,8 @@ export function SnapshotDrawer({
   pinned,
   where,
   pivots,
+  pivotSensitivity,
+  derivedPivots,
   run,
   pins,
   getLiveBounds,
@@ -75,6 +79,8 @@ export function SnapshotDrawer({
   pinned: number | null;
   where: string;
   pivots: PivotFrame;
+  pivotSensitivity?: PivotSensitivity;
+  derivedPivots?: DerivedPivotSeries;
   run: string;
   pins: Pins;
   getLiveBounds?: () => LiveBounds;
@@ -147,6 +153,8 @@ export function SnapshotDrawer({
         pinned: live ? live.pinned : pinned,
         where,
         pivots,
+        pivotSensitivity,
+        derivedPivots,
         run,
         pins,
         note,
@@ -266,6 +274,8 @@ export function CasebookDrawer({
   lastVisibleT,
   where,
   pivots,
+  pivotSensitivity,
+  derivedPivots,
   run,
   pins,
   getLiveBounds,
@@ -298,6 +308,8 @@ export function CasebookDrawer({
   lastVisibleT: number | null;
   where: string;
   pivots: PivotFrame;
+  pivotSensitivity: PivotSensitivity;
+  derivedPivots: DerivedPivotSeries;
   run: string;
   pins: Pins;
   getLiveBounds?: () => LiveBounds;
@@ -432,6 +444,7 @@ export function CasebookDrawer({
     }
     const cleanNote = note.trim();
     const sortedPins = canonicalPins(pins);
+    const hasPivotMode = Boolean(pivots || derivedPivots);
     const draft = {
       product,
       tag: cleanTag,
@@ -445,6 +458,10 @@ export function CasebookDrawer({
       columns: selected,
       where: where || null,
       ...(pivots ? { pivots } : {}),
+      ...(hasPivotMode && pivotSensitivity !== 1
+        ? { pivot_sensitivity: pivotSensitivity }
+        : {}),
+      ...(derivedPivots ? { derived_pivots: derivedPivots } : {}),
       ...(run ? { run } : {}),
       pins: sortedPins,
     };

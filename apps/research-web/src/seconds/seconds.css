@@ -270,6 +270,12 @@ a {
 .controls select.replay-select {
   max-width: 15rem;
 }
+.controls select.pivot-speed-select {
+  max-width: 7.5rem;
+}
+.controls select.derived-pivot-select {
+  max-width: 9.5rem;
+}
 .trade-nav {
   display: inline-flex;
   align-items: center;

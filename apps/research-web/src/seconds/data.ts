@@ -105,6 +105,8 @@ export type Annotation = {
   columns: string[];
   where: string | null;
   pivots?: PivotFrame | null;
+  pivot_sensitivity?: PivotSensitivity | null;
+  derived_pivots?: DerivedPivotSeries | null;
   run?: string | null;
   pins: Pins;
   explorer_url: string;
@@ -142,6 +144,8 @@ export type ComparisonResponse = {
   markdown: string;
 };
 export type PivotFrame = 0 | 1 | 15 | 60;
+export type PivotSensitivity = 0.25 | 0.35 | 0.5 | 0.75 | 1;
+export type DerivedPivotSeries = "" | "rsi_60" | "mom_60";
 export type PivotRecord = {
   side: "high" | "low";
   day: string;
@@ -152,10 +156,26 @@ export type PivotRecord = {
   threshold: number | null;
   classification: number | null;
 };
+export type ProvisionalPivot = {
+  side: "high" | "low";
+  day?: string;
+  symbol?: string | null;
+  extreme_t: number;
+  asof_t?: number;
+  level: number | null;
+  threshold: number | null;
+  progress: number;
+  current_value: number | null;
+  reversal_remaining: number | null;
+};
+export type PivotTrendSeries = {
+  t: number[];
+  v: (number | null)[];
+};
 export type PivotsResponse = {
   product: string;
   frame: number;
-  series: "price" | "rsi";
+  series: "price" | "rsi" | "rsi_60" | "mom_60";
   start: number;
   end: number;
   available: boolean;
@@ -163,6 +183,10 @@ export type PivotsResponse = {
   truncated: boolean;
   pivots: PivotRecord[];
   pins: Pins;
+  sensitivity?: number;
+  source?: "sidecar" | "computed";
+  provisional?: ProvisionalPivot | null;
+  trend?: PivotTrendSeries | null;
 };
 export type ReplayRunSummary = {
   id: string;
@@ -227,11 +251,28 @@ export type ReplayTradesResponse = {
   trade_symbols?: (string | null)[];
 };
 
+export const PIVOT_SENSITIVITIES: readonly PivotSensitivity[] = [
+  0.25, 0.35, 0.5, 0.75, 1,
+];
+
 export function parsePivotFrame(raw: string | null): PivotFrame {
   if (raw === "1") return 1;
   if (raw === "15") return 15;
   if (raw === "60") return 60;
   return 0;
+}
+
+export function parsePivotSensitivity(raw: string | null): PivotSensitivity {
+  if (!raw) return 1;
+  const n = Number(raw);
+  return PIVOT_SENSITIVITIES.find((s) => Math.abs(s - n) < 1e-9) ?? 1;
+}
+
+export function parseDerivedPivotSeries(
+  raw: string | null,
+): DerivedPivotSeries {
+  if (raw === "rsi_60" || raw === "mom_60") return raw;
+  return "";
 }
 
 export function parseExplorerHash(urlOrHash: string): URLSearchParams {
@@ -251,6 +292,8 @@ export function buildInspectQuery({
   pinned,
   where,
   pivots,
+  pivotSensitivity,
+  derivedPivots,
   run,
   pins,
   note,
@@ -265,6 +308,8 @@ export function buildInspectQuery({
   pinned: number | null;
   where: string;
   pivots?: PivotFrame;
+  pivotSensitivity?: PivotSensitivity;
+  derivedPivots?: DerivedPivotSeries;
   run?: string;
   pins: Pins;
   note?: string;
@@ -283,6 +328,10 @@ export function buildInspectQuery({
   if (pinned !== null) q.set("at", String(pinned));
   if (where) q.set("where", where);
   if (pivots) q.set("pv", String(pivots));
+  if ((pivots || derivedPivots) && pivotSensitivity && pivotSensitivity !== 1) {
+    q.set("pvs", String(pivotSensitivity));
+  }
+  if (derivedPivots) q.set("dpv", derivedPivots);
   if (run) q.set("run", run);
   if (note && note.trim()) q.set("note", note.trim());
   if (includeSeries) q.set("series", "1");
@@ -423,6 +472,8 @@ export function useLocation({
   pinned,
   where,
   pivots,
+  pivotSensitivity,
+  derivedPivots,
   run,
   pins,
 }: {
@@ -435,6 +486,8 @@ export function useLocation({
   pinned?: number | null;
   where?: string;
   pivots?: PivotFrame;
+  pivotSensitivity?: PivotSensitivity;
+  derivedPivots?: DerivedPivotSeries;
   run?: string;
   pins: Pins;
 }) {
@@ -450,6 +503,10 @@ export function useLocation({
   if (pinned !== undefined && pinned !== null) next.set("at", String(pinned));
   if (where) next.set("w", where);
   if (pivots) next.set("pv", String(pivots));
+  if ((pivots || derivedPivots) && pivotSensitivity && pivotSensitivity !== 1) {
+    next.set("pvs", String(pivotSensitivity));
+  }
+  if (derivedPivots) next.set("dpv", derivedPivots);
   if (run) next.set("run", run);
   const hash = "#" + next;
   useEffect(() => {

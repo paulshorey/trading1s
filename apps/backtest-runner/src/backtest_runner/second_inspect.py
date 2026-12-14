@@ -8,7 +8,7 @@ import numpy as np
 from strategy_core import conditions, second_summary
 from strategy_core.market import PX, SECOND
 
-from . import chart_overlays
+from . import chart_overlays, second_pivots
 from .second_annotations import (
     ANNOTATION_ID_RE,
     ANNOTATIONS,
@@ -41,8 +41,11 @@ from .second_urls import (
     _subset_pins,
     build_explorer_url,
     fmt_utc,
+    normalize_selected_columns,
+    parse_derived_pivots,
     parse_explorer_url,
     parse_pivot_frame,
+    parse_pivot_sensitivity,
     parse_run_id,
     parse_utc,
 )
@@ -474,9 +477,7 @@ def read_point(
         raise ValueError("Choose display, 1m, or 1h candles")
     resolved_pins = _pick_pins(root, product, pins)
     dataset = Dataset(root, product, resolved_pins)
-    cols = list(dict.fromkeys(c for c in columns if c))
-    if len(cols) > 24:
-        raise ValueError("Inspect at most 24 columns at once")
+    cols = normalize_selected_columns(columns, None)
     clauses = conditions.parse(where) if where and where.strip() else None
     required = list(dict.fromkeys([*cols, *(conditions.names(clauses) if clauses else ())]))
     unknown = set(required) - dataset.spec["features"].keys()
@@ -498,6 +499,8 @@ def inspect_window(
     pins: dict[str, str] | None = None,
     where: str | None = None,
     pivots: int | None = None,
+    pivot_sensitivity: float | int | str | None = None,
+    derived_pivots: str | None = None,
     run: str | None = None,
     include_events: bool = True,
     include_series: bool = False,
@@ -512,12 +515,17 @@ def inspect_window(
     if candle not in ("display", "1m", "1h"):
         raise ValueError("Choose display, 1m, or 1h candles")
     pivots_val = parse_pivot_frame(pivots)
+    pvs_val = parse_pivot_sensitivity(pivot_sensitivity)
+    dpv_val = parse_derived_pivots(derived_pivots)
     run_val = parse_run_id(run)
     resolved_pins = _pick_pins(root, product, pins)
     dataset = Dataset(root, product, resolved_pins)
-    cols = list(dict.fromkeys(c for c in columns if c))
-    if len(cols) > 24:
-        raise ValueError("Inspect at most 24 columns at once")
+    cols = normalize_selected_columns(
+        columns,
+        dpv_val,
+        available_features=dataset.spec["features"],
+        allow_unavailable_derived=True,
+    )
     clauses = conditions.parse(where) if where and where.strip() else None
     clause_cols = conditions.names(clauses) if clauses else []
     required = list(dict.fromkeys([*cols, *clause_cols]))
@@ -755,7 +763,74 @@ def inspect_window(
                 )
         series_rows = rows_out[-max_rows:]
 
+    pivots_summary: dict[str, dict] | None = None
+    if pivots_val is not None or dpv_val is not None:
+        eff_sens = pvs_val if pvs_val is not None else 1.0
+
+        def _summarize_pivots(payload: dict) -> dict:
+            enriched = [
+                {
+                    **p,
+                    "extreme_utc": fmt_utc(p["extreme_t"]),
+                    "confirmed_utc": fmt_utc(p["confirmed_t"]),
+                }
+                for p in payload.get("pivots") or ()
+            ]
+            prov = payload.get("provisional")
+            if isinstance(prov, dict):
+                prov = {
+                    **prov,
+                    "extreme_utc": fmt_utc(prov.get("extreme_t")),
+                    "asof_utc": fmt_utc(prov.get("asof_t")),
+                }
+            trend_obj = payload.get("trend")
+            latest_trend = None
+            if isinstance(trend_obj, dict) and trend_obj.get("v"):
+                latest_trend = trend_obj["v"][-1]
+            return dict(
+                series=payload["series"],
+                frame=payload["frame"],
+                sensitivity=payload.get("sensitivity", 1.0),
+                source=payload.get("source"),
+                available=payload.get("available", False),
+                total=payload.get("total", len(enriched)),
+                truncated=payload.get("truncated", False),
+                pivots=enriched,
+                provisional=prov,
+                latest_trend=latest_trend,
+            )
+
+        pivots_summary = {}
+        if pivots_val is not None:
+            pivots_summary["price"] = _summarize_pivots(
+                second_pivots.window_pivots(
+                    dataset,
+                    start,
+                    end,
+                    frame=pivots_val,
+                    series="price",
+                    sensitivity=eff_sens,
+                    limit=120,
+                    keep="tail",
+                )
+            )
+        if dpv_val is not None:
+            pivots_summary[dpv_val] = _summarize_pivots(
+                second_pivots.window_pivots(
+                    dataset,
+                    start,
+                    end,
+                    frame=pivots_val or 15,
+                    series=dpv_val,
+                    sensitivity=eff_sens,
+                    limit=120,
+                    keep="tail",
+                )
+            )
+
     minimal_pins = _select_pins(resolved_pins, product, required, preserve_all=run_val is not None)
+    url_dpv = dpv_val if (dpv_val is not None and dpv_val in dataset.spec["features"]) else None
+    url_pvs = pvs_val if (pivots_val is not None or url_dpv is not None) else None
     explorer_url = build_explorer_url(
         product=product,
         start=start,
@@ -766,6 +841,8 @@ def inspect_window(
         at=point["t"] if point else at,
         where=conditions.text(clauses) if clauses else None,
         pivots=pivots_val,
+        pivot_sensitivity=url_pvs,
+        derived_pivots=url_dpv,
         run=run_val,
         pins=minimal_pins,
         origin=origin,
@@ -781,6 +858,8 @@ def inspect_window(
             candle=candle,
             step=step,
             pivots=pivots_val,
+            pivot_sensitivity=pvs_val,
+            derived_pivots=dpv_val,
             run=run_val,
             summary_resolution_seconds=summary_resolution,
             features_sampled=features_sampled,
@@ -798,6 +877,7 @@ def inspect_window(
         price=price_summary,
         features=feature_summaries,
         condition=condition_summary,
+        pivots=pivots_summary,
         events=events_out,
         series_step=series_step,
         series=series_rows,
@@ -1051,6 +1131,73 @@ def format_inspect_markdown(report: dict, *, note: str | None = None) -> str:
             lines.append("")
             lines.append("### Turning Points & State Transitions")
             lines.extend(details)
+
+    pivots_map = report.get("pivots") or {}
+    if pivots_map:
+
+        def _fmt_piv_ts(utc_text: str | None) -> str:
+            return (utc_text or "")[:19]
+
+        lines.append("")
+        lines.append("### Causal Pivots")
+        for key, pdata in pivots_map.items():
+            sens = pdata.get("sensitivity", 1.0)
+            sens_label = f"{sens:g}×"
+            digits = px_digits if key == "price" else 4
+            if key == "price":
+                title = f"Price ({pdata.get('frame')}m, {sens_label})"
+            else:
+                title = f"`{key}` (raw, {sens_label})"
+            if not pdata.get("available"):
+                lines.append(f"- **{title}:** unavailable on this dataset revision")
+                continue
+            items = pdata.get("pivots") or []
+            parts: list[str] = []
+            if items:
+                shown = items[-12:]
+                total_count = int(pdata.get("total", len(items)))
+                omitted = max(0, total_count - len(shown))
+                prefix = f"(+{omitted} earlier) " if omitted > 0 else ""
+                seq_items = []
+                show_contract = len({p.get("symbol") for p in shown if p.get("symbol")}) > 1
+                prev_sym: str | None = None
+                for p in shown:
+                    cls_v = p.get("classification")
+                    is_high = p.get("side") == "high"
+                    if cls_v is None:
+                        tag = "H" if is_high else "L"
+                    elif cls_v == 0:
+                        tag = "EH" if is_high else "EL"
+                    else:
+                        tag = ("H" if cls_v > 0 else "L") + ("H" if is_high else "L")
+                    ext_s = _fmt_piv_ts(p.get("extreme_utc"))
+                    conf_s = _fmt_piv_ts(p.get("confirmed_utc"))
+                    sym = p.get("symbol")
+                    sym_prefix = ""
+                    if show_contract and sym and sym != prev_sym:
+                        sym_prefix = f"[{sym}] "
+                        prev_sym = sym
+                    seq_items.append(
+                        f"{sym_prefix}{tag} `{_fmt_num(p.get('level'), digits)}` @ `{ext_s}` "
+                        f"(conf `{conf_s}`)"
+                    )
+                parts.append(prefix + " → ".join(seq_items))
+            else:
+                parts.append("0 confirmed in window")
+            prov = pdata.get("provisional")
+            if isinstance(prov, dict) and prov.get("level") is not None:
+                pct = round(max(0.0, min(1.0, float(prov.get("progress") or 0.0))) * 100)
+                ext_s = _fmt_piv_ts(prov.get("extreme_utc"))
+                rem = prov.get("reversal_remaining")
+                rem_note = f"; rem `{_fmt_num(rem, digits)}`" if rem is not None else ""
+                parts.append(
+                    f"developing {prov['side']} `{_fmt_num(prov['level'], digits)}` @ `{ext_s}` "
+                    f"({pct}% max rev to confirm{rem_note})"
+                )
+            if pdata.get("latest_trend") is not None:
+                tr = int(pdata["latest_trend"])
+                parts.append(f"trend `{tr:+d}`" if tr != 0 else "trend `0`")
+            lines.append(f"- **{title}:** " + "; ".join(parts))
 
     cond = report.get("condition")
     if cond:
