@@ -161,3 +161,33 @@ def test_summary_counts_for_excluded_dates(tmp_path, where):
             undefined=0,
         )
     assert result["summary"]["GC"] == dict(first="2021-11-02", last="2021-11-03", days=2, **counts)
+
+
+def test_chart_is_pin_bound_and_stable_across_zoom(tmp_path):
+    from backtest_runner.second_data import route
+
+    root = tmp_path / "seconds"
+    pin = store(root)
+    spec = MoveSpec(horizon=4, reach=1)
+    result = second_opportunities.run(root, ["GC"], spec=spec, features=[], end=date(2021, 11, 4))
+    folder = Path(result["path"])
+    t = second_urls.parse_utc("2021-11-01")
+    query = dict(product=["GC"], start=[t], end=[t + 9], pins=[json.dumps({"GC": pin})])
+    response = route("opportunities", query, root)
+    assert response["run"] == folder.name
+    assert [v["t"] - t for v in response["markers"]] == [1, 5]
+    assert all(v["held"] and v["side"] == 1 for v in response["markers"])
+    query.update(start=[t + 1], end=[t + 5])
+    assert route("opportunities", query, root)["markers"] == response["markers"][1:]
+    assert len(route("opportunities", dict(query, every=["1"]), root)["markers"]) == 4
+    with pytest.raises(ValueError, match="matches"):
+        route("opportunities", dict(query, run=["../other"]), root)
+    (folder / "GC" / "2021-11-01.labels.parquet").write_bytes(b"bad")
+    with pytest.raises(ValueError, match="Modified opportunity"):
+        route("opportunities", query, root)
+    manifest = json.loads((root / "GC" / (pin + ".json")).read_text())
+    manifest["edition"] = "other"
+    new_pin = fingerprint(manifest)
+    (root / "GC" / (new_pin + ".json")).write_text(json.dumps(manifest))
+    query["pins"] = [json.dumps({"GC": new_pin})]
+    assert route("opportunities", query, root) == dict(runs=[], markers=[])

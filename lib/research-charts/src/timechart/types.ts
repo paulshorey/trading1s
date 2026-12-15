@@ -123,6 +123,8 @@ export type Pane = {
   ticks?: number[];
   format?: (value: number) => string;
   layers: Layer[];
+  /** Lines restricted to this pane, combined with chart-wide lines. */
+  vlines?: VLine[];
   /** Values shown beside the title for the bucket under the cursor (and optional pointer timestamp). */
   legend?: (index: number | null, cursorT?: number | null) => LegendItem[];
 };

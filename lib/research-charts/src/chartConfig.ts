@@ -7,6 +7,8 @@ import {
   type Time,
 } from "lightweight-charts";
 
+export const PRICE_CANDLE = "#d2d6da";
+
 // Slices of an ISO UTC timestamp ("2026-08-31T13:09:38") for each kind of axis tick, so a run
 // spanning days or months labels its ticks with dates rather than only clock times.
 const TICK: Record<TickMarkType, [number, number]> = {

@@ -550,6 +550,16 @@ def route(
         return dict(pins=pins, products=sorted(pins))
     product = query["product"][0]
     dataset = Dataset(root, product, pins)
+    if action == "opportunities":
+        from . import opportunity_chart
+
+        return opportunity_chart.window(
+            dataset,
+            int(query["start"][0]),
+            int(query["end"][0]),
+            run=query.get("run", [None])[0],
+            every=query.get("every", ["0"])[0] == "1",
+        )
     if action == "timeline":
         return dict(
             pins=pins,

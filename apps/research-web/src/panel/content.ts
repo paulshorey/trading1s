@@ -1,3 +1,4 @@
+import { PRICE_CANDLE } from "@lib/research-charts";
 import type {
   Band,
   Box,
@@ -206,8 +207,8 @@ export function buildPanelContent(input: {
           h: data.h!,
           l: data.l!,
           c: data.c!,
-          up: UP,
-          down: DOWN,
+          up: PRICE_CANDLE,
+          down: PRICE_CANDLE,
         },
         ...pivotLayers(pivots, settings.pivots, notes),
         ...studyDecisionLayers(

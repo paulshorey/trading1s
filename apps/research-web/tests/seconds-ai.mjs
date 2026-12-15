@@ -5158,6 +5158,74 @@ try {
     await uxPage.close();
   }
 
+  // Hindsight labels pin the exact decision second even in a coarse display bucket.
+  const moves = await browser.newPage();
+  try {
+    const id = "e".repeat(64);
+    await moves.route("**/api/seconds/opportunities?*", (route) =>
+      route.fulfill({
+        json: {
+          run: id,
+          runs: [
+            {
+              id,
+              first: "2021-01-04",
+              last: "2021-01-04",
+              spec: {
+                horizon: 300,
+                reach: 120,
+                target_vol: 1.5,
+                min_ticks: 4,
+                adverse: 0.25,
+                retain: 0.5,
+              },
+            },
+          ],
+          markers: [true, false].map((held, i) => ({
+            t: day1Start + 21 + i,
+            held,
+            side: held ? 1 : -1,
+            reach: 7,
+            target: 4,
+            adverse: 1,
+            peak: 6,
+            retained: held ? 0.8 : 0.2,
+            change: held ? 5 : 1,
+          })),
+        },
+      }),
+    );
+    await moves.goto(
+      `${base}/signals/#p=GC&a=${day1Start + 10}&b=${day1Start + 50}&s=60`,
+    );
+    const toggle = moves.getByRole("checkbox", { name: "Opportunities" });
+    await toggle.check();
+    const next = moves.getByRole("button", {
+      name: "Next visible opportunity",
+    });
+    await next.click();
+    await moves
+      .locator(".opportunity-detail")
+      .filter({ hasText: "Up · Held" })
+      .waitFor();
+    await next.click();
+    await moves
+      .locator(".opportunity-detail")
+      .filter({ hasText: "Down · Trailing stop breached" })
+      .waitFor();
+    await moves.waitForFunction(
+      ([run, at]) => {
+        const hash = new URLSearchParams(location.hash.slice(1));
+        return hash.get("opps") === run && Number(hash.get("at")) === at;
+      },
+      [id, day1Start + 22],
+    );
+    await toggle.uncheck();
+    await moves.locator(".opportunity-bar").waitFor({ state: "detached" });
+  } finally {
+    await moves.close();
+  }
+
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {
     const r = await fetch("/api/seconds/annotations?product=GC");
