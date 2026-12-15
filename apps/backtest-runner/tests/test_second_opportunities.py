@@ -15,7 +15,7 @@ from strategy_core.market import SECOND
 from strategy_core.opportunities import MoveSpec
 
 
-def store(root):
+def store(root, closes=None):
     days = {}
     for i, status in enumerate(["active", "pre_roll", "post_roll", "abstain", "active"]):
         day = f"2021-11-0{i + 1}" if i < 4 else "2023-01-03"
@@ -25,7 +25,7 @@ def store(root):
         if not i:
             path.parent.mkdir(parents=True)
             raw = np.zeros((9, 6), np.int64)
-            raw[:, :4] = (np.arange(9) * 4)[:, None]
+            raw[:, :4] = np.asarray(closes if closes is not None else np.arange(9) * 4)[:, None]
             raw[:, 4] = 1
             np.savez(
                 path,
@@ -191,3 +191,23 @@ def test_chart_is_pin_bound_and_stable_across_zoom(tmp_path):
     (root / "GC" / (new_pin + ".json")).write_text(json.dumps(manifest))
     query["pins"] = [json.dumps({"GC": new_pin})]
     assert route("opportunities", query, root) == dict(runs=[], markers=[])
+
+
+def test_chart_reads_clean_crossings_in_both_directions(tmp_path):
+    from backtest_runner.second_data import route
+
+    root = tmp_path / "seconds"
+    pin = store(root, closes=[0, 4, 5, -1, 5, 4, 6, 7, 8])
+    spec = MoveSpec(horizon=4, reach=1)
+    second_opportunities.run(root, ["GC"], spec=spec, features=[], end=date(2021, 11, 4))
+    t = second_urls.parse_utc("2021-11-01")
+    query = dict(
+        product=["GC"], start=[t], end=[t + 9], pins=[json.dumps({"GC": pin})], every=["1"]
+    )
+    markers = route("opportunities", query, root)["markers"]
+    assert [(m["t"] - t, m["side"], m["held"]) for m in markers] == [
+        (1, 1, False),
+        (3, -1, False),
+        (4, 1, True),
+    ]
+    assert all(m["retained"] < 0 for m in markers if not m["held"])

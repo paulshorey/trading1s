@@ -5193,7 +5193,7 @@ try {
               target: 4,
               adverse: 1,
               peak: 6,
-              retained: i === 0 ? 0.8 : 0.2,
+              retained: i === 0 ? 0.8 : -0.2,
               change: i === 0 ? 5 : 1,
             }))
             .filter((marker) => marker.t <= end),
@@ -5216,7 +5216,7 @@ try {
     await next.click();
     await moves
       .locator(".opportunity-detail")
-      .filter({ hasText: "Down · Trailing stop breached" })
+      .filter({ hasText: "Down · Crossed the starting price" })
       .waitFor();
     await moves.waitForFunction(
       ([run, at]) => {
@@ -5253,7 +5253,7 @@ try {
     await moves.mouse.up();
     await moves.keyboard.up("Shift");
     await clippedMoves;
-    await moves.getByText("│ 1 retraced", { exact: true }).waitFor();
+    await moves.getByText("│ 1 crossed start", { exact: true }).waitFor();
     await toggle.uncheck();
     await moves.locator(".opportunity-bar").waitFor({ state: "detached" });
   } finally {

@@ -96,22 +96,26 @@ def test_invalid_spec(kwargs):
         MoveSpec(**kwargs)
 
 
-def test_overlay_retracements_require_clean_first_reach_and_separate_spacing():
+def test_overlay_crossings_require_clean_reach_and_a_strict_cross_of_start():
     from strategy_core.opportunity_review import marker_indices
 
     cases = [
-        [0, 1, 3, 5, 3, 0],  # never reached by deadline
+        [0, 1, 3, 5, 3, -1],  # never reached by deadline
         [0, 4, 5, 6, 4, 3],  # held exactly half
-        [0, -4, -5, -6, -4, -2],  # short retraced
-        [0, -2, 4, 5, 4, 1],  # too adverse before reach
-        [0, 4, 4, 4, 2, 1],  # overlapping retracement
+        [0, -4, -5, -6, -4, 1],  # short crossed above start
+        [0, -2, 4, 5, 4, -1],  # too adverse before reach
+        [0, 4, 4, 4, 2, -1],  # overlapping long crossed below start
         [0, -4, -4, -4, -4, -4],  # overlapping success
-        [0, 4, 6, 8, 6, 4],
-        [0, 4, 6, 8, 6, 3],
+        [0, 4, 6, 8, 6, 4],  # held exactly half
+        [0, 4, 6, 8, 6, 3],  # long partially retraced
+        [0, 4, 5, 6, 4, 0],  # long touched start
+        [0, -4, -5, -6, -4, 0],  # short touched start
+        [0, 4, 5, 6, -1, 5],  # long crossed before recovering
+        [0, -4, -5, -6, -4, -2],  # short partially retraced
     ]
     parts = [scan(bars(path))[1] for path in cases]
     labels = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
     labels["end_ns"] = np.arange(len(cases)) * SECOND
     labels["horizon_end_ns"] = labels["end_ns"] + SPEC.horizon * SECOND
-    assert marker_indices(labels, SPEC).tolist() == [1, 2, 6, 7]
-    assert marker_indices(labels, SPEC, every=True).tolist() == [1, 2, 4, 5, 6, 7]
+    assert marker_indices(labels, SPEC).tolist() == [1, 2, 6, 10]
+    assert marker_indices(labels, SPEC, every=True).tolist() == [1, 2, 4, 5, 6, 10]

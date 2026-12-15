@@ -2,7 +2,7 @@ import type { Cursor, VLine } from "@lib/research-charts";
 import { timeFormatter } from "@/signals/format";
 
 const format = timeFormatter("UTC");
-const colors = { held: "#42db91", retraced: "#ff696e" };
+const colors = { held: "#42db91", crossed: "#ff696e" };
 
 export type Opportunity = {
   t: number;
@@ -39,8 +39,8 @@ export type OpportunityResponse = {
 export function opportunityLines(markers: Opportunity[]): VLine[] {
   return markers.map((m) => ({
     t: m.t,
-    color: m.held ? colors.held : colors.retraced,
-    label: (m.side === 1 ? "↑ " : "↓ ") + (m.held ? "Held" : "Stop"),
+    color: m.held ? colors.held : colors.crossed,
+    label: (m.side === 1 ? "↑ " : "↓ ") + (m.held ? "Held" : "Through start"),
     priority: 5,
     data: { opportunity: m.t },
   }));
@@ -124,7 +124,7 @@ export function OpportunityBar({
       )}
       {spec && (
         <span
-          title={`Scan ${run.id} · ${run.first} – ${run.last}. Initial adverse movement ≤ ${spec.adverse * 100}% of target. The stop follows the best previous closing gain after reaching the target. No simulated orders.`}
+          title={`Scan ${run.id} · ${run.first} – ${run.last}. Initial adverse movement ≤ ${spec.adverse * 100}% of target. After reaching the target, red requires a later low below the start for an up move or a later high above it for a down move.`}
         >
           ≥{spec.min_ticks} ticks · {spec.target_vol}× vol in {spec.reach}s ·
           retain {spec.retain * 100}% through {spec.horizon}s
@@ -135,8 +135,8 @@ export function OpportunityBar({
       ) : (
         <>
           <span style={{ color: colors.held }}>│ {held} held</span>
-          <span style={{ color: colors.retraced }}>
-            │ {markers.length - held} retraced
+          <span style={{ color: colors.crossed }}>
+            │ {markers.length - held} crossed start
           </span>
           <div className="opportunity-step">
             <button
@@ -161,7 +161,7 @@ export function OpportunityBar({
           {current ? (
             <span className="opportunity-detail">
               {format(current.t, "full")} · {current.side === 1 ? "Up" : "Down"}{" "}
-              · {current.held ? "Held" : "Trailing stop breached"} ·{" "}
+              · {current.held ? "Held" : "Crossed the starting price"} ·{" "}
               {current.target} ticks in {current.reach}s · adverse{" "}
               {current.adverse} · peak {current.peak} · retained{" "}
               {(100 * current.retained).toFixed(1)}% · final{" "}
