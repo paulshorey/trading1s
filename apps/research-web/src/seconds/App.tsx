@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageLayout } from "@/PageLayout";
 import {
@@ -119,35 +119,38 @@ function App({ inventory }: { inventory: boolean }) {
       : null,
   );
 
-  function openExplorerUrl(
-    explorerUrl: string,
-    keepDrawer: "snapshot" | "casebook" | null = null,
-  ) {
-    const nextHash = parseExplorerHash(explorerUrl);
-    const nextProduct = nextHash.get("p");
-    history.replaceState(null, "", "#" + nextHash.toString());
-    if (nextProduct) choose(nextProduct);
-    setNav((prev) => ({
-      hash: nextHash,
-      key: prev.key + 1,
-      drawer: keepDrawer,
-    }));
-  }
-
-  useEffect(() => {
-    const onHashChange = () => {
-      const nextHash = parseExplorerHash(location.hash);
+  const applyExplorerHash = useCallback(
+    (
+      nextHash: URLSearchParams,
+      keepDrawer: "snapshot" | "casebook" | null = null,
+    ) => {
       const nextProduct = nextHash.get("p");
       if (nextProduct) choose(nextProduct);
       setNav((prev) => ({
         hash: nextHash,
         key: prev.key + 1,
-        drawer: null,
+        drawer: keepDrawer,
       }));
+    },
+    [],
+  );
+
+  function openExplorerUrl(
+    explorerUrl: string,
+    keepDrawer: "snapshot" | "casebook" | null = null,
+  ) {
+    const nextHash = parseExplorerHash(explorerUrl);
+    history.replaceState(null, "", "#" + nextHash.toString());
+    applyExplorerHash(nextHash, keepDrawer);
+  }
+
+  useEffect(() => {
+    const onHashChange = () => {
+      applyExplorerHash(parseExplorerHash(location.hash), null);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
+  }, [applyExplorerHash]);
 
   const navigation = (
     <>
