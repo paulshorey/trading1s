@@ -5162,8 +5162,11 @@ try {
   const moves = await browser.newPage();
   try {
     const id = "e".repeat(64);
-    await moves.route("**/api/seconds/opportunities?*", (route) =>
-      route.fulfill({
+    await moves.route("**/api/seconds/opportunities?*", (route) => {
+      const end = Number(
+        new URL(route.request().url()).searchParams.get("end"),
+      );
+      return route.fulfill({
         json: {
           run: id,
           runs: [
@@ -5181,20 +5184,22 @@ try {
               },
             },
           ],
-          markers: [true, false].map((held, i) => ({
-            t: day1Start + 21 + i,
-            held,
-            side: held ? 1 : -1,
-            reach: 7,
-            target: 4,
-            adverse: 1,
-            peak: 6,
-            retained: held ? 0.8 : 0.2,
-            change: held ? 5 : 1,
-          })),
+          markers: [21, 22, 45]
+            .map((offset, i) => ({
+              t: day1Start + offset,
+              held: i === 0,
+              side: i === 0 ? 1 : -1,
+              reach: 7,
+              target: 4,
+              adverse: 1,
+              peak: 6,
+              retained: i === 0 ? 0.8 : 0.2,
+              change: i === 0 ? 5 : 1,
+            }))
+            .filter((marker) => marker.t <= end),
         },
-      }),
-    );
+      });
+    });
     await moves.goto(
       `${base}/signals/#p=GC&a=${day1Start + 10}&b=${day1Start + 50}&s=60`,
     );
@@ -5220,6 +5225,35 @@ try {
       },
       [id, day1Start + 22],
     );
+
+    const plot = await moves.locator(".plot").boundingBox();
+    if (!plot) throw new Error("Opportunity plot unavailable");
+    const plotWidth = plot.width - 64;
+    const priceY = plot.y + 40;
+    await moves.mouse.move(plot.x + plotWidth * (11 / 40), priceY);
+    await moves
+      .locator(".opportunity-detail")
+      .filter({ hasText: "Up · Held" })
+      .waitFor();
+
+    // A price bucket can extend beyond the last completed decision in view.
+    const clippedMoves = moves.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/api/seconds/opportunities" &&
+        Number(url.searchParams.get("end")) === day1Start + 44
+      );
+    });
+    await moves.keyboard.down("Shift");
+    await moves.mouse.move(plot.x + 1, priceY);
+    await moves.mouse.down();
+    await moves.mouse.move(plot.x + plotWidth * (34.6 / 40), priceY, {
+      steps: 3,
+    });
+    await moves.mouse.up();
+    await moves.keyboard.up("Shift");
+    await clippedMoves;
+    await moves.getByText("│ 1 retraced", { exact: true }).waitFor();
     await toggle.uncheck();
     await moves.locator(".opportunity-bar").waitFor({ state: "detached" });
   } finally {

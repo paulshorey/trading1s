@@ -657,10 +657,11 @@ export function Explorer({
   );
   const blocks = useMemo(() => result?.data?.blocks ?? [], [result]);
 
+  const pivotEnd = axis.causalEnd(view.u1);
   const moveQuery = new URLSearchParams({
     product,
     start: String(start),
-    end: String(end),
+    end: String(pivotEnd),
     pins: JSON.stringify({ [product]: timeline.pins[product] }),
     every: everyStart ? "1" : "0",
   });
@@ -716,7 +717,6 @@ export function Explorer({
   );
 
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
-  const pivotEnd = axis.causalEnd(view.u1);
   const pinned = rawPinned !== null && rawPinned <= pivotEnd ? rawPinned : null;
 
   useEffect(() => {
@@ -1827,8 +1827,9 @@ export function Explorer({
           every={everyStart}
           onEvery={setEveryStart}
           onRun={setMoveRun}
-          active={pinned ?? hoverMove}
+          active={hoverMove ?? pinned}
           onPin={(t) => {
+            if (t > liveCutoff().end) return;
             cancelStep();
             setFlash("");
             setPinned(t);
