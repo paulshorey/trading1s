@@ -114,6 +114,24 @@ def main() -> None:
                 "--target-vol", type=float, help="Bracket target distance in horizon vol units"
             )
             run.add_argument("--seed", type=int, default=2026, help="Random seed (>= 0)")
+    moves = sub.add_parser(
+        "second-opportunities", help="Catalog sustained development moves and comparison rows"
+    )
+    moves.add_argument("products", nargs="*", help="Default: all pinned products")
+    moves.add_argument("--horizon", type=int, default=300, help="Full horizon in seconds")
+    moves.add_argument("--reach", type=int, default=120, help="Seconds allowed to reach target")
+    moves.add_argument("--target-vol", type=float, default=1.5)
+    moves.add_argument("--min-ticks", type=int, default=4)
+    moves.add_argument("--adverse", type=float, default=0.25, help="Max fraction of target")
+    moves.add_argument("--retain", type=float, default=0.5, help="Min fraction of peak close gain")
+    moves.add_argument("--features", help="Comma-separated inputs to save alongside the labels")
+    moves.add_argument("--where", help="Compare outcomes with and without a defined condition")
+    moves.add_argument("--start", type=date.fromisoformat)
+    moves.add_argument("--end", type=date.fromisoformat)
+    moves.add_argument("--pins", help="JSON product to revision mapping")
+    moves.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
+    moves.add_argument("--output", type=Path)
+
     screen_cmd = sub.add_parser(
         "second-screen",
         help="Screen one-second development features by date-resampled rank correlation",
@@ -479,6 +497,35 @@ def main() -> None:
                     seed=args.seed,
                 )
             )
+            return
+        if args.command == "second-opportunities":
+            from strategy_core.opportunities import MoveSpec
+
+            from . import second_opportunities
+
+            report = second_opportunities.run(
+                args.store,
+                args.products,
+                start=args.start,
+                end=args.end,
+                output=args.output,
+                pins=_parse_pins(args.pins),
+                where=args.where,
+                features=(
+                    [s.strip() for s in args.features.split(",") if s.strip()]
+                    if args.features is not None
+                    else second_opportunities.DEFAULT_FEATURES
+                ),
+                spec=MoveSpec(
+                    args.horizon,
+                    args.reach,
+                    args.target_vol,
+                    args.min_ticks,
+                    args.adverse,
+                    args.retain,
+                ),
+            )
+            print(json.dumps(report, indent=2))
             return
         if args.command == "second-screen":
             from . import second_screen

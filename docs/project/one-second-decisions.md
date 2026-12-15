@@ -39,6 +39,29 @@ Corresponding API endpoints: `GET /api/seconds/point`, `GET /api/seconds/inspect
 - A named peer input requires a ready value on the same UTC decision second in the peer's selected contract. A peer blackout, closed market or missing pinned dataset makes that input unavailable. The host's other inputs remain visible.
 - The outcome exporter measures observed close-to-close moves in ticks over the specified scheduled horizon within the same clearing date. It requires coverage throughout and rejects both roll exclusion sessions. Outcomes are separate files. Event countdowns come from the edition-pinned reference calendar; unscheduled occurrences supply elapsed time only.
 
+## Find sustained moves
+
+Step 4 can start with a historical outcome. Omit products to scan all current pins. Use `--pins` to reproduce a specific mapping. The optional condition compares groups without filtering the catalog.
+
+```sh
+uv run research second-opportunities GC ES --start 2021-11-01 --end 2021-11-30 \
+  --where 'price_low_class_15 = 1; rsi_low_class_15 = 1'
+```
+
+The defaults measure a move from each observed decision close with positive, finite `vol_ticks`. The target in whole ticks is `max(4, ceil(1.5 * max(1, vol_ticks * sqrt(300/60))))`. Set `--min-ticks`, `--target-vol` and `--horizon` to change it.
+
+1. A close reaches the target in either direction within `--reach 120` seconds. Through that close, including its bar, the worst adverse print may be at most `--adverse 0.25` of the target.
+2. From the next second through the full 300 seconds, each observed low for an up move or high for a down move must preserve at least `--retain 0.5` of the best gain **at a previous close**. This avoids guessing intrabar order.
+3. Label +1 or −1 for success and 0 otherwise. Require an observed horizon close, uninterrupted coverage and a single continuous segment of an active delivery-date. Skip covered silence inside the interval. Missing outcomes are censored, so thin markets may have very few usable examples.
+
+Each scan logs a development look and publishes to `data/research/second-opportunities/<run>/`. Identical requests refuse to overwrite the run.
+
+- `review.csv` takes the first success and then skips overlapping outcome windows in either direction per market. Open its `chart` path on the explorer host or pass it to `second-inspect --url`. The chart includes the outcome. Use only the pinned second and earlier for hypotheses about signals.
+- `run.json` records the parameters, pins, editions, digests and daily and product counts. Compare `match_up / match_rows` with `other_up / other_rows` where both denominators are positive. Undefined conditions are counted separately.
+- Within each product and date, join `*.inputs.parquet` and `*.labels.parquet` on `end_ns`. Inputs include instrument identity, decision volatility, the requested `--features` (default 15-minute RSI, price and RSI high/low classes, momentum and flow), and condition inputs. Labels keep every settled start, including overlapping starts and failures. `first_side` and `reach_seconds` are zero without a qualifying close, and path diagnostics are then unavailable.
+
+Use the review list for browsing only. Train on the full comparison population with earlier clearing dates for fitting and later dates for evaluation. Keep all label columns out of inputs. The catalog measures price paths without fills or costs. It adds no target to `second-fit`. Follow the [evaluation rules](roadmap.md#how-results-are-judged) before claiming predictive value.
+
 ## Freeze a strategy
 
 Save a JSON specification with `product`, `pins` from the catalog, exact first and last clearing dates, `condition` (semicolon-separated clauses supporting numeric comparisons `mom_60 > 0`, feature-to-feature comparisons `rsi_15 > rsi_60`, and strictly causal sequence operators `was_true(clause, window_seconds)`, `crossed_above(feat, rhs)`, `crossed_below(feat, rhs)`, and `flipped(feat, target, window_seconds)` evaluated over scheduled decision seconds within each clearing date with complete finite lookback windows; feature-to-feature and temporal operators are rejected by the archived minute panel), `inputs`, and positive integer `horizon_seconds`. Optional settings are `sample_seconds` (default 1; 60 samples minute closes), `side` (+1 or −1), `round_trip_ticks` (default zero), and volatility-scaled bracket exit multiples `stop_vol`, `target_vol`, and `breakeven_vol` (which automatically require `vol_ticks`). Sampling uses the scheduled ordinal. The union of explicit inputs and condition inputs, together with temporal lookback readiness, defines readiness.

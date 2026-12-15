@@ -10,6 +10,7 @@ The explorer's input list comes from the active feature definitions described in
 | [Regularized HistGBDT](one-second-decisions.md#freeze-a-strategy) | Non-linear `HistGradientBoostingRegressor` (side-adjusted ticks) and `HistGradientBoostingClassifier` (volatility-scaled bracket target-hit probability) over ordered or causally lagged inputs (`--lags`) with single-split or expanding-window walk-forward evaluation (`--walk-forward-days`), reporting Brier score, log loss, calibration bins, prevalence baselines, and expected net ticks after costs. |
 | [Volatility-scaled bracket replay](one-second-decisions.md#freeze-a-strategy) | Optional `stop_vol`, `target_vol`, and `breakeven_vol` exits in `second-replay` scaled by `vol_ticks * sqrt(horizon / 60)` (1-tick floor) with conservative adverse resolution on ambiguous bars and exit-reason breakdown in `run.json`. |
 | [One-second screens](one-second-decisions.md#freeze-a-strategy) | Development-only `second-screen` (date-resampled Spearman rank correlation across products) and `second-what-followed` (condition outcome cards via `conditions.summary`), logging every outcome read to `data/research/looks.jsonl`. |
+| [Sustained moves](one-second-decisions.md#find-sustained-moves) | Development-only `second-opportunities` labels direction after a prompt close breakout and limited retracement. Includes comparison rows and pinned chart links. |
 
 ### One-second pivot divergence, recency and delta inputs
 
