@@ -167,6 +167,9 @@ def run(
             **request,
         ),
     )
+    empty_masks = (np.empty(0, dtype=bool),) * 2 if clauses else ()
+    empty_counts = opportunities.counts(np.empty(0, dtype=np.int8), *empty_masks)
+    empty_counts.update(decisions=0, censored=0, review=0)
     summaries = {}
     with tempfile.TemporaryDirectory(dir=output) as tmp:
         stage = Path(tmp) / "run"
@@ -178,7 +181,7 @@ def run(
             for p in products:
                 folder = stage / p
                 folder.mkdir()
-                totals = Counter()
+                totals = Counter(empty_counts)
                 details[p] = {}
                 for day in days[p]:
                     info = _day(datasets[p], day, folder, spec, names, clauses, writer)

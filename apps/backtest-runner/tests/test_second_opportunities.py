@@ -134,3 +134,30 @@ def test_fails_closed_before_publish(tmp_path):
     with pytest.raises(ValueError, match="Modified decision rows"):
         second_opportunities.run(root, ["GC"], end=date(2021, 11, 4), **opts)
     assert not list((tmp_path / "second-opportunities").iterdir())
+
+
+@pytest.mark.parametrize("where", [None, "rsi_15 < 50"])
+def test_summary_counts_for_excluded_dates(tmp_path, where):
+    root = tmp_path / "seconds"
+    store(root)
+    result = second_opportunities.run(
+        root,
+        ["GC"],
+        start=date(2021, 11, 2),
+        end=date(2021, 11, 3),
+        features=[],
+        where=where,
+        spec=MoveSpec(),
+    )
+    counts = dict(rows=0, up=0, down=0, decisions=0, censored=0, review=0)
+    if where:
+        counts.update(
+            match_rows=0,
+            match_up=0,
+            match_down=0,
+            other_rows=0,
+            other_up=0,
+            other_down=0,
+            undefined=0,
+        )
+    assert result["summary"]["GC"] == dict(first="2021-11-02", last="2021-11-03", days=2, **counts)
