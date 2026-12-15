@@ -440,11 +440,16 @@ export function useTimelineView(
     )
       return restoreTimelineView(axis, t, end, minSpan);
     const session =
-      sessions.find((s) => s.status === "post_roll") ??
-      sessions.find((s) => s.status === "active") ??
-      sessions[0];
-    const mid = axis.toU(session.segments[0][0]);
-    return { u0: Math.max(0, mid - 450), u1: Math.min(axis.total, mid + 450) };
+      [...sessions].reverse().find((s) => s.status === "active") ??
+      sessions[sessions.length - 1];
+    const firstOpen = axis.toU(session.segments[0][0]);
+    const lastClose = axis.toU(
+      session.segments[session.segments.length - 1][1],
+    );
+    return {
+      u0: Math.max(firstOpen, lastClose - 7200),
+      u1: Math.min(axis.total, lastClose),
+    };
   }, [sessions, axis, hash, minSpan]);
   return { axis, hash, initial };
 }

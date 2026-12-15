@@ -4979,6 +4979,185 @@ try {
     return !h.has("pv") && !h.has("pvs") && !h.has("dpv");
   });
 
+  // Verify UX polish:
+  // 1) Bare /signals/ (no hash) opens on the latest active session (clamped to that session and
+  //    capped at 7200 trading seconds), skipping leading and trailing post_roll exclusions.
+  // 2) Same-tab hashchange (e.g., pasting a deep link into an open tab) immediately updates
+  //    rendered UI controls and pinned readout without reloading the page.
+  // 3) The Pinned × readout chip stays single-line under the full loaded readout heading.
+  const uxPage = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  try {
+    const day2Start = day1Start + 86400;
+    await uxPage.goto(`${base}/signals/`, { waitUntil: "domcontentloaded" });
+    await uxPage.getByLabel("Pivot overlay").waitFor();
+    await uxPage.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return Boolean(h.get("a") && h.get("b"));
+    });
+    const bareBounds = await uxPage.evaluate(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return { a: Number(h.get("a")), b: Number(h.get("b")) };
+    });
+    if (bareBounds.a !== day2Start || bareBounds.b !== day2Start + 60) {
+      failures.push(
+        `bare /signals/ expected latest active session [${day2Start}, ${day2Start + 60}], got [${bareBounds.a}, ${bareBounds.b}]`,
+      );
+    }
+
+    await uxPage.evaluate(() => {
+      window.__uxNoReloadSentinel = "kept";
+    });
+    const targetHash = new URLSearchParams({
+      p: "GC",
+      a: String(day1Start + 10),
+      b: String(day1Start + 50),
+      c: "rsi_60,rsi_15",
+      at: String(day1Start + 30),
+      pv: "15",
+      pvs: "0.35",
+      dpv: "rsi_60",
+      pins: JSON.stringify({ GC: revB }),
+    }).toString();
+    await uxPage.evaluate((h) => {
+      window.location.hash = "#" + h;
+    }, targetHash);
+    const chipBtn = uxPage
+      .locator(".decision-readout")
+      .getByRole("button", { name: /Pinned/ });
+    await chipBtn.waitFor();
+    await uxPage.waitForFunction(() => {
+      const head = document.querySelector(
+        ".decision-readout .readout-head strong",
+      );
+      return Boolean(
+        head && head.textContent && head.textContent.includes("·"),
+      );
+    });
+    const navCheck = await uxPage.evaluate(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return {
+        sentinel: window.__uxNoReloadSentinel,
+        a: Number(h.get("a")),
+        b: Number(h.get("b")),
+        at: Number(h.get("at")),
+        pv: h.get("pv"),
+        pvs: h.get("pvs"),
+        dpv: h.get("dpv"),
+      };
+    });
+    const uiPv = await uxPage.getByLabel("Pivot overlay").inputValue();
+    const uiPvs = await uxPage.getByLabel("Pivot sensitivity").inputValue();
+    const uiDpv = await uxPage.getByLabel("Derived pivots").inputValue();
+    if (
+      navCheck.sentinel !== "kept" ||
+      navCheck.a !== day1Start + 10 ||
+      navCheck.b !== day1Start + 50 ||
+      navCheck.at !== day1Start + 30 ||
+      uiPv !== "15" ||
+      uiPvs !== "0.35" ||
+      uiDpv !== "rsi_60"
+    ) {
+      failures.push(
+        `same-tab hashchange did not restore explorer state without reload (${JSON.stringify({ navCheck, uiPv, uiPvs, uiDpv })})`,
+      );
+    }
+    const chipStyle = await chipBtn.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return {
+        whiteSpace: cs.whiteSpace,
+        height: rect.height,
+        lineCount: range.getClientRects().length,
+      };
+    });
+    if (
+      chipStyle.whiteSpace !== "nowrap" ||
+      chipStyle.lineCount !== 1 ||
+      chipStyle.height > 32
+    ) {
+      failures.push(
+        `Pinned chip wrapped or lost nowrap (${JSON.stringify(chipStyle)})`,
+      );
+    }
+
+    // Verify exclusion skipping (leading and trailing post_roll) and 7200 trading-second cap
+    // across a multi-segment active session.
+    const synthLongActiveEnd = day2Start + 11000;
+    const synthExpectedStart = day2Start + 2800; // 5000s seg2 + 2200s seg1 = 7200 trading seconds
+    const injectRollAndLongActive = async (route) => {
+      const resp = await route.fetch();
+      const json = await resp.json();
+      json.sessions = [
+        {
+          day: "2021-11-21",
+          symbol: "GCZ1",
+          previous: "GCQ1",
+          pending: null,
+          status: "post_roll",
+          segments: [[day1Start - 86400, day1Start - 86400 + 900]],
+        },
+        {
+          day: "2021-11-22",
+          symbol: "GCZ1",
+          previous: null,
+          pending: null,
+          status: "active",
+          segments: [[day1Start, day1Start + 60]],
+        },
+        {
+          day: "2021-11-23",
+          symbol: "GCZ1",
+          previous: null,
+          pending: null,
+          status: "active",
+          segments: [
+            [day2Start, day2Start + 5000],
+            [day2Start + 6000, synthLongActiveEnd],
+          ],
+        },
+        {
+          day: "2021-11-24",
+          symbol: "GCG2",
+          previous: "GCZ1",
+          pending: null,
+          status: "post_roll",
+          segments: [[day2Start + 86400, day2Start + 86400 + 900]],
+        },
+      ];
+      await route.fulfill({ response: resp, json });
+    };
+    await uxPage.route("**/api/seconds/timeline*", injectRollAndLongActive);
+    try {
+      await uxPage.goto("about:blank");
+      await uxPage.goto(`${base}/signals/`, { waitUntil: "domcontentloaded" });
+      await uxPage.getByLabel("Pivot overlay").waitFor();
+      await uxPage.waitForFunction(() => {
+        const h = new URLSearchParams(location.hash.slice(1));
+        return Boolean(h.get("a") && h.get("b"));
+      });
+      const synthBounds = await uxPage.evaluate(() => {
+        const h = new URLSearchParams(location.hash.slice(1));
+        return { a: Number(h.get("a")), b: Number(h.get("b")) };
+      });
+      if (
+        synthBounds.a !== synthExpectedStart ||
+        synthBounds.b !== synthLongActiveEnd
+      ) {
+        failures.push(
+          `bare /signals/ with post_roll and >7200s active session expected [${synthExpectedStart}, ${synthLongActiveEnd}], got [${synthBounds.a}, ${synthBounds.b}]`,
+        );
+      }
+    } finally {
+      await uxPage.unroute("**/api/seconds/timeline*", injectRollAndLongActive);
+    }
+  } finally {
+    await uxPage.close();
+  }
+
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {
     const r = await fetch("/api/seconds/annotations?product=GC");
