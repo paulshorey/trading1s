@@ -297,7 +297,12 @@ a {
   justify-content: space-between;
   gap: 0.4rem;
 }
+.readout-head strong {
+  min-width: 0;
+}
 .readout-chip {
+  flex: none;
+  white-space: nowrap;
   padding: 0.1rem 0.45rem;
   font-size: 0.7rem;
   border: 1px solid #486b62;

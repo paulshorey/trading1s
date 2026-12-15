@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { PageLayout } from "@/PageLayout";
 import {
@@ -133,6 +133,21 @@ function App({ inventory }: { inventory: boolean }) {
       drawer: keepDrawer,
     }));
   }
+
+  useEffect(() => {
+    const onHashChange = () => {
+      const nextHash = parseExplorerHash(location.hash);
+      const nextProduct = nextHash.get("p");
+      if (nextProduct) choose(nextProduct);
+      setNav((prev) => ({
+        hash: nextHash,
+        key: prev.key + 1,
+        drawer: null,
+      }));
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
 
   const navigation = (
     <>

@@ -4979,6 +4979,70 @@ try {
     return !h.has("pv") && !h.has("pvs") && !h.has("dpv");
   });
 
+  // Verify UX polish:
+  // 1) Bare /signals/ (no hash) opens on the latest active session rather than a post_roll exclusion.
+  // 2) Same-tab hashchange (e.g., pasting a deep link into an open tab) immediately updates the view.
+  // 3) The Pinned × readout chip stays single-line (white-space: nowrap).
+  const uxPage = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  try {
+    await uxPage.goto(`${base}/signals/`, { waitUntil: "domcontentloaded" });
+    await uxPage.getByLabel("Pivot overlay").waitFor();
+    await uxPage.waitForFunction(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return Boolean(h.get("a") && h.get("b"));
+    });
+    const bareBounds = await uxPage.evaluate(() => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return { a: Number(h.get("a")), b: Number(h.get("b")) };
+    });
+    if (bareBounds.b <= day1Start) {
+      failures.push(
+        `bare /signals/ did not open on active session (a=${bareBounds.a}, b=${bareBounds.b})`,
+      );
+    }
+    const targetHash = new URLSearchParams({
+      p: "GC",
+      a: String(day1Start + 10),
+      b: String(day1Start + 50),
+      c: "rsi_60,rsi_15",
+      at: String(day1Start + 30),
+      pv: "15",
+      pvs: "0.35",
+      dpv: "rsi_60",
+      pins: JSON.stringify({ GC: revB }),
+    }).toString();
+    await uxPage.evaluate((h) => {
+      window.location.hash = "#" + h;
+    }, targetHash);
+    await uxPage.waitForFunction((expectedAt) => {
+      const h = new URLSearchParams(location.hash.slice(1));
+      return (
+        h.get("at") === String(expectedAt) &&
+        h.get("pv") === "15" &&
+        h.get("pvs") === "0.35" &&
+        h.get("dpv") === "rsi_60"
+      );
+    }, day1Start + 30);
+    const chipBtn = uxPage
+      .locator(".decision-readout")
+      .getByRole("button", { name: /Pinned/ });
+    await chipBtn.waitFor();
+    const chipStyle = await chipBtn.evaluate((el) => {
+      const cs = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return { whiteSpace: cs.whiteSpace, height: rect.height };
+    });
+    if (chipStyle.whiteSpace !== "nowrap" || chipStyle.height > 32) {
+      failures.push(
+        `Pinned chip wrapped or lost nowrap (${JSON.stringify(chipStyle)})`,
+      );
+    }
+  } finally {
+    await uxPage.close();
+  }
+
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {
     const r = await fetch("/api/seconds/annotations?product=GC");
