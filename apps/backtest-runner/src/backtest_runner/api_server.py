@@ -165,6 +165,10 @@ class BarHandler(JsonHandler):
             return jobs()
         if self.command == "GET" and path == "/api/health":
             return {"status": "ok", "schema": "ohlcv-1s"}
+        if self.command == "GET" and path == "/api/seconds/audit":
+            from . import second_audit
+
+            return second_audit.audit_route(parse_qs(url.query, max_num_fields=8))
         if path.startswith("/api/seconds/"):
             from .second_data import route
 

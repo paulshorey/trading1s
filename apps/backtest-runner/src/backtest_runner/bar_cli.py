@@ -153,6 +153,36 @@ def main() -> None:
     screen_cmd.add_argument("--looks", type=Path, help="Path to looks.jsonl log")
     screen_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
 
+    audit_cmd = sub.add_parser(
+        "second-audit",
+        help="Audit one-second development inputs for missingness, noise, and redundancy",
+    )
+    audit_cmd.add_argument("products", nargs="+", help="One or more product symbols, e.g. GC ES")
+    audit_cmd.add_argument("--start", help="First clearing date YYYY-MM-DD (development only)")
+    audit_cmd.add_argument("--end", help="Last clearing date YYYY-MM-DD (development only)")
+    audit_cmd.add_argument("--sample-seconds", type=int, default=300)
+    audit_cmd.add_argument(
+        "--threshold",
+        type=float,
+        default=0.90,
+        help="Redundancy cluster |r| threshold (default: 0.90)",
+    )
+    audit_cmd.add_argument(
+        "--screen",
+        type=Path,
+        help="Optional second-screen JSON report to merge per-feature IC and t-stats",
+    )
+    audit_cmd.add_argument(
+        "--pins", help='JSON object mapping product to revision, e.g. \'{"GC":"..."}\''
+    )
+    audit_cmd.add_argument(
+        "--output",
+        type=Path,
+        default=ROOT / "data/research/second-audits",
+        help="Output directory for per-product audit JSON files",
+    )
+    audit_cmd.add_argument("--store", type=Path, default=ROOT / "data/research/seconds")
+
     followed_cmd = sub.add_parser(
         "second-what-followed",
         help="Summarize forward outcomes where a condition held on one-second development data",
@@ -475,6 +505,22 @@ def main() -> None:
             )
             print(json.dumps(report, indent=2))
             return
+        if args.command == "second-audit":
+            from . import second_audit
+
+            report = second_audit.build_audit(
+                args.store,
+                args.products,
+                start_day=args.start,
+                end_day=args.end,
+                sample_seconds=args.sample_seconds,
+                screen_path=args.screen,
+                output_dir=args.output,
+                pins=_parse_pins(args.pins),
+                threshold=args.threshold,
+            )
+            print(json.dumps(report, indent=2))
+            return
         if args.command == "second-what-followed":
             from . import second_screen
 
@@ -533,6 +579,8 @@ def main() -> None:
                 pins=parsed.get("pins"),
                 where=args.where if args.where is not None else parsed.get("where"),
                 pivots=parsed.get("pivots"),
+                pivot_sensitivity=parsed.get("pivot_sensitivity"),
+                derived_pivots=parsed.get("derived_pivots"),
                 run=parsed.get("run"),
                 include_series=args.series,
                 max_rows=args.max_rows,

@@ -1,0 +1,277 @@
+.audit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem 1rem;
+  margin-top: 0.85rem;
+  padding: 0.65rem 0.85rem;
+  background: #131d23;
+  border: 1px solid #263640;
+  border-radius: 4px;
+}
+
+.audit-stats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.9rem;
+}
+
+.audit-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: #b7c8ce;
+}
+
+.audit-stat strong {
+  font-size: 0.96rem;
+  font-variant-numeric: tabular-nums;
+  color: #e6f1ec;
+}
+
+.audit-stat-active strong {
+  color: #70ceb1;
+}
+
+.audit-stat-dead strong {
+  color: #f28972;
+}
+
+.audit-stat-low strong {
+  color: #f0c26b;
+}
+
+.audit-stat-redundant strong {
+  color: #9dc4ff;
+}
+
+.audit-meta {
+  font-size: 0.76rem;
+  color: #8fa5ae;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-hint {
+  margin: 0.75rem 0 0;
+  padding: 0.55rem 0.8rem;
+  background: #131c22;
+  border: 1px solid #24333c;
+  border-radius: 4px;
+  font-size: 0.82rem;
+  color: #9cb0b8;
+}
+
+.audit-hint code {
+  padding: 0.1rem 0.35rem;
+  background: #1a2730;
+  color: #a3dcca;
+  border-radius: 3px;
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+}
+
+.audit-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.55rem 0.85rem;
+  margin-top: 0.7rem;
+}
+
+.audit-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.audit-filter-btn {
+  padding: 0.32rem 0.6rem;
+  font-size: 0.78rem;
+  border: 1px solid #2a3b45;
+  border-radius: 3px;
+  background: #141f26;
+  color: #b7c8ce;
+}
+
+.audit-filter-btn:hover:not(:disabled) {
+  border-color: #486b62;
+  color: #e2efec;
+}
+
+.audit-filter-btn[aria-pressed="true"] {
+  background: #1f3934;
+  border-color: #5ea38f;
+  color: #dff5ee;
+}
+
+.audit-filter-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.audit-controls-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.audit-sort-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.8rem;
+  color: #afbec3;
+}
+
+.audit-sort-label select {
+  border: 1px solid #2a3b45;
+  border-radius: 3px;
+  padding: 0.32rem 0.5rem;
+  font-size: 0.8rem;
+}
+
+.audit-retire-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.6rem;
+  margin-top: 0.55rem;
+}
+
+.audit-action-btn {
+  padding: 0.35rem 0.65rem;
+  font-size: 0.78rem;
+  border: 1px solid #354a54;
+  border-radius: 3px;
+  background: #17242c;
+  color: #d6e4e8;
+}
+
+.audit-action-btn:hover:not(:disabled) {
+  border-color: #5a877b;
+  color: #ffffff;
+}
+
+.audit-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.audit-action-primary {
+  border-color: #487568;
+  background: #1c3631;
+  color: #c2efe0;
+}
+
+.audit-copy-status {
+  font-size: 0.78rem;
+  color: #a3dcca;
+}
+
+.audit-check-col {
+  width: 2.1rem;
+  text-align: center;
+}
+
+.audit-check-col input {
+  margin: 0;
+  accent-color: #a3dcca;
+  cursor: pointer;
+}
+
+.audit-input-cell {
+  font-family: ui-monospace, monospace;
+  white-space: nowrap;
+}
+
+.audit-badge {
+  display: inline-block;
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.audit-badge-active {
+  background: #1d3c34;
+  color: #70ceb1;
+}
+
+.audit-badge-dead {
+  background: #482724;
+  color: #f28972;
+}
+
+.audit-badge-low {
+  background: #44361d;
+  color: #f0c26b;
+}
+
+.audit-badge-missing {
+  background: #492d1e;
+  color: #f2a26b;
+}
+
+.audit-badge-none {
+  background: #1e2a31;
+  color: #8ea3ac;
+}
+
+.audit-num {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.audit-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: #8fa5ae;
+  font-variant-numeric: tabular-nums;
+}
+
+.audit-peer {
+  font-family: ui-monospace, monospace;
+  font-size: 0.78rem;
+  color: #cde0e5;
+}
+
+.audit-cluster-tag {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.08rem 0.38rem;
+  border-radius: 3px;
+  background: #213447;
+  color: #9dc4ff;
+  font-family: ui-monospace, monospace;
+  font-size: 0.7rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.audit-screen-cell {
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.audit-pass-tag {
+  display: inline-block;
+  margin-left: 0.35rem;
+  padding: 0.06rem 0.34rem;
+  border-radius: 3px;
+  background: #1d3c34;
+  color: #70ceb1;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.audit-muted {
+  color: #758a93;
+}
