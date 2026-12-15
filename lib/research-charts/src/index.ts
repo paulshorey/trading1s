@@ -7,7 +7,7 @@ export {
 } from "./PriceChart";
 export { LineChart, type ChartPoint } from "./LineChart";
 export { VerticalLinePrimitive } from "./VerticalLinePrimitive";
-export { getChartConfig } from "./chartConfig";
+export { getChartConfig, PRICE_CANDLE } from "./chartConfig";
 export { TradingAxis, type Span, type TimeTick } from "./timechart/axis";
 export { DARK, AXIS_WIDTH, TIME_HEIGHT } from "./timechart/engine";
 export {

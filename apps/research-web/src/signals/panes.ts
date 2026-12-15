@@ -1,3 +1,4 @@
+import { PRICE_CANDLE } from "@lib/research-charts";
 import type {
   Band,
   Box,
@@ -248,8 +249,8 @@ export function buildContent(input: {
     h: data.h!,
     l: data.l!,
     c: data.c!,
-    up: UP,
-    down: DOWN,
+    up: PRICE_CANDLE,
+    down: PRICE_CANDLE,
   });
   frames.forEach((_, i) => {
     if (!settings.levels[i]) return;

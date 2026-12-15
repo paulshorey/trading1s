@@ -5158,6 +5158,108 @@ try {
     await uxPage.close();
   }
 
+  // Hindsight labels pin the exact decision second even in a coarse display bucket.
+  const moves = await browser.newPage();
+  try {
+    const id = "e".repeat(64);
+    await moves.route("**/api/seconds/opportunities?*", (route) => {
+      const end = Number(
+        new URL(route.request().url()).searchParams.get("end"),
+      );
+      return route.fulfill({
+        json: {
+          run: id,
+          runs: [
+            {
+              id,
+              first: "2021-01-04",
+              last: "2021-01-04",
+              spec: {
+                horizon: 300,
+                reach: 120,
+                target_vol: 1.5,
+                min_ticks: 4,
+                adverse: 0.25,
+                retain: 0.5,
+              },
+            },
+          ],
+          markers: [21, 22, 45]
+            .map((offset, i) => ({
+              t: day1Start + offset,
+              held: i === 0,
+              side: i === 0 ? 1 : -1,
+              reach: 7,
+              target: 4,
+              adverse: 1,
+              peak: 6,
+              retained: i === 0 ? 0.8 : -0.2,
+              change: i === 0 ? 5 : 1,
+            }))
+            .filter((marker) => marker.t <= end),
+        },
+      });
+    });
+    await moves.goto(
+      `${base}/signals/#p=GC&a=${day1Start + 10}&b=${day1Start + 50}&s=60`,
+    );
+    const toggle = moves.getByRole("checkbox", { name: "Opportunities" });
+    await toggle.check();
+    const next = moves.getByRole("button", {
+      name: "Next visible opportunity",
+    });
+    await next.click();
+    await moves
+      .locator(".opportunity-detail")
+      .filter({ hasText: "Up · Held" })
+      .waitFor();
+    await next.click();
+    await moves
+      .locator(".opportunity-detail")
+      .filter({ hasText: "Down · Crossed the starting price" })
+      .waitFor();
+    await moves.waitForFunction(
+      ([run, at]) => {
+        const hash = new URLSearchParams(location.hash.slice(1));
+        return hash.get("opps") === run && Number(hash.get("at")) === at;
+      },
+      [id, day1Start + 22],
+    );
+
+    const plot = await moves.locator(".plot").boundingBox();
+    if (!plot) throw new Error("Opportunity plot unavailable");
+    const plotWidth = plot.width - 64;
+    const priceY = plot.y + 40;
+    await moves.mouse.move(plot.x + plotWidth * (11 / 40), priceY);
+    await moves
+      .locator(".opportunity-detail")
+      .filter({ hasText: "Up · Held" })
+      .waitFor();
+
+    // A price bucket can extend beyond the last completed decision in view.
+    const clippedMoves = moves.waitForResponse((response) => {
+      const url = new URL(response.url());
+      return (
+        url.pathname === "/api/seconds/opportunities" &&
+        Number(url.searchParams.get("end")) === day1Start + 44
+      );
+    });
+    await moves.keyboard.down("Shift");
+    await moves.mouse.move(plot.x + 1, priceY);
+    await moves.mouse.down();
+    await moves.mouse.move(plot.x + plotWidth * (34.6 / 40), priceY, {
+      steps: 3,
+    });
+    await moves.mouse.up();
+    await moves.keyboard.up("Shift");
+    await clippedMoves;
+    await moves.getByText("│ 1 crossed start", { exact: true }).waitFor();
+    await toggle.uncheck();
+    await moves.locator(".opportunity-bar").waitFor({ state: "detached" });
+  } finally {
+    await moves.close();
+  }
+
   // Verify savedAId is still intact in the casebook.
   const listResp = await page.evaluate(async () => {
     const r = await fetch("/api/seconds/annotations?product=GC");

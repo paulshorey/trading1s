@@ -474,7 +474,7 @@ export class TimeChartEngine {
       for (const v of values)
         ctx.fillRect(0, Math.round(this.y(laid, v)), plot, 1);
       for (const layer of pane.layers) this.layer(ctx, laid, layer);
-      this.lines(ctx, this.content.vlines ?? [], rect, laid === this.laid[0]);
+      this.lines(ctx, this.verticalLines(pane), rect, laid === this.laid[0]);
       ctx.restore();
       ctx.fillStyle = theme.muted;
       ctx.textAlign = "left";
@@ -523,6 +523,11 @@ export class TimeChartEngine {
       ctx.fillStyle = band.color;
       ctx.fillRect(x0, rect.top, Math.max(1, x1 - x0), rect.height);
     }
+  }
+
+  private verticalLines(pane?: Pane) {
+    const lines = this.content.vlines ?? [];
+    return pane?.vlines?.length ? [...lines, ...pane.vlines] : lines;
   }
 
   private lines(
@@ -1032,7 +1037,7 @@ export class TimeChartEngine {
       if (u > from - 1e-6 && u <= us[i] + 1e-6) index = i;
     }
     const hits: Hit[] = [];
-    for (const line of this.content.vlines ?? []) {
+    for (const line of this.verticalLines(laid?.pane)) {
       const x = this.xt(line.t);
       if (line.data !== undefined && Math.abs(x - p.x) <= 4)
         hits.push({ data: line.data, x, y: p.y });

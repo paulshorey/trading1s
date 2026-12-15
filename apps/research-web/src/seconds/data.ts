@@ -468,6 +468,8 @@ export function viewBounds(axis: TradingAxis, view: View) {
 }
 
 export function useLocation({
+  opportunityRun,
+  everyStart,
   product,
   start,
   end,
@@ -494,6 +496,8 @@ export function useLocation({
   pivotSensitivity?: PivotSensitivity;
   derivedPivots?: DerivedPivotSeries;
   run?: string;
+  opportunityRun?: string;
+  everyStart?: boolean;
   pins: Pins;
 }) {
   const next = new URLSearchParams({
@@ -513,6 +517,10 @@ export function useLocation({
   }
   if (derivedPivots) next.set("dpv", derivedPivots);
   if (run) next.set("run", run);
+  if (opportunityRun) {
+    next.set("opps", opportunityRun);
+    if (everyStart) next.set("every", "1");
+  }
   const hash = "#" + next;
   useEffect(() => {
     history.replaceState(null, "", hash);

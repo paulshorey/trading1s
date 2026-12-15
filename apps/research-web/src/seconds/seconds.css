@@ -460,3 +460,36 @@ a {
   background: #23384a;
   color: #a1c7ff;
 }
+
+.opportunity-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem 0.75rem;
+  padding: 0.35rem 0.65rem;
+  background: #151f26;
+  border-bottom: 1px solid #ffffff17;
+  color: #b9c7ce;
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+}
+.opportunity-bar strong {
+  color: #ffce86;
+}
+.opportunity-step {
+  display: flex;
+  gap: 0.25rem;
+}
+.opportunity-bar :is(select, button) {
+  border: 1px solid #ffffff22;
+  padding: 0.25rem 0.45rem;
+  border-radius: 0.3rem;
+}
+.opportunity-bar button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.opportunity-detail {
+  flex-basis: 100%;
+  color: #edf3f6;
+}

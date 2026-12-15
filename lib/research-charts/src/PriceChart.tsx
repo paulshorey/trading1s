@@ -6,7 +6,7 @@ import {
   createSeriesMarkers,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { getChartConfig } from "./chartConfig";
+import { getChartConfig, PRICE_CANDLE } from "./chartConfig";
 import { VerticalLinePrimitive } from "./VerticalLinePrimitive";
 
 /** A bar without prices is a slot with no trades; it keeps the time axis continuous. */
@@ -56,10 +56,10 @@ export function PriceChart({
       getChartConfig(height, { seconds }),
     );
     const price = chart.addSeries(CandlestickSeries, {
-      upColor: "#8fe0aa",
-      downColor: "#e49d87",
-      wickUpColor: "#8fe0aa",
-      wickDownColor: "#e49d87",
+      upColor: PRICE_CANDLE,
+      downColor: PRICE_CANDLE,
+      wickUpColor: PRICE_CANDLE,
+      wickDownColor: PRICE_CANDLE,
       borderVisible: false,
     });
     price.setData(

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
+  PRICE_CANDLE,
   TimeChart,
   type Content,
   type Layer,
@@ -10,6 +11,12 @@ import {
   type VLine,
 } from "@lib/research-charts";
 import { api } from "@/api";
+import {
+  OpportunityBar,
+  opportunityHit,
+  opportunityLines,
+  type OpportunityResponse,
+} from "@/seconds/Opportunities";
 import { ChartInputs } from "@/seconds/ChartInputs";
 import { ChartLayout } from "@/ChartLayout";
 import {
@@ -186,6 +193,7 @@ function content(
   derivedAvailable: boolean,
   replayTrades: ReplayTrade[],
   replayTradesData: ReplayTradesResponse | null,
+  moveLines: VLine[],
 ): Content {
   const snap = blocks.flatMap((b) => b.t);
   const snapStarts = blocks.flatMap((b) => b.start);
@@ -200,8 +208,8 @@ function content(
         l: b.ohlc.map((v) => v[2]),
         c: b.ohlc.map((v) => v[3]),
         step,
-        up: "#70ceb1",
-        down: "#f28972",
+        up: PRICE_CANDLE,
+        down: PRICE_CANDLE,
       }),
     ),
     ...(pivotFrame
@@ -244,6 +252,7 @@ function content(
       title: "Price",
       weight: 3,
       layers: prices,
+      vlines: moveLines,
       legend: hasRenderedBracketBoxes
         ? () => [
             {
@@ -523,6 +532,9 @@ export function Explorer({
   const [where, setWhere] = useState(() => hash.get("w") ?? "");
   const [findNonce, setFindNonce] = useState(0);
   const [showWhere, setShowWhere] = useState(() => Boolean(hash.get("w")));
+  const [moveRun, setMoveRun] = useState(() => hash.get("opps") ?? "");
+  const [everyStart, setEveryStart] = useState(() => hash.get("every") === "1");
+  const [hoverMove, setHoverMove] = useState<number | null>(null);
   const [showEvents, setShowEvents] = useState(true);
   const [pivotFrame, setPivotFrame] = useState<PivotFrame>(() =>
     parsePivotFrame(hash.get("pv")),
@@ -645,6 +657,26 @@ export function Explorer({
   );
   const blocks = useMemo(() => result?.data?.blocks ?? [], [result]);
 
+  const pivotEnd = axis.causalEnd(view.u1);
+  const moveQuery = new URLSearchParams({
+    product,
+    start: String(start),
+    end: String(pivotEnd),
+    pins: JSON.stringify({ [product]: timeline.pins[product] }),
+    every: everyStart ? "1" : "0",
+  });
+  if (moveRun && moveRun !== "1") moveQuery.set("run", moveRun);
+  const moveResult = useData<OpportunityResponse>(
+    moveRun ? "seconds/opportunities?" + moveQuery : null,
+  );
+  const selectedMoveRun = moveResult?.data?.run;
+  useEffect(() => {
+    if (moveRun === "1" && selectedMoveRun) setMoveRun(selectedMoveRun);
+  }, [moveRun, selectedMoveRun]);
+  const moveLines = useMemo(
+    () => opportunityLines(moveResult?.data?.markers ?? []),
+    [moveResult],
+  );
   const eventsResult = useData<EventsResponse>(
     showEvents
       ? "seconds/events?" +
@@ -685,7 +717,6 @@ export function Explorer({
   );
 
   const symbolSpans = useMemo(() => buildSymbolSpans(sessions), [sessions]);
-  const pivotEnd = axis.causalEnd(view.u1);
   const pinned = rawPinned !== null && rawPinned <= pivotEnd ? rawPinned : null;
 
   useEffect(() => {
@@ -931,6 +962,7 @@ export function Explorer({
         derivedAvailable,
         replayTrades,
         activeReplayEquity,
+        moveLines,
       ),
     [
       blocks,
@@ -956,6 +988,7 @@ export function Explorer({
       derivedAvailable,
       replayTrades,
       activeReplayEquity,
+      moveLines,
     ],
   );
   useLayoutEffect(() => {
@@ -981,6 +1014,8 @@ export function Explorer({
   }, []);
 
   useLocation({
+    opportunityRun: moveResult?.data?.run ?? moveRun,
+    everyStart,
     product,
     start,
     end: pivotEnd,
@@ -1581,6 +1616,17 @@ export function Explorer({
           <label className="control-toggle">
             <input
               type="checkbox"
+              checked={Boolean(moveRun)}
+              onChange={(e) => {
+                setMoveRun(e.target.checked ? "1" : "");
+                setHoverMove(null);
+              }}
+            />
+            <span>Opportunities</span>
+          </label>
+          <label className="control-toggle">
+            <input
+              type="checkbox"
               checked={showEvents}
               onChange={(e) => setShowEvents(e.target.checked)}
             />
@@ -1775,6 +1821,21 @@ export function Explorer({
         ) : null
       }
     >
+      {moveRun && (
+        <OpportunityBar
+          result={moveResult}
+          every={everyStart}
+          onEvery={setEveryStart}
+          onRun={setMoveRun}
+          active={hoverMove ?? pinned}
+          onPin={(t) => {
+            if (t > liveCutoff().end) return;
+            cancelStep();
+            setFlash("");
+            setPinned(t);
+          }}
+        />
+      )}
       {showWhere && (
         <form
           className="where-bar"
@@ -1924,12 +1985,14 @@ export function Explorer({
               setView(v);
             }
           }}
-          onCursor={(c) => setCursor(c?.index ?? null)}
+          onCursor={(c) => {
+            setCursor(c?.index ?? null);
+            setHoverMove(opportunityHit(c));
+          }}
           onClick={(c) => {
-            if (c?.index === null || c?.index === undefined) return;
-            const clicked = lookup[c.index];
-            if (!clicked) return;
-            const ts = clicked.b.t[clicked.i];
+            const clicked = c?.index == null ? undefined : lookup[c.index];
+            const ts = opportunityHit(c) ?? (clicked && clicked.b.t[clicked.i]);
+            if (ts == null) return;
             const liveEnd = liveCutoff().end;
             if (ts > liveEnd) return;
             cancelStep();
